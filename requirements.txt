@@ -1,0 +1,14 @@
+requests
+httpx
+websockets
+pandas
+numpy
+scipy
+scikit-learn
+python-dotenv
+pydantic
+apscheduler
+rich
+pytest
+anthropic
+aiohttp
