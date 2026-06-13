@@ -157,8 +157,19 @@ class Cs2Niche(Niche):
         self._teams_cache_at = now
         return teams
 
+    def _resolve_teams(self, market: Market) -> Optional[tuple[str, str]]:
+        meta = self._market_metadata(market)
+        if meta.get("team_a") and meta.get("team_b"):
+            synthetic = f"{meta['team_a']} vs {meta['team_b']}"
+            teams = parse_teams(synthetic, self.cs_cfg)
+            if teams is not None:
+                return teams
+            return meta["team_a"], meta["team_b"]
+        return parse_teams(market.title, self.cs_cfg)
+
     def predict(self, market: Market) -> Optional[Prediction]:
-        teams = parse_teams(market.title, self.cs_cfg)
+        meta = self._market_metadata(market)
+        teams = self._resolve_teams(market)
         if teams is None:
             log.debug("cs2: cannot parse teams from %r", market.title)
             return None
@@ -175,6 +186,25 @@ class Cs2Niche(Niche):
             log.info("cs2: insufficient history for %s vs %s", team_a, team_b)
             return None
         prob, confidence, rationale, features = result
+
+        if meta.get("match_type") == "map_winner":
+            features = {
+                **features,
+                "map_number": meta.get("map_number"),
+                "note": "match-level Elo used; per-map data not yet available",
+            }
+            return Prediction(
+                niche=self.name,
+                market_id=market.market_id,
+                venue=market.venue,
+                quant_prob=prob,
+                model_name=cs2_model.MAP_WINNER_MODEL_NAME,
+                confidence=min(0.35, confidence),
+                features=features,
+                rationale=rationale,
+                data_as_of=self._last_data_at,
+            )
+
         return Prediction(
             niche=self.name,
             market_id=market.market_id,

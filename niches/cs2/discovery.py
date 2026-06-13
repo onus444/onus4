@@ -41,11 +41,26 @@ class Cs2Discovery(NicheDiscovery):
     _CS2_ALIASES = ["cs2", "counter-strike", "counter strike", "counterstrike",
                     "csgo", "cs:go"]
 
-    # "NaVi vs G2", "G2 to beat FaZe"
-    _VS_RE = re.compile(
-        r"(.+?)\s+(?:vs\.?|versus|to beat|beats?|defeats?)\s+(.+?)"
-        r"(?:\?|$|\s+(?:at|in|—|-)\s)",
-        re.IGNORECASE)
+    # Match-winner: "Will {TEAM_A} win the {TEAM_A} vs. {TEAM_B} {game?} match?"
+    _MATCH_WINNER_RE = re.compile(
+        r"^Will\s+(?P<team_a>.+?)\s+win\s+the\s+(?P=team_a)\s+vs\.?\s+"
+        r"(?P<team_b>.+?)(?:\s+CS2|\s+match)?\??\s*$",
+        re.IGNORECASE,
+    )
+
+    # Map-winner: "Will {TEAM_A} win map {N} in the {TEAM_A} vs. {TEAM_B} match?"
+    _MAP_WINNER_RE = re.compile(
+        r"^Will\s+(?P<team_a>.+?)\s+win\s+map\s+(?P<map_n>\d+)\s+in\s+the\s+"
+        r"(?P=team_a)\s+vs\.?\s+(?P<team_b>.+?)(?:\s+match)?\??\s*$",
+        re.IGNORECASE,
+    )
+
+    # Total maps: "Will over {N} maps be played in the {TEAM_A} vs. {TEAM_B} match?"
+    _TOTAL_MAPS_RE = re.compile(
+        r"^Will\s+(?:over|under)\s+(?P<threshold>[\d.]+)\s+maps\s+be\s+played\s+in\s+the\s+"
+        r"(?P<team_a>.+?)\s+vs\.?\s+(?P<team_b>.+?)(?:\s+match)?\??\s*$",
+        re.IGNORECASE,
+    )
 
     def __init__(self, matcher=None, memory=None) -> None:
         self.matcher = matcher
@@ -118,24 +133,54 @@ class Cs2Discovery(NicheDiscovery):
 
     # --------------------------------------------------------- metadata
     def extract_metadata(self, market: dict) -> Optional[dict]:
-        title = market.get("title", "") or ""
-        subtitle = market.get("subtitle", "") or ""
-        text = f"{title} {subtitle}".strip()
-        if not text:
+        title = (market.get("title") or "").strip()
+        if not title:
             return None
 
-        # v1 is CS2-only: the game is always CS2 for a claimed market.
-        game = "CS2"
-        m = self._VS_RE.search(text)
+        m = self._MAP_WINNER_RE.match(title)
         if m:
-            a = _clean_team(m.group(1))
-            b = _clean_team(m.group(2))
-            if a and b:
-                return {"match_type": "match_winner", "team_a": a, "team_b": b,
-                        "game": game, "tournament": None, "matched_by": "regex"}
+            return {
+                "match_type": "map_winner",
+                "team_a": m.group("team_a").strip(),
+                "team_b": m.group("team_b").strip(),
+                "map_number": int(m.group("map_n")),
+                "game": "CS2",
+                "tournament": None,
+                "matched_by": "regex_map_winner",
+            }
 
-        return {"match_type": "other", "team_a": None, "team_b": None,
-                "game": game, "tournament": None, "matched_by": "regex"}
+        m = self._TOTAL_MAPS_RE.match(title)
+        if m:
+            return {
+                "match_type": "total_maps",
+                "team_a": m.group("team_a").strip(),
+                "team_b": m.group("team_b").strip(),
+                "threshold": float(m.group("threshold")),
+                "direction": "over" if "over" in title.lower() else "under",
+                "game": "CS2",
+                "tournament": None,
+                "matched_by": "regex_total_maps",
+            }
+
+        m = self._MATCH_WINNER_RE.match(title)
+        if m:
+            return {
+                "match_type": "match_winner",
+                "team_a": m.group("team_a").strip(),
+                "team_b": m.group("team_b").strip(),
+                "game": "CS2",
+                "tournament": None,
+                "matched_by": "regex_match_winner",
+            }
+
+        return {
+            "match_type": "unknown",
+            "team_a": None,
+            "team_b": None,
+            "game": "CS2",
+            "tournament": None,
+            "matched_by": "regex_no_match",
+        }
 
     # ----------------------------------------------------------- helpers
     def _claim(self, m: dict, claimed: dict[str, DiscoveredMarket],
@@ -158,12 +203,3 @@ class Cs2Discovery(NicheDiscovery):
             metadata=meta,
         )
 
-
-_TEAM_STOPWORDS = {"the", "will", "to", "win", "wins", "match", "map", "series"}
-
-
-def _clean_team(fragment: str) -> Optional[str]:
-    words = [w for w in re.split(r"\s+", fragment.strip())
-             if w and w.lower() not in _TEAM_STOPWORDS]
-    name = " ".join(words).strip(" ?.-—")
-    return name or None

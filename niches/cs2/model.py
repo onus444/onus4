@@ -21,6 +21,7 @@ from config import cfg_get
 from niches.cs2.features import TeamFeatures, team_form
 
 MODEL_NAME = "cs2_elo_form_v1"
+MAP_WINNER_MODEL_NAME = "cs2_map_winner_baseline_v1"
 
 
 def fit_elo(matches: list[dict], es_cfg, now: float | None = None) -> dict[str, float]:

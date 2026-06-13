@@ -392,13 +392,49 @@ class Orchestrator:
                     self.ledger.record_fill(fill)
                     self.reporter.fill(niche_name, fill)
 
-            prediction = self.quant.predict(niche, market)
+            try:
+                prediction = self.quant.predict(niche, market)
+            except Exception:  # noqa: BLE001 — surface, don't crash the loop
+                log.exception(
+                    "scan(%s): quant.predict raised for %s (title=%r)",
+                    niche_name, market.market_id, (market.title or "")[:80],
+                )
+                stats["rejections"]["quant_exception"] = (
+                    stats["rejections"].get("quant_exception", 0) + 1
+                )
+                continue
             if prediction is None:
+                meta = (market.raw or {}).get("metadata")
+                log.info(
+                    "scan(%s): quant returned None for %s "
+                    "(title=%r, mid=%s, yes_bid=%s, yes_ask=%s, "
+                    "close_time=%s, metadata=%s) — skipping",
+                    niche_name, market.market_id,
+                    (market.title or "")[:80],
+                    getattr(market, "mid", None),
+                    getattr(market, "yes_bid", None),
+                    getattr(market, "yes_ask", None),
+                    getattr(market, "close_time", None),
+                    meta,
+                )
+                stats["rejections"]["quant_none"] = (
+                    stats["rejections"].get("quant_none", 0) + 1
+                )
                 continue
             # Top-N prioritized markets get the full domain-expert researcher
             # pass (Sprint 5). This is a market we've chosen to go deep on.
-            prediction = self.ai.orchestrate(prediction, market, niche=niche,
-                                             mode="researcher")
+            # AI failures fall through to quant-only — never drop the prediction.
+            try:
+                prediction = self.ai.orchestrate(
+                    prediction, market, niche=niche, mode="researcher"
+                )
+            except Exception:  # noqa: BLE001 — AI failure must not skip the market
+                log.exception(
+                    "scan(%s): ai.orchestrate raised for %s — proceeding with "
+                    "quant-only prediction",
+                    niche_name, market.market_id,
+                )
+                # Keep the original quant prediction; do not continue.
             self.ledger.record_prediction(prediction)
             stats["predictions"] += 1
             # We predicted on this market → we're actively following it.
@@ -450,6 +486,13 @@ class Orchestrator:
                                             venue_is_live=self.venue.is_live())
             self.ledger.record_intent(intent, verdict.approved, verdict.reason)
             if not verdict.approved:
+                log.info(
+                    "scan(%s): guardian rejected %s — reason=%s",
+                    niche_name, market.market_id, verdict.reason,
+                )
+                stats["rejections"][f"guardian_{verdict.reason}"] = (
+                    stats["rejections"].get(f"guardian_{verdict.reason}", 0) + 1
+                )
                 continue
 
             order = Order(

@@ -41,14 +41,14 @@ def fmt_central(dt: datetime, with_tz: bool = True) -> str:
 def fmt_footer(dt: datetime) -> str:
     """Compact Central stamp for embed footers: 'Jun 13 6:14:31 AM CDT'."""
     local = to_central(dt)
-    return local.strftime("%b %d %-I:%M:%S %p %Z")
+    return local.strftime("%b %d %I:%M:%S %p %Z").replace(" 0", " ", 1)
 
 
 def fmt_relative(dt: datetime) -> str:
     """Central time plus a relative offset:
     'Jun 16 5:00 PM CDT (in 2d 18h)' / 'Jun 13 1:00 AM CDT (3h ago)'."""
     local = to_central(dt)
-    stamp = local.strftime("%b %d %-I:%M %p %Z")
+    stamp = local.strftime("%b %d %I:%M %p %Z").replace(" 0", " ", 1)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     delta = (dt - now_utc()).total_seconds()

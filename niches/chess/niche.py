@@ -116,6 +116,43 @@ class ChessNiche(Niche):
         return any(k in text for k in keywords)
 
     def predict(self, market: Market) -> Optional[Prediction]:
+        # Tournament-winner branch — single player vs field.
+        meta = self._market_metadata(market)
+        mtype = meta.get("market_type")
+        if mtype == "tournament_winner" or (meta.get("player_a") and not meta.get("player_b")):
+            player_name = meta.get("player_a")
+            if not player_name:
+                return None
+            field_median, field_size = chess_model._field_for_tournament(
+                meta.get("tournament"))
+            rating = self._fetch_player_blitz_rating(player_name)
+            prob = chess_model._tournament_winner_prob(
+                rating, field_median, field_size)
+            confidence = 0.45 if rating is not None else 0.20
+            rationale = (
+                f"{player_name} tournament winner: rating={rating}, "
+                f"field median {field_median:.0f} (n≈{field_size}) "
+                f"→ P(win)={prob:.3f}"
+            )
+            return Prediction(
+                niche=self.name,
+                market_id=market.market_id,
+                venue=market.venue,
+                quant_prob=prob,
+                model_name=chess_model.TOURNAMENT_WINNER_MODEL_NAME,
+                confidence=confidence,
+                features={
+                    "player_rating": rating,
+                    "field_median": field_median,
+                    "field_size": field_size,
+                    "tournament": meta.get("tournament"),
+                    "player_a": player_name,
+                    "market_type": "tournament_winner",
+                },
+                rationale=rationale,
+                data_as_of=self._last_data_at or time.time(),
+            )
+
         tc = infer_time_control(market.title, self.chess_cfg)
 
         # Roster-verified usernames first; raw title fragments as fallback.
@@ -220,6 +257,37 @@ class ChessNiche(Niche):
 
         shift = max(-cap, min(cap, shift))
         return shift, feats
+
+    def _fetch_player_blitz_rating(self, player_name: str) -> float | None:
+        """Look up a player's Lichess blitz rating; None on any failure."""
+        lichess = get_source("lichess")
+        if lichess is None:
+            return None
+        roster = cfg_get(self.chess_cfg, "player_roster", {})
+        candidates: list[str] = []
+        frag = player_name.strip().lower()
+        for key, username in roster.items():
+            if key in frag:
+                candidates.append(username)
+                break
+        if not candidates:
+            candidates = candidate_usernames(player_name)
+        for username in candidates:
+            try:
+                ratings = lichess.get({"kind": "player", "username": username})
+            except Exception as exc:  # noqa: BLE001
+                log.info("chess: lichess lookup of %r failed: %s", username, exc)
+                continue
+            for r in ratings:
+                if (r.get("player") == username.lower()
+                        and r.get("time_control") == "blitz"
+                        and r.get("rating") is not None):
+                    self._last_data_at = max(
+                        self._last_data_at,
+                        r.get("fetched_at", time.time()),
+                    )
+                    return float(r["rating"])
+        return None
 
     # ------------------------------------------------------------ data
     def _player_features(self, candidates: list[str],

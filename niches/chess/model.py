@@ -29,6 +29,38 @@ from niches.chess.features import MatchupFeatures
 Q = math.log(10) / 400.0
 
 MODEL_NAME = "chess_glicko_logistic_v1"
+TOURNAMENT_WINNER_MODEL_NAME = "chess_tournament_winner_v1"
+
+_TOURNAMENT_FIELD_STRENGTH = {
+    "titled tuesday": (2400.0, 500),      # online blitz, large field
+    "world chess championship": (2750.0, 16),   # very small, elite
+    "fide world cup": (2650.0, 128),
+    "grand chess tour": (2700.0, 10),
+    "chess olympiad": (2500.0, 180),      # team event, large
+}
+
+
+def _field_for_tournament(tournament_name: str | None) -> tuple[float, int]:
+    if not tournament_name:
+        return (2400.0, 500)  # safe default
+    low = tournament_name.lower()
+    for key, val in _TOURNAMENT_FIELD_STRENGTH.items():
+        if key in low:
+            return val
+    return (2400.0, 500)
+
+
+def _tournament_winner_prob(player_rating: float | None,
+                             field_median: float = 2400.0,
+                             field_size: int = 500) -> float:
+    """Probability that a single player wins a tournament against a field."""
+    if player_rating is None:
+        return 1.0 / max(field_size, 100)
+    rating_gap = player_rating - field_median
+    per_round_win_p = 1.0 / (1.0 + 10 ** (-rating_gap / 400.0))
+    rounds = 10
+    raw = per_round_win_p ** rounds
+    return max(0.001, min(0.30, raw))
 
 
 def g_factor(rd: float) -> float:
