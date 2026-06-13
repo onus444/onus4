@@ -1,0 +1,183 @@
+# onus4
+
+A modular prediction-market intelligence system. Niche-specific quant models
+produce calibrated probabilities; a bounded AI orchestrator researches what
+the models can't see; a fee-aware edge engine decides whether anything is
+actually worth betting; Guardian makes sure nothing dangerous ever happens;
+and a ledger keeps the system honest about whether it has edge.
+
+**Paper-first.** The system runs end-to-end with zero real capital at risk by
+default. Live trading exists, is fully implemented, and is hard-gated off
+(see [Going Live](#going-live)).
+
+---
+
+## Design truths (the non-negotiables)
+
+1. **The quant models are the spine; the AI is an orchestrator.** LLMs are
+   not calibrated probability estimators. Per-niche models
+   (Glicko-logistic for chess, recency-weighted Elo for esports) produce the
+   probabilities and are backtestable. The AI layer
+   (`engine/ai_orchestrator.py`) researches breaking information through the
+   data-source registry, then may *nudge* a probability within a configured
+   band (`ai_max_abs_adjustment`, clamped in code regardless of what the
+   model returns) or veto a bet. Every intervention is logged with both the
+   requested and applied probability, so calibration can tell you whether the
+   AI is net-positive — and you can dial its authority down if it isn't.
+
+2. **Fees are priced in explicitly; near-50¢ taker trades are refused.**
+   Kalshi taker fees are `0.07·P·(1−P)` per contract (peaking at 50¢, where a
+   taker needs ~51.75% just to break even). The edge engine
+   (`edge/edge_engine.py`) computes EV net of real fees, prefers maker
+   orders, refuses taker orders inside the configurable coinflip band
+   outright, and emits a bet intent only when net edge clears the cushion.
+   Refusals are logged with reasons — they're data too.
+
+3. **Kalshi is the write venue; Polymarket is read-only.** As of mid-2026
+   Polymarket has no US programmatic write access. `venues/polymarket.py`
+   reads odds for cross-checking and raises a clear error on writes; when
+   access changes, implementing its write methods is the only edit needed.
+
+4. **`getattr` for all config reads.** Every config access goes through
+   `cfg_get(cfg, "name", default)` (`config/__init__.py`). Deprecating a
+   config field can never crash the system with an `AttributeError`.
+
+## Architecture
+
+```
+core/orchestrator.py        the main loop (wiring only, no logic)
+  │
+  ├─ niches/                Layer 1 — plugins: chess/, esports/
+  │    └─ niche.py, model.py, features.py, config.py   per niche
+  ├─ data_sources/          Layer 2 — dumb pipes w/ cache + rate limits
+  │    ├─ lichess.py, chesscom.py, esports_hltv.py
+  │    └─ odds/kalshi_odds.py, odds/polymarket_odds.py
+  ├─ engine/                Layer 3 — prediction
+  │    ├─ prediction.py     Prediction + AIAdjustment provenance objects
+  │    ├─ quant.py          runs niche models, applies recalibration
+  │    └─ ai_orchestrator.py  bounded AI layer (Anthropic API)
+  ├─ edge/                  Layer 4 — fees.py, edge_engine.py, sizing.py
+  ├─ venues/                Layer 5 — paper.py (default), kalshi.py, polymarket.py
+  ├─ store/                 Layer 6 — ledger.py (SQLite), calibration.py, feedback.py
+  └─ core/                  Layer 7 — guardian.py, scheduler.py, orchestrator.py
+reporting/discord_reporter.py   optional webhook embeds (off unless configured)
+cli.py                          entry point
+```
+
+The loop, per niche, per scan: **venue markets → niche.match_market →
+quant predict → AI orchestrate → edge evaluate → Guardian approve →
+execute → ledger → (daily) feedback/recalibration.**
+
+## Setup
+
+```bash
+git clone <repo> && cd onus4
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env        # fill in what you have; empty is fine for paper
+pytest                       # 76 tests, all offline
+```
+
+Python ≥ 3.10. With an empty `.env` the system runs paper mode on quant
+models alone (the AI layer degrades gracefully without `ANTHROPIC_API_KEY`;
+set it to enable the orchestrator).
+
+## Usage
+
+```bash
+python cli.py health                    # data source health checks
+python cli.py backtest --niche chess    # offline model calibration check
+python cli.py backtest --niche esports
+python cli.py scan --niche chess        # one paper scan pass
+python cli.py run                       # full paper loop (Ctrl-C to stop)
+python cli.py report                    # calibration report from the ledger
+python cli.py settle KXCHESS-... --outcome yes   # record a resolution
+python cli.py guardian                  # Guardian status
+python cli.py reset-breaker             # deliberate re-arm after a trip
+```
+
+Touching the kill-switch file (default `.kill_switch`, see
+`ONUS4_KILL_SWITCH`) halts all betting — paper included — until removed.
+
+## Safety model (Guardian)
+
+Every bet intent passes `core/guardian.py`, which fails closed:
+
+| Gate | Behavior |
+|---|---|
+| Kill switch | file exists → halt everything |
+| Live gate | real venues need `config.live_trading_enabled` **AND** `LIVE_TRADING=true` env |
+| Stale data | prediction inputs older than `max_data_age_seconds` → deny |
+| AI veto | bounded veto authority, logged |
+| Loss caps | daily/weekly realized-loss caps; **circuit breaker latches at 80%** of a cap and stays latched until `reset-breaker` |
+| Exposure | per-market, per-niche, and total $ caps |
+
+The Kalshi venue *independently* re-checks the live gate on every write
+(`venues/kalshi.py`), so an orchestrator bug cannot place a real order
+through a closed gate.
+
+## Going Live
+
+Flipping to real money is deliberately a three-step act, and each step is
+loud:
+
+1. Put Kalshi credentials in `.env` (`KALSHI_API_KEY_ID`,
+   `KALSHI_PRIVATE_KEY_PATH` — RSA key from the Kalshi dashboard).
+2. Edit `config/global_config.py`: `live_trading_enabled = True` **and**
+   `default_venue = "kalshi"`.
+3. Set `LIVE_TRADING=true` in the environment.
+
+Any one missing → `LiveTradingDisabled` / Guardian denial. Before doing any
+of this, run paper long enough for `python cli.py report` to show positive
+realized P&L and sane calibration over a real sample. The report tells you
+the truth; believe it.
+
+## Calibration & feedback
+
+`store/calibration.py` reports Brier score, log loss, calibration buckets,
+ROI, and predicted-vs-realized edge — per niche, and separately for the raw
+quant probability vs the AI-adjusted final probability (with helped/hurt
+counts per AI intervention). `store/feedback.py` runs daily: it fits a
+Platt-scaling recalibration per niche (only applied when it demonstrably
+improves in-sample log loss on ≥30 settled predictions) and health-checks
+every data source, flagging the unreliable ones in the ledger.
+
+## Extending
+
+**New niche** — create `niches/<name>/` implementing the `Niche` ABC
+(`match_market`, `predict`, `backtest`), add it to the dict in
+`niches/registry.py`, and list it in `enabled_niches`. No core edits.
+
+**New data source** — subclass `DataSource` (`fetch`, `normalize`,
+`health_check`; cache + rate limiting are inherited), register it in
+`core/orchestrator.py`. Write `description` for the AI orchestrator — that
+text is how it discovers and queries your source dynamically.
+
+**New venue** — implement the `Venue` ABC (`venues/base.py`). Return
+YES-side prices in `[0,1]`; add a `FeeSchedule` in `edge/fees.py` (unknown
+venues default to worst-case Kalshi fees on purpose).
+
+## Builder's notes (deviations from the spec, with reasons)
+
+- **Market/Order/Fill types live in `venues/base.py`**, not a separate
+  models module — they're the venue layer's language, and keeping them next
+  to the `Venue` ABC makes the plugin boundary self-describing.
+- **`reporting/` not `discord/`** — a top-level `discord` package would
+  shadow discord.py. The reporter uses a plain webhook (no gateway, no event
+  loop, one less dependency) and is disabled unless `DISCORD_WEBHOOK_URL` is set.
+- **Own ~60-line scheduler** instead of APScheduler — the need is exactly
+  "interval jobs that can't kill the loop"; swap it out behind the same
+  three methods if cron schedules become necessary.
+- **Esports source is generic, not an HLTV scraper** — HLTV has no official
+  API and scrapes are brittle. Point `ONUS4_ESPORTS_API_URL` at any JSON
+  match-history backend; without it, a bundled sample dataset keeps the
+  niche fully exercisable offline (and its health check honestly reports
+  "degraded" so sample data can't masquerade as a live feed).
+- **The AI orchestrator's final answer goes through a structured-output
+  call** (JSON schema enforced server-side) after its tool-use research
+  loop, so parsing can't fail silently; its data budget
+  (`ai_max_data_requests`) is enforced in the loop, and probability bounds
+  are clamped in code (`tests/test_ai_bounds.py` proves it).
+- **Paper maker fills are deliberately pessimistic** (base fill probability
+  plus an adverse-selection boost when the market trades through you), so
+  paper results understate rather than flatter edge.

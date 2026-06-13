@@ -1,9 +1,12 @@
 .venv/
+venv/
 __pycache__/
 *.pyc
 *.pyo
 .env
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
 *.db
 /logs/
 .pytest_cache/
@@ -11,3 +14,4 @@ __pycache__/
 dist/
 build/
 .DS_Store
+.kill_switch

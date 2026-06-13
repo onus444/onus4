@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""onus4 CLI.
+
+Commands:
+    scan --niche chess        one scan pass for a single niche (paper)
+    run                       full loop in paper mode (default venue)
+    backtest --niche esports  quant-model walk-forward backtest, offline
+    report                    calibration report from the ledger
+    settle MARKET --outcome yes|no
+    guardian                  print Guardian status
+    reset-breaker             manually re-arm the circuit breaker
+    health                    health-check every data source
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+
+from dotenv import load_dotenv
+
+
+def _setup_logging() -> None:
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+    )
+
+
+def _build_orchestrator():
+    from config.global_config import GlobalConfig
+    from core.orchestrator import Orchestrator
+    return Orchestrator(GlobalConfig())
+
+
+def cmd_scan(args) -> int:
+    orch = _build_orchestrator()
+    if args.niche not in orch.niches:
+        print(f"unknown niche {args.niche!r}; available: {list(orch.niches)}")
+        return 1
+    stats = orch.scan_niche(args.niche)
+    print(json.dumps(stats, indent=2))
+    return 0
+
+
+def cmd_run(args) -> int:
+    orch = _build_orchestrator()
+    if orch.venue.is_live():
+        print("!" * 60)
+        print("! LIVE VENUE CONFIGURED — real money. Ctrl-C now if unintended.")
+        print("!" * 60)
+    orch.run_forever()
+    return 0
+
+
+def cmd_backtest(args) -> int:
+    # Backtests don't need venues/guardian — build just the niche + sources.
+    from config.global_config import GlobalConfig
+    from data_sources import register_source
+    from data_sources.chesscom import ChessComSource
+    from data_sources.esports_hltv import EsportsSource
+    from data_sources.lichess import LichessSource
+    from niches.registry import build_niches
+
+    register_source(LichessSource())
+    register_source(ChessComSource())
+    register_source(EsportsSource())
+    niches = build_niches(GlobalConfig())
+    if args.niche not in niches:
+        print(f"unknown niche {args.niche!r}; available: {list(niches)}")
+        return 1
+    result = niches[args.niche].backtest(limit=args.limit)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def cmd_report(args) -> int:
+    from config import cfg_get
+    from config.global_config import GlobalConfig
+    from store.calibration import full_report
+    from store.ledger import Ledger
+
+    config = GlobalConfig()
+    ledger = Ledger(cfg_get(config, "ledger_path", "onus4_ledger.sqlite"))
+    print(full_report(ledger, cfg_get(config, "enabled_niches", []),
+                      window_days=args.days))
+    return 0
+
+
+def cmd_settle(args) -> int:
+    orch = _build_orchestrator()
+    orch.settle_market(args.market_id, args.outcome == "yes")
+    print(f"settled {args.market_id} as {'YES' if args.outcome == 'yes' else 'NO'}")
+    return 0
+
+
+def cmd_guardian(args) -> int:
+    orch = _build_orchestrator()
+    print(json.dumps(orch.guardian.status(), indent=2, default=str))
+    return 0
+
+
+def cmd_reset_breaker(args) -> int:
+    orch = _build_orchestrator()
+    orch.guardian.reset_breaker()
+    print("circuit breaker reset")
+    return 0
+
+
+def cmd_health(args) -> int:
+    from data_sources import all_sources, register_source
+    from data_sources.chesscom import ChessComSource
+    from data_sources.esports_hltv import EsportsSource
+    from data_sources.lichess import LichessSource
+    from data_sources.odds.kalshi_odds import KalshiOddsSource
+    from data_sources.odds.polymarket_odds import PolymarketOddsSource
+    from config.global_config import GlobalConfig
+
+    config = GlobalConfig()
+    register_source(KalshiOddsSource(config))
+    register_source(PolymarketOddsSource(config))
+    register_source(LichessSource())
+    register_source(ChessComSource())
+    register_source(EsportsSource())
+    for name, source in all_sources().items():
+        h = source.health_check()
+        flag = "OK " if h.healthy else "DOWN"
+        extra = f" ({h.detail})" if h.detail else ""
+        print(f"  [{flag}] {name:18s} {h.latency_ms:7.0f}ms{extra}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    load_dotenv()
+    _setup_logging()
+    parser = argparse.ArgumentParser(prog="onus4")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("scan", help="single niche scan (paper by default)")
+    p.add_argument("--niche", required=True)
+    p.set_defaults(fn=cmd_scan)
+
+    p = sub.add_parser("run", help="full loop on the configured venue")
+    p.set_defaults(fn=cmd_run)
+
+    p = sub.add_parser("backtest", help="offline quant-model backtest")
+    p.add_argument("--niche", required=True)
+    p.add_argument("--limit", type=int, default=200)
+    p.set_defaults(fn=cmd_backtest)
+
+    p = sub.add_parser("report", help="calibration report")
+    p.add_argument("--days", type=float, default=90)
+    p.set_defaults(fn=cmd_report)
+
+    p = sub.add_parser("settle", help="record a market outcome")
+    p.add_argument("market_id")
+    p.add_argument("--outcome", choices=["yes", "no"], required=True)
+    p.set_defaults(fn=cmd_settle)
+
+    p = sub.add_parser("guardian", help="Guardian status")
+    p.set_defaults(fn=cmd_guardian)
+
+    p = sub.add_parser("reset-breaker", help="re-arm the circuit breaker")
+    p.set_defaults(fn=cmd_reset_breaker)
+
+    p = sub.add_parser("health", help="data source health checks")
+    p.set_defaults(fn=cmd_health)
+
+    args = parser.parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

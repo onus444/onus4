@@ -1,0 +1,64 @@
+"""The Prediction object — the unit of record for the whole system.
+
+Every prediction carries full provenance: which features fed the quant model,
+what the quant model said, what (if anything) the AI orchestrator did to it,
+and why. The ledger stores all of it so calibration can later answer, per
+component, "is this part of the system actually adding edge?"
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+from dataclasses import dataclass, field, asdict
+from typing import Optional
+
+
+@dataclass
+class AIAdjustment:
+    """Record of one AI orchestrator intervention on a quant prediction.
+
+    ``requested_prob`` is what the model asked for; ``applied_prob`` is what
+    the bounds allowed. Keeping both lets calibration measure whether the
+    *unclamped* AI signal would have helped — useful when deciding whether to
+    widen or shrink its authority.
+    """
+
+    requested_prob: Optional[float]
+    applied_prob: float
+    vetoed: bool
+    rationale: str
+    confidence: float = 0.5
+    data_requests_made: int = 0
+    model: str = ""
+    clamped: bool = False
+    error: str = ""     # non-empty if the AI call failed and was skipped
+
+
+@dataclass
+class Prediction:
+    niche: str
+    market_id: str
+    venue: str
+    quant_prob: float                   # the spine: backtestable model output
+    model_name: str
+    prediction_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    final_prob: float = 0.0             # after (bounded) AI adjustment
+    confidence: float = 0.5             # quant model's own confidence in [0,1]
+    features: dict = field(default_factory=dict)
+    rationale: str = ""                 # quant model's human-readable reasoning
+    ai_adjustment: Optional[AIAdjustment] = None
+    data_as_of: float = field(default_factory=time.time)  # freshest input timestamp
+    created_at: float = field(default_factory=time.time)
+
+    def __post_init__(self) -> None:
+        if not (0.0 < self.quant_prob < 1.0):
+            # Clamp instead of raising: a model emitting an exact 0/1 is a
+            # model bug, but it should degrade (and get logged) rather than
+            # kill a scan loop.
+            self.quant_prob = min(max(self.quant_prob, 1e-4), 1 - 1e-4)
+        if self.final_prob == 0.0:
+            self.final_prob = self.quant_prob
+
+    def to_dict(self) -> dict:
+        return asdict(self)
