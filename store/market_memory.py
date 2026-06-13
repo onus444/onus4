@@ -70,6 +70,18 @@ CREATE TABLE IF NOT EXISTS market_learnings (
     created_at TEXT,
     updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS series_classifications (
+    series_ticker TEXT NOT NULL,
+    niche TEXT NOT NULL,
+    classification TEXT NOT NULL,   -- "match" | "no_match"
+    confidence REAL,
+    method TEXT,                    -- "memory" | "category" | "keyword" | "llm"
+    reasoning TEXT,                 -- short human-readable rationale
+    title TEXT,
+    category TEXT,
+    classified_at TEXT,
+    PRIMARY KEY(series_ticker, niche)
+);
 CREATE TABLE IF NOT EXISTS ai_data_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     niche TEXT,
@@ -81,6 +93,7 @@ CREATE TABLE IF NOT EXISTS ai_data_requests (
     delta_prob REAL,
     created_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_sc_niche ON series_classifications(niche, classification);
 CREATE INDEX IF NOT EXISTS idx_dm_niche ON discovered_markets(niche, settled);
 CREATE INDEX IF NOT EXISTS idx_mp_market ON market_predictions(market_id);
 CREATE INDEX IF NOT EXISTS idx_mp_niche ON market_predictions(niche);
@@ -165,6 +178,52 @@ class MarketMemory:
         return bool(self._query(
             "SELECT 1 FROM discovered_markets WHERE market_id=? LIMIT 1",
             (market_id,)))
+
+    # ------------------------------------------------- series classifications
+    # The Sprint 4 cost fix: a Kalshi *series* is classified once (cheapest
+    # pass first, LLM only for the ambiguous remainder) and the verdict —
+    # match OR no_match — is cached here permanently. Every subsequent
+    # discovery run reads the cache and makes ZERO LLM calls.
+    def get_series_classification(self, series_ticker: str,
+                                  niche: str) -> Optional[dict]:
+        if not series_ticker:
+            return None
+        rows = self._query(
+            "SELECT * FROM series_classifications WHERE series_ticker=? AND "
+            "niche=? LIMIT 1", (series_ticker, niche))
+        return dict(rows[0]) if rows else None
+
+    def set_series_classification(self, series_ticker: str, niche: str,
+                                  classification: str,
+                                  confidence: Optional[float] = None,
+                                  method: str = "", reasoning: str = "",
+                                  title: str = "", category: str = "") -> None:
+        """Persist (or refresh) a series classification. ``classification`` is
+        'match' or 'no_match'. Keyed by (series_ticker, niche) so a series
+        sharpens in place rather than duplicating."""
+        if not series_ticker:
+            return
+        self._execute(
+            "INSERT INTO series_classifications "
+            "(series_ticker, niche, classification, confidence, method, "
+            "reasoning, title, category, classified_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(series_ticker, niche) DO UPDATE SET "
+            "classification=excluded.classification, "
+            "confidence=excluded.confidence, method=excluded.method, "
+            "reasoning=excluded.reasoning, title=excluded.title, "
+            "category=excluded.category, classified_at=excluded.classified_at",
+            (series_ticker, niche, classification, confidence, method,
+             reasoning[:500], title[:300], category[:120], _now_iso()))
+
+    def get_classified_series(self, niche: str,
+                              classification: str = "match") -> list[dict]:
+        """All series classified for a niche with the given verdict
+        ('match' by default)."""
+        rows = self._query(
+            "SELECT * FROM series_classifications WHERE niche=? AND "
+            "classification=? ORDER BY confidence DESC", (niche, classification))
+        return [dict(r) for r in rows]
 
     # ------------------------------------------------------------ predictions
     def record_prediction(self, market_id: str, niche: str,
@@ -313,6 +372,64 @@ class MarketMemory:
             "LOWER(metadata_json) LIKE ?",
             (niche, f"%{subject.lower()}%"))
         return [self._market_row(r) for r in rows]
+
+    def get_recent_calibration(self, niche: str, n: int = 20) -> dict:
+        """Recent settled-prediction calibration for a niche — the compact
+        signal the AI orchestrator sees so it knows whether it's been helping.
+
+        Returns ``{n, brier, hit_rate, ai_helped, ai_hurt, samples}`` over the
+        last ``n`` settled markets with a recorded prediction. Empty-safe."""
+        rows = self._query(
+            "SELECT d.market_id, d.outcome_yes, "
+            "(SELECT model_prob FROM market_predictions mp "
+            " WHERE mp.market_id=d.market_id ORDER BY mp.id DESC LIMIT 1) "
+            "  AS model_prob, "
+            "(SELECT ai_adjusted_prob FROM market_predictions mp "
+            " WHERE mp.market_id=d.market_id ORDER BY mp.id DESC LIMIT 1) "
+            "  AS ai_prob, "
+            "(SELECT implied_prob FROM market_predictions mp "
+            " WHERE mp.market_id=d.market_id ORDER BY mp.id DESC LIMIT 1) "
+            "  AS implied_prob "
+            "FROM discovered_markets d WHERE d.niche=? AND d.settled=1 AND "
+            "d.outcome_yes IS NOT NULL ORDER BY d.last_seen_at DESC LIMIT ?",
+            (niche, int(max(1, n))))
+        samples: list[dict] = []
+        briers: list[float] = []
+        hits = 0
+        ai_helped = ai_hurt = 0
+        for r in rows:
+            outcome = 1.0 if r["outcome_yes"] else 0.0
+            final = r["ai_prob"] if r["ai_prob"] is not None else r["model_prob"]
+            if final is None:
+                continue
+            briers.append((final - outcome) ** 2)
+            if (final >= 0.5) == bool(r["outcome_yes"]):
+                hits += 1
+            quant = r["model_prob"]
+            if quant is not None and r["ai_prob"] is not None \
+                    and abs(r["ai_prob"] - quant) > 1e-9:
+                # Did the AI move final closer to the realized outcome?
+                if abs(r["ai_prob"] - outcome) < abs(quant - outcome):
+                    ai_helped += 1
+                else:
+                    ai_hurt += 1
+            samples.append({
+                "market_id": r["market_id"],
+                "model_prob": round(quant, 4) if quant is not None else None,
+                "ai_prob": round(r["ai_prob"], 4) if r["ai_prob"] is not None else None,
+                "implied": round(r["implied_prob"], 4)
+                if r["implied_prob"] is not None else None,
+                "outcome": "YES" if r["outcome_yes"] else "NO",
+            })
+        k = len(briers)
+        return {
+            "n": k,
+            "brier": round(sum(briers) / k, 4) if k else None,
+            "hit_rate": round(hits / k, 4) if k else None,
+            "ai_helped": ai_helped,
+            "ai_hurt": ai_hurt,
+            "samples": samples[:10],
+        }
 
     # ------------------------------------------------- learning extraction
     def extract_and_store_learnings(self, niche: str,

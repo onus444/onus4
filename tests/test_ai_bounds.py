@@ -47,6 +47,34 @@ def test_downward_clamp(orch):
     assert adj.applied_prob == pytest.approx(0.52)   # 0.60 − 0.08
 
 
+def test_reasoning_fields_surface_on_adjustment(orch):
+    """The Sprint 4 'make the thinking visible' fields flow from the decision
+    into the AIAdjustment for the embed."""
+    adj = orch._apply_bounds(
+        {"adjusted_probability": 0.63, "veto": False, "confidence": 0.8,
+         "rationale": "blitz streak", "reasoning_human": "Carlsen is hot.",
+         "evidence_used": ["Lichess rating 3247", "14-game win streak"],
+         "data_wishlist": [
+             {"what": "FIDE blitz ratings", "why": "differ from Lichess",
+              "estimated_value": "4-7% Brier", "how_to_get": "fide.com/developer"}],
+         "human_action_required": True,
+         "human_action_description": "Register at FIDE"},
+        make_prediction(0.60), "model", 2)
+    assert adj.reasoning_human == "Carlsen is hot."
+    assert adj.evidence_used == ("Lichess rating 3247", "14-game win streak")
+    assert len(adj.data_wishlist) == 1
+    assert adj.data_wishlist[0]["what"] == "FIDE blitz ratings"
+    assert adj.human_action_required
+
+
+def test_wishlist_junk_items_dropped(orch):
+    adj = orch._apply_bounds(
+        {"adjusted_probability": None, "veto": False, "confidence": 0.5,
+         "rationale": "", "data_wishlist": [{"why": "no 'what' key"}, "garbage"]},
+        make_prediction(0.60), "model", 0)
+    assert adj.data_wishlist == ()
+
+
 def test_null_means_no_change(orch):
     adj = orch._apply_bounds(
         {"adjusted_probability": None, "veto": False, "confidence": 0.5,

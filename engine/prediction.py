@@ -40,6 +40,16 @@ class AIAdjustment:
     human_action_required: bool = False
     human_action_description: str = ""
 
+    # --- Sprint 4: the "make the thinking visible" fields. Surfaced to the
+    # prediction embed so a human can see WHAT the AI considered and WHY. ---
+    # 2-4 sentences of plain-English reasoning for the embed.
+    reasoning_human: str = ""
+    # Data sources / facts that influenced the call (for the Evidence row).
+    evidence_used: tuple = ()
+    # Data the AI wishes it had. Each item:
+    #   {"what","why","estimated_value","how_to_get"}
+    data_wishlist: tuple = ()
+
 
 @dataclass
 class Prediction:

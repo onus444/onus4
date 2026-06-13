@@ -165,6 +165,47 @@ def test_ai_human_action_goes_to_system_channel(reporter, posts):
     assert "registration" in fields["What to do"]
 
 
+def test_data_wishlist_goes_to_system_and_dedups(reporter, posts):
+    item = {"what": "FIDE live ratings API for blitz",
+            "why": "Lichess differs ~50 pts in blitz",
+            "estimated_value": "4-7% Brier improvement",
+            "how_to_get": "Register at fide.com/developer (free)"}
+    reporter.data_wishlist("chess", item, market_id="KXCHESSTT-CARLSEN")
+    reporter.data_wishlist("chess", item, market_id="KXCHESSTT-OTHER")  # dup
+    _drain_all(reporter)
+    assert len(posts) == 1                       # second is deduped
+    assert posts[0][0] == SYSTEM_URL             # system channel, not niche
+    embed = posts[0][1]["embeds"][0]
+    assert "new data source" in embed["title"]
+    fields = {f["name"]: f["value"] for f in embed["fields"]}
+    assert "FIDE" in fields["What I need"]
+    assert "fide.com" in fields["How to get it"]
+
+
+def test_data_wishlist_skips_empty_what(reporter, posts):
+    reporter.data_wishlist("chess", {"why": "no what"}, market_id="M1")
+    _drain_all(reporter)
+    assert posts == []
+
+
+def test_discovery_complete_lists_series_with_method(reporter, posts):
+    from discovery.market_discovery import DiscoveredMarket, SeriesMatch
+    m = DiscoveredMarket(market_id="KXCHESSTT-1", event_ticker="KXCHESSTT-EVT",
+                         series_ticker="KXCHESSTT", title="Carlsen TT",
+                         niche="chess", volume=32000, yes_bid=0.14, yes_ask=0.16)
+    sm = SeriesMatch(series_ticker="KXCHESSTT", title="Titled Tuesday",
+                     category="Chess", method="llm", confidence=0.94,
+                     reasoning="chess", markets=[m])
+    reporter.discovery_complete("chess", [m], series_matched=[sm],
+                                newly_classified=3)
+    _drain_all(reporter)
+    embed = posts[0][1]["embeds"][0]
+    assert "1 markets across 1 series" in embed["title"]
+    fields = {f["name"]: f["value"] for f in embed["fields"]}
+    assert "KXCHESSTT (llm 0.94)" in fields["Series matched (method)"]
+    assert "newly classified" in fields["🆕 Newly classified"].lower()
+
+
 def test_settlement_colors_by_pnl(reporter, posts):
     reporter.settlement("chess", "M1", True, pnl=4.2, prediction_prob=0.71)
     reporter.settlement("chess", "M2", False, pnl=-3.0, prediction_prob=0.71)

@@ -1,32 +1,44 @@
-"""NicheMarketMatcher: mocked LLM response, confidence filtering, JSON
-parsing robustness, and the keyword fallback when the AI is disabled."""
+"""NicheMarketMatcher.classify_series: tool_use structured output, confidence
+threshold handed back to the caller, one-batch-per-niche, and graceful
+degradation when the LLM is disabled or errors.
 
-import json
+The matcher now returns RAW classifications (is_match + confidence); the
+DiscoveryCoordinator applies the confidence threshold and caches verdicts.
+"""
 
 import pytest
 
 from discovery.niche_market_matcher import (
-    CHESS_SYSTEM_PROMPT, NicheMarketMatcher, system_prompt_for,
+    CLASSIFY_SERIES_TOOL, NicheMarketMatcher, system_prompt_for,
 )
 
 
-class _Block:
+class _ToolUseBlock:
+    def __init__(self, payload):
+        self.type = "tool_use"
+        self.name = "classify_series"
+        self.input = payload
+
+
+class _TextBlock:
     def __init__(self, text):
         self.type = "text"
         self.text = text
 
 
 class _Response:
-    def __init__(self, text):
-        self.content = [_Block(text)]
+    def __init__(self, content):
+        self.content = content
+        self.stop_reason = "tool_use"
 
 
 class FakeClient:
-    """Records the prompts it was given and returns a canned JSON payload."""
+    """Returns the canned tool_use payload and records the call kwargs."""
 
-    def __init__(self, payload_text):
-        self.payload_text = payload_text
+    def __init__(self, content):
+        self._content = content
         self.calls = 0
+        self.last_kwargs = None
 
         class _Messages:
             def __init__(self, outer):
@@ -35,76 +47,81 @@ class FakeClient:
             def create(self, **kwargs):
                 self.outer.calls += 1
                 self.outer.last_kwargs = kwargs
-                return _Response(self.outer.payload_text)
+                return _Response(self.outer._content)
 
         self.messages = _Messages(self)
 
 
-def _matcher(config, payload):
+SERIES = [
+    {"series_ticker": "KXCHESSTT", "title": "Titled Tuesday", "category": "Chess"},
+    {"series_ticker": "KXCHESSWCC", "title": "World Chess Championship",
+     "category": ""},
+    {"series_ticker": "KXNBA", "title": "NBA Championship", "category": "Sports"},
+]
+
+
+def _matcher(config, content):
     config.ai_enabled = True
     m = NicheMarketMatcher(config)
-    m._client = FakeClient(json.dumps(payload))
+    m._client = FakeClient(content)
     return m
-
-
-MARKETS = [
-    {"ticker": "KXCHESSTT-1", "title": "Will Carlsen win Titled Tuesday?"},
-    {"ticker": "KXCHESSWCC-1", "title": "FIDE World Championship winner"},
-    {"ticker": "KXNBA-1", "title": "Lakers to win the title"},
-]
 
 
 def test_disabled_ai_returns_empty(config):
     config.ai_enabled = False
     m = NicheMarketMatcher(config)
     assert not m.enabled
-    assert m.match("chess", CHESS_SYSTEM_PROMPT, MARKETS) == []
+    assert m.classify_series("chess", SERIES) == []
 
 
-def test_confidence_threshold_filters_low_matches(config):
-    payload = {"markets": [
-        {"ticker": "KXCHESSTT-1", "market_type": "tournament_winner",
-         "player_a": "Carlsen", "tournament": "Titled Tuesday",
-         "confidence": 0.95},
-        {"ticker": "KXCHESSWCC-1", "market_type": "tournament_winner",
-         "tournament": "FIDE World Championship", "confidence": 0.5},  # too low
+def test_tool_use_payload_parsed(config):
+    payload = {"classifications": [
+        {"series_ticker": "KXCHESSTT", "is_match": True, "confidence": 0.95,
+         "reasoning": "Titled Tuesday is a chess tournament."},
+        {"series_ticker": "KXNBA", "is_match": False, "confidence": 0.99,
+         "reasoning": "NBA is basketball."},
     ]}
-    m = _matcher(config, payload)
-    claimed = m.match("chess", CHESS_SYSTEM_PROMPT, MARKETS)
-    assert [c["ticker"] for c in claimed] == ["KXCHESSTT-1"]
+    m = _matcher(config, [_ToolUseBlock(payload)])
+    out = m.classify_series("chess", SERIES)
+    assert {c["series_ticker"] for c in out} == {"KXCHESSTT", "KXNBA"}
+    by = {c["series_ticker"]: c for c in out}
+    assert by["KXCHESSTT"]["is_match"] is True
+    assert by["KXNBA"]["is_match"] is False
 
 
-def test_one_batch_call_for_all_markets(config):
-    """Single create() call for the whole batch — not one per market."""
-    payload = {"markets": [
-        {"ticker": "KXCHESSTT-1", "confidence": 0.9},
-    ]}
-    m = _matcher(config, payload)
-    m.match("chess", CHESS_SYSTEM_PROMPT, MARKETS)
+def test_forces_tool_choice(config):
+    """The call must pin tool_choice to classify_series — no prose JSON."""
+    m = _matcher(config, [_ToolUseBlock({"classifications": []})])
+    m.classify_series("chess", SERIES)
+    kw = m._client.last_kwargs
+    assert kw["tool_choice"] == {"type": "tool", "name": "classify_series"}
+    assert kw["tools"] == [CLASSIFY_SERIES_TOOL]
+
+
+def test_one_batch_call_for_all_series(config):
+    m = _matcher(config, [_ToolUseBlock({"classifications": [
+        {"series_ticker": "KXCHESSTT", "is_match": True, "confidence": 0.9,
+         "reasoning": "x"}]})])
+    m.classify_series("chess", SERIES)
     assert m._client.calls == 1
 
 
-def test_parses_bare_list_payload(config):
-    # Model returned a bare JSON list instead of the {"markets": [...]} envelope.
-    payload = [{"ticker": "KXCHESSTT-1", "confidence": 0.9}]
-    m = _matcher(config, payload)
-    assert len(m.match("chess", CHESS_SYSTEM_PROMPT, MARKETS)) == 1
+def test_prose_preamble_is_ignored(config):
+    """A stray text block before the tool_use must not break parsing."""
+    content = [
+        _TextBlock("Looking through this list, all the markets contain..."),
+        _ToolUseBlock({"classifications": [
+            {"series_ticker": "KXCHESSTT", "is_match": True, "confidence": 0.9,
+             "reasoning": "x"}]}),
+    ]
+    m = _matcher(config, content)
+    out = m.classify_series("chess", SERIES)
+    assert len(out) == 1
 
 
-def test_tolerates_markdown_fenced_json(config):
-    config.ai_enabled = True
-    m = NicheMarketMatcher(config)
-    fenced = "```json\n" + json.dumps(
-        {"markets": [{"ticker": "KXCHESSTT-1", "confidence": 0.9}]}) + "\n```"
-    m._client = FakeClient(fenced)
-    assert len(m.match("chess", CHESS_SYSTEM_PROMPT, MARKETS)) == 1
-
-
-def test_bad_json_degrades_to_empty(config):
-    config.ai_enabled = True
-    m = NicheMarketMatcher(config)
-    m._client = FakeClient("not json at all { oops")
-    assert m.match("chess", CHESS_SYSTEM_PROMPT, MARKETS) == []
+def test_no_tool_call_degrades_to_empty(config):
+    m = _matcher(config, [_TextBlock("I refuse to use the tool")])
+    assert m.classify_series("chess", SERIES) == []
 
 
 def test_api_error_degrades_to_empty(config):
@@ -118,16 +135,48 @@ def test_api_error_degrades_to_empty(config):
                 raise RuntimeError("api down")
 
     m._client = BoomClient()
-    assert m.match("chess", CHESS_SYSTEM_PROMPT, MARKETS) == []
+    assert m.classify_series("chess", SERIES) == []
 
 
-def test_empty_market_list_skips_llm(config):
-    m = _matcher(config, {"markets": []})
-    assert m.match("chess", CHESS_SYSTEM_PROMPT, []) == []
+def test_empty_series_list_skips_llm(config):
+    m = _matcher(config, [_ToolUseBlock({"classifications": []})])
+    assert m.classify_series("chess", []) == []
     assert m._client.calls == 0
 
 
+def test_budget_exhaustion_skips_llm(config):
+    class SpentBudget:
+        def can_spend(self):
+            return False
+
+        def record(self, cost):
+            pass
+
+    m = _matcher(config, [_ToolUseBlock({"classifications": []})])
+    assert m.classify_series("chess", SERIES, budget=SpentBudget()) == []
+    assert m._client.calls == 0
+
+
+def test_budget_recorded_per_batch(config):
+    class CountingBudget:
+        def __init__(self):
+            self.records = 0
+
+        def can_spend(self):
+            return True
+
+        def record(self, cost):
+            self.records += 1
+
+    budget = CountingBudget()
+    m = _matcher(config, [_ToolUseBlock({"classifications": [
+        {"series_ticker": "KXCHESSTT", "is_match": True, "confidence": 0.9,
+         "reasoning": "x"}]})])
+    m.classify_series("chess", SERIES, budget=budget)
+    assert budget.records == 1
+
+
 def test_system_prompt_lookup():
-    assert system_prompt_for("chess") is CHESS_SYSTEM_PROMPT
+    assert system_prompt_for("chess") is not None
     assert system_prompt_for("esports") is not None
     assert system_prompt_for("nonexistent") is None

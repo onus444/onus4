@@ -51,6 +51,26 @@ def _ts_utc(t: float | None = None) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(t))
 
 
+def _money(v) -> str:
+    """Compact USD: 32400 → '$32K', 1260000 → '$1.26M', 480 → '$480'."""
+    try:
+        n = float(v or 0)
+    except (TypeError, ValueError):
+        return "$0"
+    if abs(n) >= 1_000_000:
+        return f"${n / 1_000_000:.2f}M"
+    if abs(n) >= 1_000:
+        return f"${n / 1_000:.0f}K"
+    return f"${n:.0f}"
+
+
+def _cents(v) -> str:
+    """A [0,1] YES price as cents: 0.15 → '15¢'."""
+    if v is None:
+        return "—"
+    return f"{round(float(v) * 100)}¢"
+
+
 def _rel_time(t: float | None) -> str:
     """'Jun 14 18:00 UTC (in 2h 14m)' for an epoch timestamp."""
     if not t:
@@ -177,6 +197,9 @@ class DiscordReporter:
         self.queue_max = cfg_get(config, "discord_queue_max_size", 50)
         self._clients: dict[str, _WebhookClient] = {}
         self._clients_lock = threading.Lock()
+        # data_wishlist dedup: (niche, what) -> last posted epoch.
+        self._wishlist_last: dict[tuple[str, str], float] = {}
+        self._wishlist_lock = threading.Lock()
         if self.enabled and not (self.system_webhook or self.niche_webhooks):
             self.enabled = False
 
@@ -363,36 +386,70 @@ class DiscordReporter:
 
     def prediction_made(self, niche: str, prediction, market, decision) -> None:
         """Niche channel, EVERY prediction (bet or pass) — the main
-        visibility event, fee math front and center."""
+        visibility event. Full Sprint 4 layout: market context, model output,
+        fee math, AI reasoning paragraph, evidence used, decision."""
         if not cfg_get(self.config, "report_all_predictions", True):
             return
         accepted = bool(getattr(decision, "accepted", False))
-        bid = market.yes_bid
-        ask = market.yes_ask
-        price = (f"{bid:.2f} bid / {ask:.2f} ask (YES)"
-                 if bid is not None and ask is not None else "no quotes")
-        implied = f"{market.mid:.3f}" if market.mid is not None else "—"
-
-        fields = [
-            ("Market", market.title, True),
-            ("Event", market.niche_hint or market.venue, True),
-            ("Time", _rel_time(market.close_time), True),
-            ("Model P(YES)", f"{prediction.final_prob:.3f}", True),
-            ("Market price", price, True),
-            ("Implied prob", implied, True),
-            ("Fee math", self._fee_math_block(decision), False),
-        ]
-        fields.extend(self._decision_fields(decision))
         adj = prediction.ai_adjustment
-        if adj is not None and not adj.error:
-            delta = prediction.final_prob - prediction.quant_prob
-            note = "no change" if abs(delta) < 1e-9 else \
-                (adj.rationale[:80] or "adjusted")
-            fields.append(("AI adjustment", f"{delta:+.3f} ({note})", True))
-            fields.append(("AI sources",
-                           ", ".join(adj.sources_queried) or "none", True))
+        raw = getattr(market, "raw", {}) or {}
+        meta = raw.get("metadata", {}) if isinstance(raw, dict) else {}
+        series = raw.get("series_ticker", "") if isinstance(raw, dict) else ""
+        tournament = meta.get("tournament") or meta.get("game") or ""
 
-        title = f"🎯 {niche.capitalize()} Prediction — {market.title}"
+        # ROW 1 — market context (inline)
+        series_label = series + (f" ({tournament})" if tournament else "")
+        fields = [
+            ("Series", series_label or "—", True),
+            ("Closes", _rel_time(market.close_time), True),
+            ("Volume", _money(getattr(market, "volume", 0)), True),
+        ]
+
+        # ROW 2 — model output (inline)
+        quant = prediction.quant_prob
+        final = prediction.final_prob
+        delta = final - quant
+        ai_line = (f"{final:.3f} ({delta:+.3f})" if adj is not None
+                   and not getattr(adj, "error", "") else "—")
+        fields += [
+            ("Quant prob", f"{quant:.3f} ({prediction.model_name})", True),
+            ("AI adjusted", ai_line, True),
+            ("AI confidence",
+             f"{adj.confidence:.2f}" if adj is not None and not adj.error
+             else "n/a", True),
+        ]
+        implied = market.mid
+        fields.append(("Implied", f"{implied:.3f} (YES {_cents(implied)})"
+                       if implied is not None else "—", True))
+
+        # ROW 3 — fee math (full width, monospace)
+        fields.append(("Fee math", self._fee_math_block(decision), False))
+
+        # ROW 4 — AI reasoning paragraph (full width, NOT inline)
+        if adj is not None and not adj.error:
+            reasoning = adj.reasoning_human or adj.rationale
+            if reasoning:
+                fields.append(("💭 AI reasoning", reasoning[:1024], False))
+            # ROW 5 — evidence used (full width list)
+            evidence = list(getattr(adj, "evidence_used", ()) or ())
+            if not evidence and adj.sources_queried:
+                evidence = [f"queried {s}" for s in adj.sources_queried]
+            if evidence:
+                fields.append(("Evidence used",
+                               "\n".join(f"• {e}" for e in evidence[:8]), False))
+            # Data wishlist (when applicable) — the full ask is also routed to
+            # the system channel; here it's a compact one-liner per item.
+            wishlist = list(getattr(adj, "data_wishlist", ()) or ())
+            if wishlist:
+                fields.append(("🔮 Data wishlist", "\n".join(
+                    f"• {str(w.get('what', ''))[:90]}" for w in wishlist[:4]),
+                    False))
+
+        # ROW 6 — decision (inline)
+        fields.extend(self._decision_fields(decision))
+
+        verb = "🎯" if accepted else "🤔"
+        title = f"{verb} {niche} — {market.title}"
         self.send_to_niche(niche, self._embed(
             title, fields, GOOD if accepted else EDGE, footer_niche=niche),
             critical=True)
@@ -480,27 +537,58 @@ class DiscordReporter:
             "📥 Fill", fields, GOOD, footer_niche=niche), critical=True)
 
     def settlement(self, niche: str, market_id: str, outcome_yes: bool,
-                   pnl: float, prediction_prob: float) -> None:
-        """Niche channel: market resolved — outcome, P&L, calibration note."""
+                   pnl: float, prediction_prob: float,
+                   title: str = "", calibration: dict | None = None,
+                   learning: dict | None = None) -> None:
+        """Niche channel: market resolved — outcome, P&L, calibration, and
+        what we learned. ``title``/``calibration``/``learning`` are optional
+        enrichments; the core Calibration note is unchanged."""
         outcome = "YES" if outcome_yes else "NO"
         correct = (prediction_prob >= 0.5) == outcome_yes
         note = (f"model predicted {prediction_prob:.2f}, outcome {outcome} — "
                 + ("correct" if correct else "wrong"))
-        if pnl > 0.005:
+        # Correct call → green (we read the market right) regardless of paper
+        # P&L sign (a maker order may not have filled).
+        if correct:
             color = GOOD
         elif pnl < -0.005:
             color = BAD
         else:
             color = WARN
         fields = [
-            ("Market", market_id, True),
+            ("Market", (title or market_id)[:256], False),
             ("Outcome", outcome, True),
-            ("P&L", f"${pnl:+.2f}", True),
+            ("Our prediction",
+             f"{prediction_prob:.3f} ({'correct' if correct else 'wrong'})", True),
+            ("Paper P&L", f"${pnl:+.2f}", True),
             ("Calibration", note, False),
         ]
+        if calibration:
+            brier = calibration.get("brier")
+            prev = calibration.get("prev_brier")
+            if brier is not None:
+                trend = ""
+                if prev is not None:
+                    trend = (" (improving ↓)" if brier < prev - 1e-9
+                             else " (worsening ↑)" if brier > prev + 1e-9
+                             else " (flat)")
+                fields.append(("Niche Brier (recent)",
+                               f"{brier:.3f}{trend}", True))
+            helped = calibration.get("ai_helped")
+            hurt = calibration.get("ai_hurt")
+            if helped is not None or hurt is not None:
+                fields.append(("AI helped/hurt",
+                               f"{helped or 0}/{hurt or 0}", True))
+        if learning:
+            value = learning.get("value", {}) or {}
+            summary = ", ".join(f"{k}={v}" for k, v in value.items())[:400]
+            fields.append((
+                f"📚 Learning ({learning.get('learning_type', '—')})",
+                f"{learning.get('subject', '')}: {summary}"[:1024] or "—",
+                False))
         self.send_to_niche(niche, self._embed(
-            "🏁 Market settled", fields, color, footer_niche=niche),
-            critical=True)
+            f"🎯 Settled: {(title or market_id)[:80]}", fields, color,
+            footer_niche=niche), critical=True)
 
     def ai_adjustment(self, niche: str, prediction, market) -> None:
         """Niche channel: AI actually moved the probability."""
@@ -561,28 +649,111 @@ class DiscordReporter:
             critical=True)
 
     # ------------------------------------------------------ discovery events
-    def discovery_complete(self, niche: str, markets: list) -> None:
-        """Niche channel. Posts after each discovery pass. Compact — one embed,
-        fires every ~30 min so it stays tight."""
+    def discovery_complete(self, niche: str, markets: list,
+                           series_matched: list | None = None,
+                           newly_classified: int = 0) -> None:
+        """Niche channel. Posts after each discovery pass: which series matched
+        (with the method that matched them) and the top markets by volume."""
         n = len(markets)
+        n_series = len(series_matched or [])
+        fields: list[tuple[str, str, bool]] = []
+
+        if series_matched:
+            # Sort series by total volume, richest first.
+            ordered = sorted(series_matched,
+                             key=lambda s: getattr(s, "volume", 0), reverse=True)
+            lines = []
+            for s in ordered[:8]:
+                method = getattr(s, "method", "?")
+                conf = getattr(s, "confidence", None)
+                tag = (f"{method} {conf:.2f}" if method == "llm"
+                       and conf is not None else method)
+                title = (getattr(s, "title", "") or s.series_ticker)[:40]
+                lines.append(
+                    f"• {s.series_ticker} ({tag}) — {title} — "
+                    f"{len(getattr(s, 'markets', []))} mkts, "
+                    f"{_money(getattr(s, 'volume', 0))}")
+            fields.append(("Series matched (method)", "\n".join(lines), False))
+
         top = sorted(markets, key=lambda m: getattr(m, "volume", 0),
-                     reverse=True)[:3]
-        top_lines = "\n".join(
-            f"• {m.title[:70]} (vol {getattr(m, 'volume', 0):,})"
-            for m in top) or "—"
-        cats = sorted({m.category for m in markets if getattr(m, "category", "")})
+                     reverse=True)[:5]
+        if top:
+            top_lines = "\n".join(
+                f"{i}. \"{m.title[:60]}\" — {_money(getattr(m, 'volume', 0))}, "
+                f"YES {_cents(getattr(m, 'mid', None))}"
+                for i, m in enumerate(top, 1))
+            fields.append(("Top markets by volume", top_lines, False))
+
         interval = (cfg_get(self.config, "scan_interval_seconds", 300)
                     * cfg_get(self.config, "discovery_interval_scans", 6))
-        next_scan = _rel_time(time.time() + interval)
+        fields.append(("Next discovery",
+                       _rel_time(time.time() + interval), True))
+        if newly_classified:
+            fields.append(("🆕 Newly classified",
+                           f"{newly_classified} series newly classified by LLM, "
+                           "cached for future runs", True))
+
+        title = f"🔍 {niche} discovery — {n} markets across {n_series} series"
+        self.send_to_niche(niche, self._embed(title, fields, INFO,
+                                              footer_niche=niche))
+
+    def data_wishlist(self, niche: str, item: dict, market_id: str = "",
+                      prediction_time: float | None = None) -> None:
+        """SYSTEM channel: the AI is asking for a new data source, in plain
+        English with how to get it. Deduplicated by (niche, what) so the same
+        ask doesn't repost more than once per the configured window."""
+        what = str(item.get("what", "")).strip()
+        if not what:
+            return
+        window = cfg_get(self.config, "data_wishlist_dedup_seconds", 24 * 3600)
+        key = (niche, what.lower())
+        now = time.time()
+        with self._wishlist_lock:
+            last = self._wishlist_last.get(key, 0.0)
+            if now - last < window:
+                return
+            self._wishlist_last[key] = now
+
+        trigger = market_id or "—"
+        if prediction_time:
+            trigger += f", prediction at {_ts_utc(prediction_time)}"
         fields = [
-            ("Markets discovered", str(n), True),
-            ("Categories", ", ".join(cats)[:200] or "—", True),
-            ("Next discovery", next_scan, True),
-            ("Top by volume", top_lines, False),
+            ("What I need", what[:1024], False),
+            ("Why it would help", str(item.get("why", ""))[:1024] or "—", False),
+            ("Estimated value",
+             str(item.get("estimated_value", ""))[:1024] or "—", False),
+            ("How to get it",
+             str(item.get("how_to_get", ""))[:1024] or "—", False),
+            ("Triggered by", trigger[:256], False),
         ]
+        self.send_to_system(self._embed(
+            f"⚠️ AI suggests new data source — {niche}", fields, WARN,
+            footer_niche=niche), critical=True)
+
+    def niche_hourly_rollup(self, niche: str, rollup: dict) -> None:
+        """Niche channel, hourly. Summarizes the last N scans so the per-scan
+        card can stay silent (it was noise every 5 min)."""
+        if not cfg_get(self.config, "report_hourly_rollup", True):
+            return
+        top = rollup.get("top_edge_market") or {}
+        top_str = (f"\"{str(top.get('title', ''))[:50]}\" "
+                   f"(edge {top.get('net_edge', 0):+.4f})"
+                   if top else "—")
+        fields = [
+            ("Scans (last hour)", str(rollup.get("scans", 0)), True),
+            ("Predictions", str(rollup.get("predictions", 0)), True),
+            ("Bets placed", str(rollup.get("orders", 0)), True),
+            ("Markets scanned", str(rollup.get("markets", 0)), True),
+            ("Niche exposure", f"${rollup.get('niche_exposure', 0):.2f}", True),
+            ("Balance", f"${rollup.get('balance', 0):.2f}", True),
+            ("Top market by edge", top_str, False),
+        ]
+        bets = rollup.get("bets_in_flight") or []
+        if bets:
+            fields.append(("Bets in flight",
+                           "\n".join(f"• {b}" for b in bets[:6]), False))
         self.send_to_niche(niche, self._embed(
-            f"🔍 {niche}: {n} markets discovered", fields, INFO,
-            footer_niche=niche))
+            f"📋 {niche} — hourly rollup", fields, INFO, footer_niche=niche))
 
     def new_market_found(self, niche: str, market) -> None:
         """Niche channel. Posts only for genuinely NEW markets (first seen)."""
@@ -631,3 +802,25 @@ class DiscordReporter:
             fields.append((str(k), str(v)[:200], True))
         self.send_to_system(self._embed(
             f"🚨 Guardian — {event_type}", fields, BAD), immediate=True)
+
+    # --------------------------------------------------------- LLM budget
+    def llm_budget_warning(self, status: dict) -> None:
+        """SYSTEM channel: crossed 80% of the daily LLM budget."""
+        fields = [
+            ("Spend today", f"${status.get('cost_today_usd', 0):.2f}", True),
+            ("Daily budget", f"${status.get('daily_budget_usd', 0):.2f}", True),
+            ("Calls today", str(status.get("calls_today", 0)), True),
+        ]
+        self.send_to_system(self._embed(
+            "⚠️ LLM budget at 80%", fields, WARN), critical=True)
+
+    def llm_budget_halted(self, status: dict) -> None:
+        """SYSTEM channel: daily LLM budget reached — degrading to quant-only."""
+        fields = [
+            ("Spend today", f"${status.get('cost_today_usd', 0):.2f}", True),
+            ("Daily budget", f"${status.get('daily_budget_usd', 0):.2f}", True),
+            ("Calls today", str(status.get("calls_today", 0)), True),
+        ]
+        self.send_to_system(self._embed(
+            "⚠️ LLM daily budget reached — running quant-only until midnight "
+            "UTC", fields, WARN), critical=True)

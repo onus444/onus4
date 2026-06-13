@@ -96,9 +96,16 @@ class SettlementPoller:
             pnl = ledger.realized_pnl(market_id=ticker)
 
         last = ledger.latest_prediction(ticker) or {}
+        calibration = None
+        if hasattr(memory, "get_recent_calibration"):
+            try:
+                calibration = memory.get_recent_calibration(niche, n=30)
+            except Exception:  # noqa: BLE001 — enrichment is best-effort
+                calibration = None
         reporter.settlement(
             last.get("niche", niche), ticker, outcome_yes,
-            pnl=pnl, prediction_prob=last.get("final_prob", 0.5))
+            pnl=pnl, prediction_prob=last.get("final_prob", 0.5),
+            title=market.get("title", ""), calibration=calibration)
         log.info("settlement: %s settled YES=%s pnl %+.2f", ticker,
                  outcome_yes, pnl)
 

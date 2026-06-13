@@ -22,9 +22,11 @@ from data_sources.lichess import LichessSource
 from data_sources.odds.kalshi_odds import KalshiOddsSource
 from data_sources.odds.polymarket_odds import PolymarketOddsSource
 from data_sources.pandascore import PandaScoreSource
+from discovery.market_discovery import DiscoveryCoordinator
 from discovery.niche_market_matcher import NicheMarketMatcher
 from edge.edge_engine import EdgeEngine
 from engine.ai_orchestrator import AIOrchestrator
+from engine.llm_budget import LLMBudget
 from engine.quant import QuantEngine
 from niches.registry import build_discoveries, build_niches
 from reporting.discord_reporter import DiscordReporter
@@ -65,9 +67,22 @@ class Orchestrator:
                                              memory=self.memory)
 
         self.quant = QuantEngine()
-        self.ai = AIOrchestrator(config)
-        self.edge = EdgeEngine(config)
         self.reporter = DiscordReporter(config)
+        # Sprint 4: shared LLM budget — the credit-burn guard. It posts a single
+        # WARN to the system channel when the daily cap is hit.
+        self.llm_budget = LLMBudget(
+            config,
+            on_halt=lambda st: self.reporter.llm_budget_halted(st),
+            on_warn=lambda st: self.reporter.llm_budget_warning(st))
+        self.ai = AIOrchestrator(config)
+        # Inject memory (past-market context) and the budget into the AI layer.
+        self.ai.memory = self.memory
+        self.ai.budget = self.llm_budget
+        # The discovery decision lives in the coordinator, not here (wiring).
+        self.discovery = DiscoveryCoordinator(
+            self.catalog, self.discoveries, self.memory, matcher=self.matcher,
+            reporter=self.reporter, config=config, budget=self.llm_budget)
+        self.edge = EdgeEngine(config)
         self.guardian = Guardian(config, self.ledger, reporter=self.reporter)
         self.feedback = FeedbackLoop(self.ledger, config)
         self.settlement_poller = SettlementPoller()
@@ -76,6 +91,8 @@ class Orchestrator:
         # Latest discovery results per niche; populated by _discovery_pass.
         self._discovered: dict[str, list] = {}
         self._scan_count = 0
+        # Hourly-rollup accumulator: niche -> list of recent scan stats.
+        self._rollup_acc: dict[str, list[dict]] = {}
 
         if venue is not None:
             self.venue = venue
@@ -99,32 +116,17 @@ class Orchestrator:
 
     # --------------------------------------------------------- discovery
     def _discovery_pass(self) -> dict[str, list]:
-        """Fetch the full Kalshi catalog and run per-niche discovery.
+        """Run series-first discovery via the coordinator.
 
-        Returns ``{niche_name: list[DiscoveredMarket]}``. Runs on startup and
-        every ``discovery_interval_scans`` scans. The discovered markets — not
-        a blind ``match_market`` pass — drive what each niche predicts.
+        Returns ``{niche_name: list[DiscoveredMarket]}``. The coordinator owns
+        the discovery decision (which series belong to each niche, which markets
+        to claim), caches classifications in memory, and emits the
+        ``discovery_complete`` / ``new_market_found`` embeds. The orchestrator
+        just records the result so scanning knows what to price.
         """
-        try:
-            all_markets = self.catalog.get_all_open_markets()
-        except Exception:  # noqa: BLE001 — a dead catalog must not stop scanning
-            log.exception("discovery: catalog fetch failed")
-            all_markets = []
-
-        results: dict[str, list] = {}
-        for niche_name, discovery in self.discoveries.items():
-            claimed = discovery.claim_markets(all_markets)
-            for m in claimed:
-                is_new = not self.memory.is_known(m.market_id)
-                self.memory.upsert_market(m)
-                if is_new:
-                    self.reporter.new_market_found(niche_name, m)
-            results[niche_name] = claimed
-            log.info("discovery(%s): claimed %d markets", niche_name,
-                     len(claimed))
-            self.reporter.discovery_complete(niche_name, claimed)
-        self._discovered = results
-        return results
+        results = self.discovery.discover()
+        self._discovered = {niche: res.markets for niche, res in results.items()}
+        return self._discovered
 
     def _markets_for_niche(self, niche_name: str, niche) -> list[Market]:
         """The markets to scan for a niche: discovery-claimed Kalshi markets,
@@ -221,12 +223,20 @@ class Orchestrator:
 
             adj = prediction.ai_adjustment
             if adj is not None and not adj.error:
-                if adj.human_action_required and adj.human_action_description:
-                    self.reporter.ai_human_action_required(
-                        niche_name, market.market_id,
-                        adj.human_action_description)
-                if abs(prediction.final_prob - prediction.quant_prob) > 1e-9:
-                    self.reporter.ai_adjustment(niche_name, prediction, market)
+                # Route the AI's data wishlist to the system channel (deduped
+                # in the reporter). Each item explains what data would help and
+                # how to get it. The reasoning itself rides the prediction embed.
+                if adj.human_action_required:
+                    wishlist = list(getattr(adj, "data_wishlist", ()) or ())
+                    if wishlist:
+                        for item in wishlist:
+                            self.reporter.data_wishlist(
+                                niche_name, item, market_id=market.market_id,
+                                prediction_time=prediction.created_at)
+                    elif adj.human_action_description:
+                        self.reporter.ai_human_action_required(
+                            niche_name, market.market_id,
+                            adj.human_action_description)
 
             balance = self.venue.get_balance()
             decision = self.edge.evaluate(
@@ -238,6 +248,7 @@ class Orchestrator:
             self.reporter.prediction_made(niche_name, prediction, market,
                                           decision)
             self._remember_prediction(niche_name, market, prediction, decision)
+            self._track_top_edge(stats, market, decision)
             if not decision.accepted:
                 stats["rejections"][decision.reject_reason] = \
                     stats["rejections"].get(decision.reject_reason, 0) + 1
@@ -279,12 +290,60 @@ class Orchestrator:
             stats["balance"] = 0.0
         stats["niche_exposure"] = self.ledger.open_exposure(niche=niche_name)
         self._last_scan_at[niche_name] = time.time()
-        self.reporter.niche_scan_complete(niche_name, stats)
+        # Per-scan card is noise (fires every scan); opt-in only. The hourly
+        # rollup is the default visibility surface for scan activity.
+        if cfg_get(self.config, "report_per_scan_summary", False):
+            self.reporter.niche_scan_complete(niche_name, stats)
+        self._rollup_acc.setdefault(niche_name, []).append(stats)
         log.info("scan(%s): %s", niche_name, stats)
         return stats
 
+    @staticmethod
+    def _track_top_edge(stats: dict, market, decision) -> None:
+        """Remember the highest-net-edge market seen this scan (for the rollup)."""
+        fm = (getattr(decision, "detail", {}) or {}).get("fee_math") or {}
+        chosen = fm.get("chosen") or {}
+        net = chosen.get("net_edge")
+        if net is None:
+            return
+        best = stats.get("top_edge")
+        if best is None or net > best["net_edge"]:
+            stats["top_edge"] = {"title": market.title, "net_edge": net,
+                                 "market_id": market.market_id}
+
+    def _emit_rollups(self) -> None:
+        """Hourly: roll up the accumulated per-scan stats per niche, then reset
+        the accumulator. Replaces the per-scan card noise."""
+        for niche_name, scans in list(self._rollup_acc.items()):
+            if not scans:
+                continue
+            top = None
+            for s in scans:
+                te = s.get("top_edge")
+                if te and (top is None or te["net_edge"] > top["net_edge"]):
+                    top = te
+            last = scans[-1]
+            rollup = {
+                "scans": len(scans),
+                "predictions": sum(s.get("predictions", 0) for s in scans),
+                "orders": sum(s.get("orders", 0) for s in scans),
+                "markets": last.get("markets", 0),
+                "balance": last.get("balance", 0.0),
+                "niche_exposure": last.get("niche_exposure", 0.0),
+                "top_edge_market": top,
+            }
+            try:
+                self.reporter.niche_hourly_rollup(niche_name, rollup)
+            except Exception:  # noqa: BLE001 — reporting must not break the loop
+                log.exception("rollup(%s) failed", niche_name)
+        self._rollup_acc.clear()
+
     def scan_all(self) -> None:
         self._scan_count += 1
+        # Reset the per-cycle LLM budget counter: one scan cycle = one batch of
+        # the per-cycle safety net (discovery batches + a few AI predictions),
+        # after which the cycle degrades to quant-only/keyword-only.
+        self.llm_budget.start_cycle()
         interval = max(1, cfg_get(self.config, "discovery_interval_scans", 6))
         # Discovery on the first scan and every N scans thereafter.
         if not self._discovered or (self._scan_count - 1) % interval == 0:
@@ -339,6 +398,8 @@ class Orchestrator:
         scheduler.every(feedback_interval, self._run_feedback,
                         name="feedback", run_immediately=False)
         scheduler.every(3600, self._pulse, name="pulse", run_immediately=False)
+        scheduler.every(3600, self._emit_rollups, name="rollup",
+                        run_immediately=False)
         mode = "LIVE" if self.venue.is_live() else "PAPER"
         log.info("onus4 starting: venue=%s mode=%s niches=%s interval=%ss",
                  self.venue.name, mode, list(self.niches), interval)

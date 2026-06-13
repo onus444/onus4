@@ -31,8 +31,17 @@ log = logging.getLogger(__name__)
 _SERIES_TTL = 3600.0        # the series catalog barely changes hour-to-hour
 _OPEN_MARKETS_TTL = 1800.0  # the open-market universe drifts over ~30 min
 
-# Safety cap on pagination so a malformed cursor can never spin forever.
-_MAX_PAGES = 50
+# Safety cap on pagination so a malformed cursor can never spin forever. Sized
+# generously (Kalshi's full open universe is a few thousand markets at 200/page
+# = ~20-30 pages); we only WARN once the count gets implausible, we don't
+# truncate at 50 anymore (Sprint 4: that was clipping Titled Tuesday off the
+# back pages). 250 pages × 200 = 50,000 markets — far past anything real.
+_MAX_PAGES = 250
+# A real Kalshi sweep should never need this many pages; crossing it means a
+# pathological cursor or a category filter that isn't filtering.
+_PAGES_SANITY_WARN = 200
+# Kalshi's documented per-page maximum.
+_PAGE_LIMIT = 200
 
 
 class KalshiCatalogSource(DataSource):
@@ -118,11 +127,19 @@ class KalshiCatalogSource(DataSource):
             payload = self._get_json(url, params=page_params)
             out.extend(payload.get(key, []) or [])
             cursor = payload.get("cursor", "") or ""
+            if page + 1 == _PAGES_SANITY_WARN:
+                # Not a truncation — a smell. 40,000+ records means something
+                # is wrong (no filter applied, or a cursor loop).
+                log.warning("kalshi_catalog: %s crossed %d pages (~%d records) "
+                            "— suspiciously large, check the query filter",
+                            url, _PAGES_SANITY_WARN,
+                            _PAGES_SANITY_WARN * _PAGE_LIMIT)
             if not cursor:
                 break
         else:
-            log.warning("kalshi_catalog: hit page cap (%d) paginating %s — "
-                        "catalog may be truncated", _MAX_PAGES, url)
+            log.error("kalshi_catalog: hit hard page cap (%d) paginating %s — "
+                      "cursor never terminated; catalog truncated", _MAX_PAGES,
+                      url)
         return out
 
     # --------------------------------------------------------- normalize

@@ -1,30 +1,27 @@
-"""LLM-powered fuzzy market matcher.
+"""LLM series classifier — the Sprint 4 cost fix.
 
-Adapted from the SOY BOYS ``llm_matcher``. Single responsibility: given a list
-of Kalshi market titles/tickers and a niche description, use the LLM in ONE
-batch call to identify which markets belong to the niche and extract structured
-metadata.
+Single responsibility: given a list of Kalshi *series* (ticker + title +
+category) and a niche, use the LLM in ONE batch call to decide which series
+belong to the niche. Series → events → markets: classify a series once and
+every market under it is classified for free, forever (the caller caches the
+verdict in ``MarketMemory``).
 
-Design decisions (inherited from SOY BOYS, kept deliberately):
-  * One prompt per niche per discovery run — NOT one prompt per market. The
-    model sees the full picture at once; this is the cheap path.
-  * Confidence threshold: only matches >= ``llm_match_confidence_threshold``
-    (default 0.85) are returned.
-  * Results are meant to be cached by the caller in ``MarketMemory`` — a market
-    matched once should never be re-sent. The matcher itself is stateless; the
-    discovery layer filters already-known tickers before calling.
-  * If the LLM is unavailable (no ``ai_enabled`` / no API key / API error),
-    ``match`` returns ``[]`` silently. Discovery falls back to keyword/regex
-    matching, so the system keeps discovering without the LLM.
+Two design rules, both non-negotiable this sprint:
 
-The matcher returns plain dicts (one per claimed market) keyed by ``ticker``
-with niche-specific fields plus ``confidence``. The niche turns these into
-``DiscoveredMarket`` objects — the matcher stays niche-agnostic.
+  * **Structured output via tool_use, never prose JSON.** The model is forced
+    to call ``classify_series`` with a schema-validated argument, so it cannot
+    return a "Looking through this list..." preamble that breaks the parser.
+  * **One batch call per niche per run.** The ambiguous series (those the cheap
+    passes couldn't classify) go up together. With memory caching the result,
+    steady-state discovery makes ZERO LLM calls.
+
+If the LLM is unavailable (no ``ai_enabled`` / no key / API error) or the
+budget is exhausted, ``classify_series`` returns ``[]`` and discovery degrades
+to keyword/category matching — the system keeps running without it.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Optional
 
@@ -33,41 +30,52 @@ from config import cfg_get
 log = logging.getLogger(__name__)
 
 
-CHESS_SYSTEM_PROMPT = """You are an expert at identifying chess prediction markets.
-You will receive a list of Kalshi market titles and tickers. Identify which ones are
-chess markets and extract structured data from each.
+# Tool schema: the model MUST return classifications matching this shape.
+CLASSIFY_SERIES_TOOL = {
+    "name": "classify_series",
+    "description": ("Classify a list of Kalshi prediction market series by "
+                    "niche relevance. Return one entry per input series."),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "classifications": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "series_ticker": {"type": "string"},
+                        "is_match": {"type": "boolean"},
+                        "confidence": {"type": "number",
+                                       "minimum": 0, "maximum": 1},
+                        "reasoning": {"type": "string",
+                                      "description": "One sentence."},
+                    },
+                    "required": ["series_ticker", "is_match", "confidence",
+                                 "reasoning"],
+                },
+            }
+        },
+        "required": ["classifications"],
+    },
+}
 
-For each chess market return:
-- ticker: the Kalshi ticker (copy it exactly)
-- market_type: "match_winner" | "tournament_winner" | "rating_change" | "other"
-- player_a: first player name (for match markets) or null
-- player_b: second player name (for match markets) or null
-- tournament: tournament name (e.g. "Titled Tuesday", "FIDE World Championship") or null
-- confidence: 0.0-1.0
 
-Only return markets you are confident are chess-related (confidence >= 0.85).
-Respond ONLY with a JSON object {"markets": [...]}. No markdown, no backticks."""
-
-ESPORTS_SYSTEM_PROMPT = """You are an expert at identifying esports prediction markets.
-You will receive a list of Kalshi market titles and tickers. Identify which ones are
-esports markets and extract structured data from each.
-
-For each esports market return:
-- ticker: the Kalshi ticker (copy it exactly)
-- match_type: "match_winner" | "tournament_winner" | "map_winner" | "other"
-- team_a: first team name (for match markets) or null
-- team_b: second team name (for match markets) or null
-- game_title: the game ("CS2", "League of Legends", "Valorant", "Call of Duty",
-  "Overwatch", "Dota 2") or null
-- tournament: tournament name (e.g. "IEM Cologne", "Worlds") or null
-- confidence: 0.0-1.0
-
-Only return markets you are confident are esports-related (confidence >= 0.85).
-Respond ONLY with a JSON object {"markets": [...]}. No markdown, no backticks."""
+def _classify_system_prompt(niche_name: str) -> str:
+    return (
+        f"You are an expert at identifying {niche_name} prediction-market "
+        f"series on Kalshi. You will receive a list of series, each with a "
+        f"ticker, a title, and a category. For EVERY series, decide whether "
+        f"it belongs to the {niche_name} niche and call the classify_series "
+        f"tool with one classification per series. A series belongs to "
+        f"{niche_name} if its markets are about {niche_name} events, players, "
+        f"teams, tournaments, or ratings. Be precise: a near-miss (a different "
+        f"sport, politics, economics, weather) is is_match=false. Give a "
+        f"confidence in [0,1] and a one-sentence reason for each."
+    )
 
 
 class NicheMarketMatcher:
-    """One-batch LLM matcher shared across niches."""
+    """One-batch LLM series classifier shared across niches."""
 
     def __init__(self, config) -> None:
         self.config = config
@@ -85,92 +93,87 @@ class NicheMarketMatcher:
     def enabled(self) -> bool:
         return bool(cfg_get(self.config, "ai_enabled", False))
 
-    def match(self, niche_name: str, system_prompt: str,
-              markets: list[dict]) -> list[dict]:
-        """Identify which ``markets`` belong to ``niche_name``.
+    def classify_series(self, niche_name: str, series: list[dict],
+                        budget=None) -> list[dict]:
+        """Classify ``series`` (``[{series_ticker, title, category}]``) for
+        ``niche_name``.
 
-        ``markets`` is a list of ``{"ticker": str, "title": str}`` (compact —
-        we never send prices or volume to the model). Returns a list of parsed
-        dicts (one per claimed market) each containing at least ``ticker`` and
-        ``confidence``, filtered to ``confidence >= threshold``. Returns ``[]``
-        on any failure or when the LLM is disabled.
+        Returns a list of ``{series_ticker, is_match, confidence, reasoning}``
+        dicts. Returns ``[]`` when the LLM is disabled, the budget is spent, or
+        any call fails — the caller falls back to cheap heuristics.
         """
-        if not markets:
+        if not series:
             return []
         if not self.enabled:
-            log.debug("matcher(%s): LLM disabled — keyword fallback only",
+            log.debug("classify_series(%s): LLM disabled — cheap passes only",
                       niche_name)
             return []
-
-        threshold = cfg_get(self.config, "llm_match_confidence_threshold", 0.85)
-        batch_size = cfg_get(self.config, "llm_match_max_markets_per_batch", 100)
-
-        claimed: list[dict] = []
-        try:
-            for start in range(0, len(markets), batch_size):
-                batch = markets[start:start + batch_size]
-                claimed.extend(self._match_batch(niche_name, system_prompt,
-                                                 batch))
-        except Exception as exc:  # noqa: BLE001 — degrade to keyword matching
-            log.warning("matcher(%s): LLM match failed, falling back to "
-                        "keyword matching: %s", niche_name, exc)
+        if budget is not None and not budget.can_spend():
+            log.warning("classify_series(%s): LLM budget exhausted — skipping "
+                        "%d ambiguous series", niche_name, len(series))
             return []
 
-        valid = [c for c in claimed
-                 if c.get("ticker") and float(c.get("confidence", 0.0)) >= threshold]
-        log.info("matcher(%s): %d/%d markets claimed at confidence >= %.2f",
-                 niche_name, len(valid), len(markets), threshold)
-        return valid
+        batch_size = cfg_get(self.config, "llm_match_max_markets_per_batch", 100)
+        out: list[dict] = []
+        try:
+            for start in range(0, len(series), batch_size):
+                if budget is not None and not budget.can_spend():
+                    log.warning("classify_series(%s): budget hit mid-run",
+                                niche_name)
+                    break
+                batch = series[start:start + batch_size]
+                out.extend(self._classify_batch(niche_name, batch))
+                if budget is not None:
+                    budget.record(
+                        cfg_get(self.config, "llm_est_cost_per_call_usd", 0.01))
+        except Exception as exc:  # noqa: BLE001 — degrade to cheap matching
+            log.warning("classify_series(%s): LLM failed, cheap passes only: %s",
+                        niche_name, exc)
+            return []
+
+        log.info("classify_series(%s): classified %d/%d series via LLM",
+                 niche_name, len(out), len(series))
+        return out
 
     # ------------------------------------------------------------------
-    def _match_batch(self, niche_name: str, system_prompt: str,
-                     batch: list[dict]) -> list[dict]:
+    def _classify_batch(self, niche_name: str, batch: list[dict]) -> list[dict]:
         client = self._get_client()
         model = cfg_get(self.config, "ai_model", "claude-opus-4-8")
         max_tokens = cfg_get(self.config, "ai_max_tokens", 2000)
 
-        # Compact, one line per market — the cheap-token format from SOY BOYS.
         lines = "\n".join(
-            f"{m.get('ticker', '')} | {m.get('title', '')}" for m in batch)
-        user = (f"Identify the {niche_name} markets in this list and extract "
-                f"their structured data:\n\n{lines}")
+            f"{s.get('series_ticker', '')} | {s.get('title', '')} | "
+            f"{s.get('category', '')}" for s in batch)
+        user = (f"Classify each of these Kalshi series for the {niche_name} "
+                f"niche:\n\n{lines}")
 
         response = client.messages.create(
             model=model,
             max_tokens=max_tokens,
-            system=system_prompt,
+            system=_classify_system_prompt(niche_name),
+            tools=[CLASSIFY_SERIES_TOOL],
+            tool_choice={"type": "tool", "name": "classify_series"},
             messages=[{"role": "user", "content": user}],
         )
-        text = "".join(b.text for b in response.content
-                       if getattr(b, "type", "") == "text")
-        return self._parse(text)
+        return self._extract(response)
 
     @staticmethod
-    def _parse(text: str) -> list[dict]:
-        """Validate the LLM's JSON. Tolerates either a bare list or the
-        documented ``{"markets": [...]}`` envelope, and strips stray
-        markdown fences if the model added them anyway."""
-        if not text:
-            return []
-        cleaned = text.strip()
-        if cleaned.startswith("```"):
-            cleaned = cleaned.strip("`")
-            # Drop a leading "json" language hint if present.
-            if cleaned.lstrip().lower().startswith("json"):
-                cleaned = cleaned.lstrip()[4:]
-        try:
-            data = json.loads(cleaned)
-        except (json.JSONDecodeError, ValueError):
-            log.warning("matcher: could not parse LLM JSON: %.200r", text)
-            return []
-        if isinstance(data, dict):
-            data = data.get("markets", [])
-        if not isinstance(data, list):
-            return []
-        return [d for d in data if isinstance(d, dict)]
+    def _extract(response) -> list[dict]:
+        """Pull the forced tool_use argument out of the response. With
+        tool_choice pinned to classify_series there is no prose to parse."""
+        for block in getattr(response, "content", []) or []:
+            if getattr(block, "type", "") != "tool_use":
+                continue
+            data = block.input or {}
+            items = data.get("classifications", [])
+            return [c for c in items
+                    if isinstance(c, dict) and c.get("series_ticker")]
+        return []
 
 
 def system_prompt_for(niche_name: str) -> Optional[str]:
-    """The built-in system prompt for a niche, or None if none is bundled."""
-    return {"chess": CHESS_SYSTEM_PROMPT,
-            "esports": ESPORTS_SYSTEM_PROMPT}.get(niche_name)
+    """The classification system prompt for a niche (always available now —
+    the prompt is generated per niche rather than bundled)."""
+    if niche_name in ("chess", "esports"):
+        return _classify_system_prompt(niche_name)
+    return None

@@ -138,6 +138,30 @@ def test_market_history_for_subject(memory):
     assert sum(1 for h in hist if h["outcome_yes"]) == 1
 
 
+# ------------------------------------------------- recent calibration
+def test_recent_calibration_summarizes_settled(memory):
+    # 4 settled markets; model leaned YES (0.7) and AI nudged to 0.75.
+    for i in range(4):
+        memory.upsert_market(_dm(f"C{i}"))
+        memory.record_prediction(f"C{i}", "chess",
+                                 {"model_prob": 0.7, "ai_adjusted_prob": 0.75,
+                                  "implied_prob": 0.6})
+        memory.settle_market(f"C{i}", outcome_yes=(i < 3))   # 3 YES, 1 NO
+    cal = memory.get_recent_calibration("chess", n=20)
+    assert cal["n"] == 4
+    assert cal["hit_rate"] == pytest.approx(0.75)   # leaned YES, 3/4 correct
+    assert cal["brier"] is not None
+    # AI moved toward the outcome on the 3 YES markets, away on the 1 NO.
+    assert cal["ai_helped"] == 3
+    assert cal["ai_hurt"] == 1
+
+
+def test_recent_calibration_empty_is_safe(memory):
+    cal = memory.get_recent_calibration("chess", n=20)
+    assert cal["n"] == 0
+    assert cal["brier"] is None
+
+
 # ------------------------------------------------- AI data request stats
 def test_useful_data_patterns_ranking(memory):
     memory.record_ai_data_request("chess", "M1", "lichess", "recent_games",

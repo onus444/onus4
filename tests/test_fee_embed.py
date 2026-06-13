@@ -127,6 +127,42 @@ def test_prediction_embed_carries_exact_fee_math(config, engine, monkeypatch):
     assert f"{chosen['net_edge']:+.4f}" in decision_field["value"]
 
 
+def test_prediction_embed_shows_ai_reasoning(config, engine, monkeypatch):
+    """The 'make the thinking visible' rows: reasoning paragraph + evidence."""
+    from engine.prediction import AIAdjustment
+    sent = []
+
+    class _Resp:
+        status_code = 204
+
+    monkeypatch.setattr(dr.requests, "post",
+                        lambda url, json=None, timeout=None:
+                        (sent.append((url, json)), _Resp())[1])
+    config.discord_enabled = True
+    config.discord_niche_webhooks = {"chess": "https://discord.test/chess"}
+    reporter = DiscordReporter(config)
+    reporter._autostart = False
+
+    prediction = make_prediction(0.184)
+    prediction.ai_adjustment = AIAdjustment(
+        requested_prob=0.213, applied_prob=0.213, vetoed=False,
+        rationale="blitz streak", confidence=0.78,
+        reasoning_human="The implied 15c on Carlsen feels low given his "
+                        "blitz dominance.",
+        evidence_used=("Lichess rating 3247", "Memory: 47 past TT markets"))
+    prediction.final_prob = 0.213
+    market = make_market(0.14, 0.16)
+    decision = engine.evaluate(prediction, market, bankroll=1000)
+    reporter.prediction_made("chess", prediction, market, decision)
+    for client in reporter._clients.values():
+        client.drain_pending()
+
+    fields = {f["name"]: f["value"] for f in sent[0][1]["embeds"][0]["fields"]}
+    assert "blitz dominance" in fields["💭 AI reasoning"]
+    assert "Lichess rating 3247" in fields["Evidence used"]
+    assert "0.78" in fields["AI confidence"]
+
+
 def test_pass_embed_is_purple_with_pass_row(config, engine, monkeypatch):
     sent = []
 

@@ -1,19 +1,17 @@
 """Chess-specific Kalshi market discovery.
 
-Implements ``NicheDiscovery`` for chess. Single responsibility: find chess
-markets in the Kalshi catalog and extract player/tournament metadata.
+Implements ``NicheDiscovery`` for chess. Single responsibility: classify chess
+*series* and extract player/tournament metadata from the markets under them.
 
-Three-pass design, cheapest first (zero-cost heuristics before any LLM token):
+Sprint 4 made discovery series-first. The expensive bit — deciding which
+series belong to chess — is driven by the ``DiscoveryCoordinator`` using the
+cheap ``classify_series_cheap`` passes here (known ticker prefix → category →
+title keyword), with the LLM only for the ambiguous remainder. Once a series
+is classified as chess, ``claim_series_markets`` turns its markets into
+``DiscoveredMarket`` objects with regex-extracted metadata, no LLM tokens.
 
-  Pass 1 — series ticker match (zero API, zero LLM).
-  Pass 2 — category match (zero API, zero LLM).
-  Pass 3 — LLM fuzzy match over title-keyword candidates, in ONE batch. This
-           is the safety net for when the seeded series tickers are wrong
-           (Kalshi's real tickers may differ from the screenshot-inferred
-           seeds) — the LLM finds chess markets the heuristics missed.
-
-Markets already known to ``MarketMemory`` are excluded from the LLM batch:
-a market matched once never costs LLM tokens again.
+``claim_markets`` (the full-catalog zero-cost scan) is retained for the legacy
+fallback path and direct testing.
 """
 
 from __future__ import annotations
@@ -23,7 +21,6 @@ import re
 from typing import Optional
 
 from discovery.market_discovery import DiscoveredMarket, NicheDiscovery
-from discovery.niche_market_matcher import CHESS_SYSTEM_PROMPT
 
 log = logging.getLogger(__name__)
 
@@ -44,10 +41,16 @@ class ChessDiscovery(NicheDiscovery):
     # Kalshi category strings that imply chess.
     CHESS_CATEGORIES = ["chess", "chess tournaments", "chess ratings"]
 
-    # Title terms that flag a market as worth sending to the LLM in pass 3.
+    # Title terms that flag a market (or series) as chess-relevant.
     _ADJACENT_TERMS = [
         "chess", "grandmaster", "fide", "checkmate", "titled tuesday",
         "candidates", "elo rating", "world champion",
+    ]
+    # Series-title keywords for the cheap series classification pass.
+    SERIES_KEYWORDS = [
+        "chess", "grandmaster", "fide", "titled tuesday", "candidates",
+        "world chess", "grand chess tour", "olympiad", "grand swiss",
+        "carlsen", "nakamura",
     ]
     # Well-known players whose surname in a title is strong chess evidence.
     _KNOWN_PLAYERS = [
@@ -82,13 +85,48 @@ class ChessDiscovery(NicheDiscovery):
     def niche_name(self) -> str:
         return "chess"
 
+    # ---------------------------------------------------- series-first API
+    def classify_series_cheap(self, series: dict) -> tuple[Optional[str], str, str]:
+        """Cheap (zero-LLM) series classification. Returns
+        ``(classification, method, reasoning)`` where ``classification`` is
+        ``"match"`` when a heuristic fires, else ``None`` (ambiguous → LLM).
+
+        We never assert ``"no_match"`` cheaply — only the LLM does that, so a
+        chess series with an unfamiliar ticker/title isn't silently dropped."""
+        ticker = (series.get("series_ticker") or "").upper()
+        title = (series.get("title") or "").lower()
+        cat = (series.get("category") or "").lower()
+        if ticker and any(ticker.startswith(s) for s in self.KNOWN_CHESS_SERIES):
+            return ("match", "keyword",
+                    f"ticker {ticker} matches a known chess series prefix")
+        if cat in self.CHESS_CATEGORIES:
+            return ("match", "category", f"series category {cat!r} is chess")
+        if any(k in title for k in self.SERIES_KEYWORDS):
+            return ("match", "keyword", "series title contains a chess keyword")
+        return (None, "", "")
+
+    def claim_series_markets(self, markets: list[dict]) -> list[DiscoveredMarket]:
+        """Turn the markets of an already-matched chess series into
+        ``DiscoveredMarket`` objects. Every market is claimed (the series is
+        chess); metadata is regex-extracted, no LLM."""
+        claimed: dict[str, DiscoveredMarket] = {}
+        for m in markets:
+            try:
+                meta = self.extract_metadata(m) or {"matched_by": "series"}
+                meta.setdefault("matched_by", "series")
+                self._claim(m, claimed, metadata=meta)
+            except Exception:  # noqa: BLE001 — one bad market ≠ stop the series
+                log.exception("chess discovery: claim_series_markets failed on %r",
+                              m.get("ticker"))
+        return list(claimed.values())
+
     # ------------------------------------------------------------- claim
     def claim_markets(self, all_markets: list[dict]) -> list[DiscoveredMarket]:
         claimed: dict[str, DiscoveredMarket] = {}
         try:
             self._pass_series(all_markets, claimed)
             self._pass_category(all_markets, claimed)
-            self._pass_llm(all_markets, claimed)
+            self._pass_keyword(all_markets, claimed)
         except Exception:  # noqa: BLE001 — discovery must never crash a scan
             log.exception("chess discovery: claim_markets failed")
         return list(claimed.values())
@@ -110,9 +148,12 @@ class ChessDiscovery(NicheDiscovery):
             if (m.get("category", "") or "").lower() in self.CHESS_CATEGORIES:
                 self._claim(m, claimed)
 
-    def _pass_llm(self, markets: list[dict],
-                  claimed: dict[str, DiscoveredMarket]) -> None:
-        candidates = []
+    def _pass_keyword(self, markets: list[dict],
+                      claimed: dict[str, DiscoveredMarket]) -> None:
+        """Zero-LLM keyword/regex pass: a market with a chess-adjacent title or
+        a known player that regex can parse is claimed. The series-first path
+        (``classify_series_cheap`` + LLM) handles fuzzy cases; this is the
+        offline safety net for the full-catalog fallback scan."""
         for m in markets:
             ticker = m.get("ticker", "")
             if not ticker or ticker in claimed:
@@ -121,36 +162,6 @@ class ChessDiscovery(NicheDiscovery):
             if not (any(t in text for t in self._ADJACENT_TERMS)
                     or any(p in text for p in self._KNOWN_PLAYERS)):
                 continue
-            # Skip markets already matched in a prior run (no repeat LLM cost).
-            if self.memory is not None and self.memory.is_known(ticker):
-                continue
-            candidates.append(m)
-
-        if not candidates:
-            return
-        by_ticker = {m["ticker"]: m for m in candidates}
-
-        if self.matcher is not None and self.matcher.enabled:
-            compact = [{"ticker": m["ticker"], "title": m.get("title", "")}
-                       for m in candidates]
-            for parsed in self.matcher.match("chess", CHESS_SYSTEM_PROMPT, compact):
-                raw = by_ticker.get(parsed.get("ticker"))
-                if raw is None or raw["ticker"] in claimed:
-                    continue
-                meta = {
-                    "market_type": parsed.get("market_type", "other"),
-                    "player_a": parsed.get("player_a"),
-                    "player_b": parsed.get("player_b"),
-                    "tournament": parsed.get("tournament"),
-                    "matched_by": "llm",
-                    "match_confidence": parsed.get("confidence"),
-                }
-                self._claim(raw, claimed, metadata=meta)
-            return
-
-        # Keyword fallback (LLM disabled): claim candidates we can parse with
-        # regex, skip the rest rather than guess.
-        for m in candidates:
             meta = self.extract_metadata(m)
             if meta is not None:
                 self._claim(m, claimed, metadata=meta)

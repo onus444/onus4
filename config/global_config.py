@@ -96,6 +96,20 @@ class GlobalConfig:
         self.ai_max_tokens = 2000
 
         # ------------------------------------------------------------------
+        # LLM rate-limit / budget (Sprint 4 — the credit-burn guard).
+        # ------------------------------------------------------------------
+        # Hard ceilings shared across discovery classification AND the per-
+        # prediction AI orchestrator. When a cap is hit the system degrades
+        # gracefully (quant-only predictions, keyword-only discovery) and posts
+        # a single WARN to the system channel rather than burning credits.
+        self.llm_max_calls_per_scan_cycle = 5     # safety net per scan cycle
+        self.llm_max_calls_per_day = 200
+        self.llm_daily_budget_usd = 2.00          # soft cap: warn 80%, halt 100%
+        # Rough per-call cost estimate (USD) used for the soft budget. Tuned to
+        # a small-batch Opus call; exact spend is reconciled by the provider.
+        self.llm_est_cost_per_call_usd = 0.01
+
+        # ------------------------------------------------------------------
         # Venues
         # ------------------------------------------------------------------
         self.default_venue = "paper"
@@ -144,7 +158,16 @@ class GlobalConfig:
         # Reporting behavior
         # ------------------------------------------------------------------
         self.report_all_predictions = True  # embed for EVERY prediction, not just bets
-        self.report_scan_summary = True     # niche_scan_complete after every scan
+        # Per-scan summary is noisy (fires every scan). In Sprint 4 the
+        # orchestrator no longer emits it per scan — it accumulates an hourly
+        # rollup instead. The method is retained (gate default-on) for opt-in
+        # debugging via report_scan_summary.
+        self.report_scan_summary = True
+        self.report_per_scan_summary = False  # orchestrator emits per-scan card?
+        self.report_hourly_rollup = True      # once-per-hour rollup of recent scans
+        # A data-wishlist suggestion for the same (niche, what) won't repost
+        # more than once per this many seconds.
+        self.data_wishlist_dedup_seconds = 24 * 3600
 
         # ------------------------------------------------------------------
         # Chess data

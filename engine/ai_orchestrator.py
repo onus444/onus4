@@ -47,43 +47,68 @@ and then either:
 Never adjust on vibes, general reasoning about who "should" win, or to round
 numbers. The quant model already priced the matchup.
 
-Separately: if during research you identify that a BETTER data source exists
-but using it requires a human act (API registration, account signup, key
-acquisition, paid subscription), report it via human_action_required /
-human_action_description. This never affects the current prediction — it is
-routed to the operators as a suggestion."""
+After making your adjustment, ALSO articulate, in plain human English, WHY you
+decided what you did (2-4 sentences), WHAT evidence you considered, and WHAT
+data you wish you had access to that would improve future predictions in this
+niche. This reasoning is shown to a human operator — make it specific and
+honest, citing the memory context and any data you fetched.
 
-_DECISION_SCHEMA = {
+Separately: if a data-source improvement requires a human act (API
+registration, account signup, key acquisition, paid subscription), set
+human_action_required and describe it. This never affects the current
+prediction — it is routed to the operators as a suggestion."""
+
+# Sprint 4: the decision comes back via a FORCED tool call (tool_use), so the
+# model cannot return a prose preamble that breaks parsing. The schema also
+# carries the "make the thinking visible" fields.
+_WISHLIST_ITEM_SCHEMA = {
     "type": "object",
     "properties": {
-        "adjusted_probability": {
-            "type": ["number", "null"],
-            "description": "Your adjusted probability for YES, or null to keep the quant probability unchanged.",
-        },
-        "veto": {
-            "type": "boolean",
-            "description": "True to block any bet on this market.",
-        },
-        "confidence": {
-            "type": "number",
-            "description": "Confidence in this decision, 0 to 1.",
-        },
-        "rationale": {
-            "type": "string",
-            "description": "Concrete, evidence-based reason for the decision. Cite which data you checked.",
-        },
-        "human_action_required": {
-            "type": "boolean",
-            "description": "True if you identified a data-source improvement that needs a human act (API registration, signup, key acquisition).",
-        },
-        "human_action_description": {
-            "type": "string",
-            "description": "What the human should do and why it would improve predictions. Empty when human_action_required is false.",
-        },
+        "what": {"type": "string",
+                 "description": "The data source/feed you wish you had."},
+        "why": {"type": "string",
+                "description": "Why it would improve predictions in this niche."},
+        "estimated_value": {"type": "string",
+                            "description": "Rough expected improvement."},
+        "how_to_get": {"type": "string",
+                       "description": "Concrete steps to obtain it."},
     },
-    "required": ["adjusted_probability", "veto", "confidence", "rationale",
-                 "human_action_required", "human_action_description"],
-    "additionalProperties": False,
+    "required": ["what", "why", "estimated_value", "how_to_get"],
+}
+
+RECORD_DECISION_TOOL = {
+    "name": "record_decision",
+    "description": ("Record your final decision on this market, your "
+                    "human-readable reasoning, the evidence you used, and any "
+                    "data you wish you had."),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "adjusted_probability": {
+                "type": ["number", "null"],
+                "description": "Adjusted YES probability, or null to keep quant unchanged.",
+            },
+            "veto": {"type": "boolean",
+                     "description": "True to block any bet on this market."},
+            "confidence": {"type": "number", "minimum": 0, "maximum": 1,
+                           "description": "Confidence in this decision, 0 to 1."},
+            "rationale": {"type": "string",
+                          "description": "Concrete, evidence-based reason. Cite data checked."},
+            "reasoning_human": {"type": "string",
+                                "description": "2-4 sentences of plain-English reasoning for a human."},
+            "evidence_used": {"type": "array", "items": {"type": "string"},
+                              "description": "Data sources/facts that influenced the call."},
+            "data_wishlist": {"type": "array", "items": _WISHLIST_ITEM_SCHEMA,
+                              "description": "Data you wish you had for this niche."},
+            "human_action_required": {"type": "boolean",
+                                      "description": "True if a wishlist item needs a human act (signup/registration)."},
+            "human_action_description": {"type": "string",
+                                         "description": "What the human should do. Empty when not required."},
+        },
+        "required": ["adjusted_probability", "veto", "confidence", "rationale",
+                     "reasoning_human", "evidence_used", "data_wishlist",
+                     "human_action_required", "human_action_description"],
+    },
 }
 
 
@@ -91,6 +116,9 @@ class AIOrchestrator:
     def __init__(self, config) -> None:
         self.config = config
         self._client = None
+        # Injected by the orchestrator after construction (None in unit tests).
+        self.memory = None      # MarketMemory — feeds past-market context
+        self.budget = None      # LLMBudget — the credit-burn guard
 
     # Lazy import/init so the whole system runs without the anthropic package
     # or an API key when ai_enabled is false.
@@ -104,6 +132,12 @@ class AIOrchestrator:
         """Possibly adjust/veto a prediction. Always returns the prediction
         (mutated in place) with an AIAdjustment attached when the AI ran."""
         if not cfg_get(self.config, "ai_enabled", False):
+            return prediction
+        # Budget guard: when the daily LLM cap is hit, degrade to quant-only
+        # rather than burning credits. The budget posts its own WARN once.
+        if self.budget is not None and not self.budget.can_spend():
+            log.info("ai_orchestrator: LLM budget reached — quant-only for %s",
+                     getattr(market, "market_id", "?"))
             return prediction
         try:
             adjustment = self._run(prediction, market)
@@ -132,6 +166,7 @@ class AIOrchestrator:
         messages = [{"role": "user", "content": self._build_prompt(prediction, market)}]
 
         data_requests = 0
+        api_calls = 0
         sources_queried: list[str] = []
         response = None
         # Manual tool loop with a hard iteration cap — the AI's data budget
@@ -144,6 +179,7 @@ class AIOrchestrator:
                 tools=tools,
                 messages=messages,
             )
+            api_calls += 1
             if response.stop_reason != "tool_use":
                 break
             messages.append({"role": "assistant", "content": response.content})
@@ -167,11 +203,18 @@ class AIOrchestrator:
             messages.append({"role": "user", "content": results})
 
         decision = self._extract_decision(response, client, model)
+        api_calls += 1
+        # One orchestrate = one logical LLM "call" for the count-based caps;
+        # its cost reflects every underlying API call (tool loop + decision).
+        if self.budget is not None:
+            per = cfg_get(self.config, "llm_est_cost_per_call_usd", 0.01)
+            self.budget.record(per * api_calls)
         return self._apply_bounds(decision, prediction, model, data_requests,
                                   sources_queried=tuple(sources_queried))
 
     def _build_prompt(self, prediction: Prediction, market: Market) -> str:
         sources = {n: s.description for n, s in all_sources().items()}
+        memory_block = self._memory_context_block(prediction, market)
         return (
             f"Market: {market.title!r} (id {market.market_id}, venue "
             f"{market.venue}, yes_bid={market.yes_bid}, yes_ask={market.yes_ask})\n"
@@ -181,12 +224,54 @@ class AIOrchestrator:
             f"(confidence {prediction.confidence:.2f})\n"
             f"Quant rationale: {prediction.rationale}\n"
             f"Features: {json.dumps(prediction.features, default=str)}\n\n"
+            f"{memory_block}"
             f"Available data sources: {json.dumps(sources)}\n\n"
             "Check for material information the quant model can't see, then "
-            "give your decision as JSON matching the required schema. "
-            "Adjustments outside the allowed band will be clamped by the "
-            "system, so don't bother exceeding it."
+            "call record_decision with your verdict, plain-English reasoning, "
+            "the evidence you used, and any data you wish you had. Adjustments "
+            "outside the allowed band are clamped by the system, so don't "
+            "bother exceeding it."
         )
+
+    def _subject(self, prediction: Prediction, market: Market) -> str:
+        """The primary participant the market is about (player_a / team_a),
+        used to pull this subject's history and learnings from memory."""
+        raw = getattr(market, "raw", {}) or {}
+        meta = raw.get("metadata", {}) if isinstance(raw, dict) else {}
+        for key in ("player_a", "team_a", "subject"):
+            v = meta.get(key)
+            if v:
+                return str(v)
+        return ""
+
+    def _memory_context_block(self, prediction: Prediction,
+                              market: Market) -> str:
+        """A structured block of what memory knows — past similar markets,
+        stored learnings, useful data patterns, recent calibration — so the AI
+        predicts WITH memory, not blind. Empty string when no memory wired."""
+        memory = self.memory
+        if memory is None:
+            return ""
+        niche = prediction.niche
+        subject = self._subject(prediction, market)
+        try:
+            context = {
+                "subject": subject,
+                "past_markets_similar":
+                    memory.get_market_history_for_subject(niche, subject)[:8]
+                    if subject else [],
+                "learnings_for_subject":
+                    memory.get_learnings(niche, subject)[:8] if subject else [],
+                "useful_data_patterns":
+                    memory.get_useful_data_patterns(niche)[:6],
+                "recent_calibration": memory.get_recent_calibration(niche, n=20),
+            }
+        except Exception as exc:  # noqa: BLE001 — context is best-effort
+            log.info("ai_orchestrator: memory context failed: %s", exc)
+            return ""
+        return ("Memory context (what this system has learned — predict WITH "
+                "this, not blind):\n"
+                f"{json.dumps(context, default=str)[:6000]}\n\n")
 
     @staticmethod
     def _fetch_tool_definition() -> dict:
@@ -222,24 +307,32 @@ class AIOrchestrator:
             return {"error": str(exc)}
 
     def _extract_decision(self, response, client, model) -> dict:
-        """Final structured-output call: re-ask for the decision as strict
-        JSON. One extra cheap round trip buys schema-guaranteed parsing."""
+        """Final structured-output call: re-ask for the decision via a FORCED
+        tool call. tool_use guarantees the argument matches the schema — no
+        prose preambles, no JSON parsing errors (the Sprint 4 fix)."""
         text = "".join(b.text for b in response.content if b.type == "text")
         final = client.messages.create(
             model=model,
-            max_tokens=500,
-            output_config={"format": {"type": "json_schema",
-                                      "schema": _DECISION_SCHEMA}},
+            max_tokens=1200,
+            tools=[RECORD_DECISION_TOOL],
+            tool_choice={"type": "tool", "name": "record_decision"},
             messages=[{
                 "role": "user",
-                "content": ("Convert this analysis into the decision JSON. "
-                            "If it states no adjustment is needed, use "
-                            "adjusted_probability null and veto false.\n\n"
+                "content": ("Record your decision for this market using the "
+                            "record_decision tool. If no adjustment is needed, "
+                            "use adjusted_probability null and veto false. "
+                            "Always fill reasoning_human (2-4 sentences), "
+                            "evidence_used, and data_wishlist.\n\n"
                             + (text or "(no analysis text — keep quant probability)")),
             }],
         )
-        decision_text = next(b.text for b in final.content if b.type == "text")
-        return json.loads(decision_text)
+        for block in final.content:
+            if getattr(block, "type", "") == "tool_use":
+                return dict(block.input or {})
+        # Defensive: the model didn't call the tool (shouldn't happen with a
+        # forced tool_choice). Degrade to "no change".
+        log.warning("ai_orchestrator: decision tool not called — keeping quant")
+        return {"adjusted_probability": None, "veto": False}
 
     def _apply_bounds(self, decision: dict, prediction: Prediction,
                       model: str, data_requests: int,
@@ -273,4 +366,27 @@ class AIOrchestrator:
             human_action_required=bool(decision.get("human_action_required", False)),
             human_action_description=str(
                 decision.get("human_action_description", ""))[:2000],
+            reasoning_human=str(decision.get("reasoning_human", ""))[:2000],
+            evidence_used=tuple(
+                str(e)[:200] for e in (decision.get("evidence_used") or [])
+                if e)[:12],
+            data_wishlist=tuple(self._clean_wishlist(
+                decision.get("data_wishlist") or [])),
         )
+
+    @staticmethod
+    def _clean_wishlist(items: list) -> list[dict]:
+        """Normalize wishlist items to the documented shape, dropping junk."""
+        out: list[dict] = []
+        for it in items:
+            if not isinstance(it, dict) or not it.get("what"):
+                continue
+            out.append({
+                "what": str(it.get("what", ""))[:300],
+                "why": str(it.get("why", ""))[:500],
+                "estimated_value": str(it.get("estimated_value", ""))[:300],
+                "how_to_get": str(it.get("how_to_get", ""))[:300],
+            })
+            if len(out) >= 6:
+                break
+        return out

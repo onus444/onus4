@@ -28,7 +28,8 @@ class FakeReporter:
         self.settlements = []
         self.learnings = []
 
-    def settlement(self, niche, market_id, outcome_yes, pnl, prediction_prob):
+    def settlement(self, niche, market_id, outcome_yes, pnl, prediction_prob,
+                   title="", calibration=None, learning=None):
         self.settlements.append((niche, market_id, outcome_yes))
 
     def learning_stored(self, niche, learning):

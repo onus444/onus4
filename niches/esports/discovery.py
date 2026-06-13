@@ -1,12 +1,12 @@
 """Esports-specific Kalshi market discovery.
 
-Implements ``NicheDiscovery`` for esports — same three-pass structure as chess
-(series → category → LLM). Esports is the highest-activity niche on Kalshi
-right now (227 markets, $36M+ weekly volume across CS2/LoL/Valorant/CoD/OW), so
-getting its discovery right is where the system earns its keep.
-
-The seeded series tickers are guesses from Kalshi's naming patterns; the LLM
-pass finds the real ones if the seeds are wrong.
+Implements ``NicheDiscovery`` for esports — series-first, same shape as chess.
+Esports is the highest-activity niche on Kalshi right now (CS2/LoL/Valorant/
+CoD/OW), so getting its series classification right is where the system earns
+its keep. The ``DiscoveryCoordinator`` drives ``classify_series_cheap`` (known
+ticker prefix → category → title keyword) and only sends the ambiguous
+remainder to the LLM in one batch; ``claim_series_markets`` then extracts
+team/game metadata via regex, no LLM tokens.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ import re
 from typing import Optional
 
 from discovery.market_discovery import DiscoveredMarket, NicheDiscovery
-from discovery.niche_market_matcher import ESPORTS_SYSTEM_PROMPT
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +49,12 @@ class EsportsDiscovery(NicheDiscovery):
     _ADJACENT_TERMS = [
         "esports", "iem", "blast", "esl", "major", "tournament", "lan",
     ]
+    # Series-title keywords for the cheap series classification pass.
+    SERIES_KEYWORDS = [
+        "esports", "counter-strike", "counter strike", "cs2", "csgo",
+        "league of legends", "valorant", "call of duty", "overwatch", "dota",
+        "iem", "blast", "esl", "vct", "lck", "lpl", "worlds",
+    ]
     _KNOWN_TEAMS = [
         "navi", "natus vincere", "vitality", "faze", "spirit", "mouz", "g2",
         "heroic", "liquid", "cloud9", "fnatic", "t1", "geng", "sentinels",
@@ -70,13 +75,46 @@ class EsportsDiscovery(NicheDiscovery):
     def niche_name(self) -> str:
         return "esports"
 
+    # ---------------------------------------------------- series-first API
+    def classify_series_cheap(self, series: dict) -> tuple[Optional[str], str, str]:
+        """Cheap (zero-LLM) series classification: known ticker prefix →
+        category → title keyword. Returns ``("match", method, reasoning)`` or
+        ``(None, "", "")`` when ambiguous (the LLM decides)."""
+        ticker = (series.get("series_ticker") or "").upper()
+        title = (series.get("title") or "").lower()
+        cat = (series.get("category") or "").lower()
+        if ticker and any(ticker.startswith(s)
+                          for s in self.KNOWN_ESPORTS_SERIES):
+            return ("match", "keyword",
+                    f"ticker {ticker} matches a known esports series prefix")
+        if cat in self.ESPORTS_CATEGORIES:
+            return ("match", "category", f"series category {cat!r} is esports")
+        if any(k in title for k in self.SERIES_KEYWORDS):
+            return ("match", "keyword",
+                    "series title contains an esports keyword")
+        return (None, "", "")
+
+    def claim_series_markets(self, markets: list[dict]) -> list[DiscoveredMarket]:
+        """Turn the markets of an already-matched esports series into
+        ``DiscoveredMarket`` objects, regex metadata only."""
+        claimed: dict[str, DiscoveredMarket] = {}
+        for m in markets:
+            try:
+                meta = self.extract_metadata(m) or {"matched_by": "series"}
+                meta.setdefault("matched_by", "series")
+                self._claim(m, claimed, metadata=meta)
+            except Exception:  # noqa: BLE001
+                log.exception("esports discovery: claim_series_markets failed "
+                              "on %r", m.get("ticker"))
+        return list(claimed.values())
+
     # ------------------------------------------------------------- claim
     def claim_markets(self, all_markets: list[dict]) -> list[DiscoveredMarket]:
         claimed: dict[str, DiscoveredMarket] = {}
         try:
             self._pass_series(all_markets, claimed)
             self._pass_category(all_markets, claimed)
-            self._pass_llm(all_markets, claimed)
+            self._pass_keyword(all_markets, claimed)
         except Exception:  # noqa: BLE001 — discovery must never crash a scan
             log.exception("esports discovery: claim_markets failed")
         return list(claimed.values())
@@ -95,8 +133,8 @@ class EsportsDiscovery(NicheDiscovery):
             if (m.get("category", "") or "").lower() in self.ESPORTS_CATEGORIES:
                 self._claim(m, claimed)
 
-    def _pass_llm(self, markets, claimed) -> None:
-        candidates = []
+    def _pass_keyword(self, markets, claimed) -> None:
+        """Zero-LLM keyword/regex pass for the full-catalog fallback scan."""
         for m in markets:
             ticker = m.get("ticker", "")
             if not ticker or ticker in claimed:
@@ -108,35 +146,6 @@ class EsportsDiscovery(NicheDiscovery):
             if not (game_hit or any(t in text for t in self._ADJACENT_TERMS)
                     or any(t in text for t in self._KNOWN_TEAMS)):
                 continue
-            if self.memory is not None and self.memory.is_known(ticker):
-                continue
-            candidates.append(m)
-
-        if not candidates:
-            return
-        by_ticker = {m["ticker"]: m for m in candidates}
-
-        if self.matcher is not None and self.matcher.enabled:
-            compact = [{"ticker": m["ticker"], "title": m.get("title", "")}
-                       for m in candidates]
-            for parsed in self.matcher.match("esports", ESPORTS_SYSTEM_PROMPT,
-                                             compact):
-                raw = by_ticker.get(parsed.get("ticker"))
-                if raw is None or raw["ticker"] in claimed:
-                    continue
-                meta = {
-                    "match_type": parsed.get("match_type", "other"),
-                    "team_a": parsed.get("team_a"),
-                    "team_b": parsed.get("team_b"),
-                    "game": parsed.get("game_title"),
-                    "tournament": parsed.get("tournament"),
-                    "matched_by": "llm",
-                    "match_confidence": parsed.get("confidence"),
-                }
-                self._claim(raw, claimed, metadata=meta)
-            return
-
-        for m in candidates:
             meta = self.extract_metadata(m)
             if meta is not None:
                 self._claim(m, claimed, metadata=meta)
