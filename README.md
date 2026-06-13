@@ -50,23 +50,39 @@ core/orchestrator.py        the main loop (wiring only, no logic)
   ├─ niches/                Layer 1 — plugins: chess/, esports/
   │    └─ niche.py, model.py, features.py, config.py   per niche
   ├─ data_sources/          Layer 2 — dumb pipes w/ cache + rate limits
-  │    ├─ lichess.py, chesscom.py, esports_hltv.py
+  │    ├─ lichess.py, chesscom.py, esports_hltv.py, pandascore.py
+  │    ├─ kalshi_catalog.py  series/event/market catalog (discovery feed)
   │    └─ odds/kalshi_odds.py, odds/polymarket_odds.py
+  ├─ discovery/             Layer 2.5 — autonomous market discovery
+  │    ├─ market_discovery.py   DiscoveredMarket + NicheDiscovery ABC
+  │    └─ niche_market_matcher.py  one-batch LLM fuzzy matcher
   ├─ engine/                Layer 3 — prediction
   │    ├─ prediction.py     Prediction + AIAdjustment provenance objects
   │    ├─ quant.py          runs niche models, applies recalibration
   │    └─ ai_orchestrator.py  bounded AI layer (Anthropic API)
   ├─ edge/                  Layer 4 — fees.py, edge_engine.py, sizing.py
   ├─ venues/                Layer 5 — paper.py (default), kalshi.py, polymarket.py
-  ├─ store/                 Layer 6 — ledger.py (SQLite), calibration.py, feedback.py
-  └─ core/                  Layer 7 — guardian.py, scheduler.py, orchestrator.py
+  ├─ store/                 Layer 6 — ledger.py, calibration.py, feedback.py,
+  │                                   market_memory.py (the intelligence layer)
+  └─ core/                  Layer 7 — guardian.py, scheduler.py, orchestrator.py,
+                                      settlement_poller.py
 reporting/discord_reporter.py   optional webhook embeds (off unless configured)
 cli.py                          entry point
 ```
 
-The loop, per niche, per scan: **venue markets → niche.match_market →
-quant predict → AI orchestrate → edge evaluate → Guardian approve →
-execute → ledger → (daily) feedback/recalibration.**
+The loop, per niche, per scan: **discovered markets → quant predict (with
+memory-learned priors) → AI orchestrate → edge evaluate → Guardian approve →
+execute → ledger + memory → (every 15 min) settlement poll → learning
+extraction → (daily) feedback/recalibration.**
+
+Discovery runs on startup and every `discovery_interval_scans` scans: the
+Kalshi catalog is swept, each niche's `NicheDiscovery` claims its markets
+(series-ticker → category → one-batch LLM fuzzy match, cheapest first), and
+claimed markets land in `MarketMemory`. The scan then prices exactly those
+tickers — no more blind `match_market` pattern guessing. Settled outcomes are
+auto-polled, fed back into memory, and distilled into structured *learnings*
+(player strength vs market, per-tournament model bias) that sharpen the next
+scan's prior before the AI ever sees it.
 
 ## Setup
 
@@ -146,7 +162,12 @@ every data source, flagging the unreliable ones in the ledger.
 
 **New niche** — create `niches/<name>/` implementing the `Niche` ABC
 (`match_market`, `predict`, `backtest`), add it to the dict in
-`niches/registry.py`, and list it in `enabled_niches`. No core edits.
+`niches/registry.py`, and list it in `enabled_niches`. To make it
+self-discover Kalshi markets, also add a `NicheDiscovery` implementation
+(`discovery/market_discovery.py` ABC: `claim_markets`, `extract_metadata`)
+and one entry in `build_discoveries`. Add its webhook env var
+(`DISCORD_WEBHOOK_<NAME>`) and any data source(s). No edits to catalog,
+memory, matcher, or the settlement poller.
 
 **New data source** — subclass `DataSource` (`fetch`, `normalize`,
 `health_check`; cache + rate limiting are inherited), register it in
@@ -181,3 +202,34 @@ venues default to worst-case Kalshi fees on purpose).
 - **Paper maker fills are deliberately pessimistic** (base fill probability
   plus an adverse-selection boost when the market trades through you), so
   paper results understate rather than flatter edge.
+
+### Sprint 3 (discovery + memory) notes
+
+- **Discovery is its own layer (`discovery/`)**, sitting between the catalog
+  source and the niches. `KalshiCatalogSource` knows the catalog and nothing
+  else; `NicheDiscovery` subclasses own the claiming logic. Adding a niche's
+  discovery is one line in `build_discoveries` — zero edits to catalog, memory,
+  or matcher, matching the "new niche = new folder + registry entry" rule.
+- **Series-ticker seeds are best-effort; the LLM pass is the safety net.** The
+  seeded chess/esports series tickers are inferred from Kalshi URL patterns and
+  may be wrong. Discovery runs cheapest-first (series → category → LLM batch),
+  so wrong seeds cost nothing and the one-batch LLM match (confidence ≥ 0.85)
+  finds the real markets. With no API key the LLM pass is skipped and discovery
+  falls back to regex/keyword claiming — the system still discovers, just less.
+- **Memory learnings are applied in the niche, not inside the pure model.**
+  The spec says "`model.py` applies learnings"; we keep `win_probability`
+  deterministic and backtestable by giving it an optional `calibration_shift`
+  (default 0.0, so the offline backtest is untouched) and computing that shift
+  in `ChessNiche` from `MarketMemory`. Same outcome — the quant number the AI
+  sees is already memory-corrected — without a DB handle in the model or a
+  contaminated backtest. The shift is bounded by `ai_max_abs_adjustment`.
+- **PandaScore is the canonical esports feed, with graceful fallback.** It
+  registers as `pandascore` and the esports niche prefers it, falling back to
+  the bundled sample feed when `PANDASCORE_API_KEY` is unset (health check
+  reports the degradation honestly). HLTV scraping was rejected for the same
+  ToS/brittleness reasons as Sprint 1.
+- **The settlement poller takes a `catalog` + optional `venue`.** The spec's
+  signature named a `kalshi_odds` argument; per-market settlement status lives
+  most naturally on the catalog source (`get_market_status`), and an optional
+  `venue` lets the poller reconcile paper cash while still recording outcomes,
+  memory settlement, and learning extraction in one place.

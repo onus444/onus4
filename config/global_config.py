@@ -154,6 +154,36 @@ class GlobalConfig:
         self.chess_min_player_games = 10       # minimum games to trust a rating
 
         # ------------------------------------------------------------------
+        # Discovery (Sprint 3) — autonomous Kalshi market discovery
+        # ------------------------------------------------------------------
+        self.discovery_interval_scans = 6        # run discovery every N scans
+        self.discovery_cache_ttl_seconds = 1800  # 30-min catalog cache
+        self.llm_match_confidence_threshold = 0.85
+        self.llm_match_max_markets_per_batch = 100
+        # When discovery claims nothing for a niche (e.g. catalog fetch failed),
+        # fall back to the legacy match_market() pass so the niche isn't blind.
+        self.discovery_fallback_to_match = True
+
+        # ------------------------------------------------------------------
+        # Esports data (PandaScore — canonical live feed)
+        # ------------------------------------------------------------------
+        self.pandascore_api_key = os.environ.get("PANDASCORE_API_KEY", "")
+        self.pandascore_api_base = os.environ.get(
+            "PANDASCORE_API_URL", "https://api.pandascore.co")
+
+        # ------------------------------------------------------------------
+        # Market memory (Sprint 3) — the intelligence layer
+        # ------------------------------------------------------------------
+        self.memory_path = os.environ.get("ONUS4_MEMORY", "onus4_memory.sqlite")
+        self.learning_min_sample_size = 5      # min outcomes before a learning
+        self.learning_min_confidence = 0.65
+
+        # ------------------------------------------------------------------
+        # Settlement polling (Sprint 3)
+        # ------------------------------------------------------------------
+        self.settlement_poll_interval_seconds = 900  # 15 min
+
+        # ------------------------------------------------------------------
         # Niches
         # ------------------------------------------------------------------
         self.enabled_niches = ["chess", "esports"]

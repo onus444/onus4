@@ -76,9 +76,19 @@ class ChessNiche(Niche):
             return self._market_prior(market)
 
         features = MatchupFeatures(feats_a, feats_b, tc, self._last_data_at)
+
+        # Memory-driven soft prior: apply learnings from past settled markets
+        # (player strength vs market, per-tournament model bias) as a bounded
+        # calibration shift BEFORE the model emits its number, so the AI layer
+        # works from an already-better prior. No-op when memory is absent.
+        meta = market.raw.get("metadata", {}) if isinstance(market.raw, dict) else {}
+        shift, learn_feats = self._memory_calibration(meta)
+
         prob, confidence, rationale = chess_model.win_probability(
-            features, self.chess_cfg
+            features, self.chess_cfg, calibration_shift=shift
         )
+        feat_dict = features.to_dict()
+        feat_dict.update(learn_feats)
         return Prediction(
             niche=self.name,
             market_id=market.market_id,
@@ -86,10 +96,65 @@ class ChessNiche(Niche):
             quant_prob=prob,
             model_name=chess_model.MODEL_NAME,
             confidence=confidence,
-            features=features.to_dict(),
+            features=feat_dict,
             rationale=rationale,
             data_as_of=self._last_data_at,
         )
+
+    def _memory_calibration(self, meta: dict) -> tuple[float, dict]:
+        """Compute a bounded calibration shift (probability points for player A)
+        from MarketMemory learnings, plus extra features for provenance.
+
+        Sources, all grounded in realized outcomes:
+          * ``model_calibration`` for the tournament — correct systematic model
+            bias (we shift opposite the measured bias).
+          * ``player_strength`` for each player — markets that historically
+            under/overprice a player pull the prior toward the realized rate.
+          * historical win rate for player A — surfaced as a feature.
+        """
+        memory = getattr(self, "memory", None)
+        if memory is None:
+            return 0.0, {}
+        cap = cfg_get(self.config, "ai_max_abs_adjustment", 0.08)
+        shift = 0.0
+        feats: dict = {}
+
+        tournament = meta.get("tournament")
+        if tournament:
+            for ln in memory.get_learnings("chess", subject=str(tournament)):
+                if ln.get("learning_type") == "model_calibration":
+                    bias = (ln.get("value", {}) or {}).get("avg_model_bias", 0.0)
+                    # We run `bias` too high → shift down by that much.
+                    shift -= bias * float(ln.get("confidence", 0.5))
+                    feats["learn_model_bias"] = bias
+
+        def player_pull(subject, sign):
+            nonlocal shift
+            if not subject:
+                return
+            for ln in memory.get_learnings("chess", subject=str(subject)):
+                if ln.get("learning_type") != "player_strength":
+                    continue
+                val = ln.get("value", {}) or {}
+                delta = val.get("delta", 0.0)  # true_rate − implied
+                shift += sign * delta * float(ln.get("confidence", 0.5))
+                feats[f"learn_{'a' if sign > 0 else 'b'}_delta"] = delta
+
+        player_pull(meta.get("player_a"), +1.0)
+        player_pull(meta.get("player_b"), -1.0)
+
+        # Historical win rate for player A as a feature (cross-market signal).
+        subj_a = meta.get("player_a")
+        if subj_a:
+            hist = memory.get_market_history_for_subject("chess", str(subj_a))
+            settled = [h for h in hist if h.get("settled")]
+            if settled:
+                wins = sum(1 for h in settled if h.get("outcome_yes"))
+                feats["hist_win_rate_a"] = round(wins / len(settled), 3)
+                feats["hist_n_a"] = len(settled)
+
+        shift = max(-cap, min(cap, shift))
+        return shift, feats
 
     # ------------------------------------------------------------ data
     def _player_features(self, candidates: list[str],

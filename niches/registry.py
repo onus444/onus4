@@ -31,3 +31,27 @@ def build_niches(config) -> dict[str, Niche]:
             )
         out[name] = cls(config)
     return out
+
+
+def build_discoveries(config, matcher=None, memory=None) -> dict:
+    """Instantiate per-niche market discovery for every enabled niche that has
+    a discovery implementation.
+
+    Adding a niche's discovery = one entry here (mirrors ``build_niches``).
+    Returns ``{niche_name: NicheDiscovery}``.
+    """
+    from config import cfg_get
+    from niches.chess.discovery import ChessDiscovery
+    from niches.esports.discovery import EsportsDiscovery
+
+    available = {
+        "chess": ChessDiscovery,
+        "esports": EsportsDiscovery,
+    }
+    enabled = cfg_get(config, "enabled_niches", list(available))
+    out = {}
+    for name in enabled:
+        cls = available.get(name)
+        if cls is not None:
+            out[name] = cls(matcher=matcher, memory=memory)
+    return out

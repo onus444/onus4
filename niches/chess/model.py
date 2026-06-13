@@ -35,8 +35,17 @@ def g_factor(rd: float) -> float:
     return 1.0 / math.sqrt(1.0 + 3.0 * (Q ** 2) * (rd ** 2) / (math.pi ** 2))
 
 
-def win_probability(features: MatchupFeatures, chess_cfg) -> tuple[float, float, str]:
-    """Returns (prob_a_wins, confidence, rationale)."""
+def win_probability(features: MatchupFeatures, chess_cfg,
+                    calibration_shift: float = 0.0) -> tuple[float, float, str]:
+    """Returns (prob_a_wins, confidence, rationale).
+
+    ``calibration_shift`` is a bounded probability-point adjustment derived by
+    the niche from MarketMemory learnings (player strength vs market, model
+    bias per tournament). It is applied to the model's output BEFORE the AI
+    orchestrator sees the prediction, so the AI works from an already-better
+    prior. It defaults to 0.0, so the backtest path (which never supplies it)
+    is unaffected and the model stays fully deterministic offline.
+    """
     a, b = features.player_a, features.player_b
 
     form_pts = cfg_get(chess_cfg, "form_rating_points", 60.0)
@@ -47,6 +56,10 @@ def win_probability(features: MatchupFeatures, chess_cfg) -> tuple[float, float,
     combined_rd = math.sqrt(a.rd ** 2 + b.rd ** 2)
     g = g_factor(combined_rd)
     prob = 1.0 / (1.0 + 10 ** (-g * (eff_a - eff_b) / 400.0))
+
+    base_prob = prob
+    if calibration_shift:
+        prob = min(max(prob + calibration_shift, 1e-4), 1 - 1e-4)
 
     # Confidence: high when both ratings are sharp, low when provisional/noisy.
     hi = cfg_get(chess_cfg, "high_confidence_rd", 60.0)
@@ -60,8 +73,11 @@ def win_probability(features: MatchupFeatures, chess_cfg) -> tuple[float, float,
         f"{a.username} {a.rating:.0f}±{a.rd:.0f} (form {a.recent_score:.2f}) vs "
         f"{b.username} {b.rating:.0f}±{b.rd:.0f} (form {b.recent_score:.2f}) "
         f"[{features.time_control}]: effective diff {eff_a - eff_b:+.0f}, "
-        f"g(RD)={g:.3f} → P(A)={prob:.3f}"
+        f"g(RD)={g:.3f} → P(A)={base_prob:.3f}"
     )
+    if calibration_shift:
+        rationale += (f" | memory calibration {calibration_shift:+.3f} "
+                      f"→ P(A)={prob:.3f}")
     return prob, confidence, rationale
 
 

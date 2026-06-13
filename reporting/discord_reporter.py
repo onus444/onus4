@@ -560,6 +560,69 @@ class DiscordReporter:
             f"📊 {niche} calibration update", fields, AI, footer_niche=niche),
             critical=True)
 
+    # ------------------------------------------------------ discovery events
+    def discovery_complete(self, niche: str, markets: list) -> None:
+        """Niche channel. Posts after each discovery pass. Compact — one embed,
+        fires every ~30 min so it stays tight."""
+        n = len(markets)
+        top = sorted(markets, key=lambda m: getattr(m, "volume", 0),
+                     reverse=True)[:3]
+        top_lines = "\n".join(
+            f"• {m.title[:70]} (vol {getattr(m, 'volume', 0):,})"
+            for m in top) or "—"
+        cats = sorted({m.category for m in markets if getattr(m, "category", "")})
+        interval = (cfg_get(self.config, "scan_interval_seconds", 300)
+                    * cfg_get(self.config, "discovery_interval_scans", 6))
+        next_scan = _rel_time(time.time() + interval)
+        fields = [
+            ("Markets discovered", str(n), True),
+            ("Categories", ", ".join(cats)[:200] or "—", True),
+            ("Next discovery", next_scan, True),
+            ("Top by volume", top_lines, False),
+        ]
+        self.send_to_niche(niche, self._embed(
+            f"🔍 {niche}: {n} markets discovered", fields, INFO,
+            footer_niche=niche))
+
+    def new_market_found(self, niche: str, market) -> None:
+        """Niche channel. Posts only for genuinely NEW markets (first seen)."""
+        bid, ask = getattr(market, "yes_bid", None), getattr(market, "yes_ask", None)
+        price = (f"{bid:.2f} bid / {ask:.2f} ask"
+                 if bid is not None and ask is not None else "no quotes")
+        implied = f"{market.mid:.3f}" if getattr(market, "mid", None) is not None \
+            else "—"
+        meta = getattr(market, "metadata", {}) or {}
+        meta_str = ", ".join(f"{k}={v}" for k, v in meta.items()
+                             if v and k != "matched_by")[:200] or "—"
+        fields = [
+            ("Market", market.title, False),
+            ("Ticker", market.market_id, True),
+            ("Series", getattr(market, "series_ticker", "") or "—", True),
+            ("Volume", f"{getattr(market, 'volume', 0):,}", True),
+            ("Price", price, True),
+            ("Implied prob", implied, True),
+            ("Closes", market.closes_at or "—", True),
+            ("Extracted", meta_str, False),
+        ]
+        self.send_to_niche(niche, self._embed(
+            f"🆕 {niche}: new market", fields, EDGE, footer_niche=niche))
+
+    def learning_stored(self, niche: str, learning: dict) -> None:
+        """Niche channel. Posts when a new structured learning is extracted."""
+        value = learning.get("value", {}) or {}
+        summary = ", ".join(f"{k}={v}" for k, v in value.items())[:300]
+        fields = [
+            ("Type", learning.get("learning_type", "—"), True),
+            ("Subject", learning.get("subject", "—"), True),
+            ("Key", learning.get("key", "—"), True),
+            ("Samples", str(learning.get("sample_size", 0)), True),
+            ("Confidence", f"{learning.get('confidence', 0):.2f}", True),
+            ("Value", summary or "—", False),
+        ]
+        self.send_to_niche(niche, self._embed(
+            f"📚 {niche}: new learning — {learning.get('subject', '')}",
+            fields, AI, footer_niche=niche))
+
     def guardian_event(self, event_type: str, detail: dict) -> None:
         """SYSTEM channel, synchronous — bypasses queue and rate limiter.
         Breaker trips, kill switch, loss caps, stale-data halts."""

@@ -13,20 +13,25 @@ import time
 from config import cfg_get
 from core.guardian import Guardian
 from core.scheduler import Scheduler
+from core.settlement_poller import SettlementPoller
 from data_sources import register_source
 from data_sources.chesscom import ChessComSource
 from data_sources.esports_hltv import EsportsSource
+from data_sources.kalshi_catalog import KalshiCatalogSource
 from data_sources.lichess import LichessSource
 from data_sources.odds.kalshi_odds import KalshiOddsSource
 from data_sources.odds.polymarket_odds import PolymarketOddsSource
+from data_sources.pandascore import PandaScoreSource
+from discovery.niche_market_matcher import NicheMarketMatcher
 from edge.edge_engine import EdgeEngine
 from engine.ai_orchestrator import AIOrchestrator
 from engine.quant import QuantEngine
-from niches.registry import build_niches
+from niches.registry import build_discoveries, build_niches
 from reporting.discord_reporter import DiscordReporter
 from store.feedback import FeedbackLoop
 from store.ledger import Ledger
-from venues.base import Order, OrderStatus, Venue
+from store.market_memory import MarketMemory
+from venues.base import Market, Order, OrderStatus, Venue
 from venues.paper import PaperVenue
 
 log = logging.getLogger(__name__)
@@ -40,20 +45,37 @@ class Orchestrator:
         # Data sources register globally so niches and the AI orchestrator
         # can resolve them by name.
         self.kalshi_odds = register_source(KalshiOddsSource(config))
+        self.catalog = register_source(KalshiCatalogSource(config))
         register_source(PolymarketOddsSource(config))
         register_source(LichessSource())
         register_source(ChessComSource())
         register_source(EsportsSource())
+        register_source(PandaScoreSource(config))
+
+        # Sprint 3: persistent market memory + discovery layer.
+        self.memory = MarketMemory(cfg_get(config, "memory_path",
+                                           "onus4_memory.sqlite"))
+        self.matcher = NicheMarketMatcher(config)
 
         self.niches = build_niches(config)
+        # Inject memory so niches can read learnings/history at predict time.
+        for niche in self.niches.values():
+            niche.memory = self.memory
+        self.discoveries = build_discoveries(config, matcher=self.matcher,
+                                             memory=self.memory)
+
         self.quant = QuantEngine()
         self.ai = AIOrchestrator(config)
         self.edge = EdgeEngine(config)
         self.reporter = DiscordReporter(config)
         self.guardian = Guardian(config, self.ledger, reporter=self.reporter)
         self.feedback = FeedbackLoop(self.ledger, config)
+        self.settlement_poller = SettlementPoller()
         self._last_scan_at: dict[str, float] = {}
         self._last_final_brier: dict[str, float] = {}
+        # Latest discovery results per niche; populated by _discovery_pass.
+        self._discovered: dict[str, list] = {}
+        self._scan_count = 0
 
         if venue is not None:
             self.venue = venue
@@ -75,6 +97,96 @@ class Orchestrator:
             self.ledger.record_guardian_event("live_venue_selected",
                                               {"venue": self.venue.name})
 
+    # --------------------------------------------------------- discovery
+    def _discovery_pass(self) -> dict[str, list]:
+        """Fetch the full Kalshi catalog and run per-niche discovery.
+
+        Returns ``{niche_name: list[DiscoveredMarket]}``. Runs on startup and
+        every ``discovery_interval_scans`` scans. The discovered markets — not
+        a blind ``match_market`` pass — drive what each niche predicts.
+        """
+        try:
+            all_markets = self.catalog.get_all_open_markets()
+        except Exception:  # noqa: BLE001 — a dead catalog must not stop scanning
+            log.exception("discovery: catalog fetch failed")
+            all_markets = []
+
+        results: dict[str, list] = {}
+        for niche_name, discovery in self.discoveries.items():
+            claimed = discovery.claim_markets(all_markets)
+            for m in claimed:
+                is_new = not self.memory.is_known(m.market_id)
+                self.memory.upsert_market(m)
+                if is_new:
+                    self.reporter.new_market_found(niche_name, m)
+            results[niche_name] = claimed
+            log.info("discovery(%s): claimed %d markets", niche_name,
+                     len(claimed))
+            self.reporter.discovery_complete(niche_name, claimed)
+        self._discovered = results
+        return results
+
+    def _markets_for_niche(self, niche_name: str, niche) -> list[Market]:
+        """The markets to scan for a niche: discovery-claimed Kalshi markets,
+        falling back to the legacy match_market pass only if discovery is empty
+        (catalog outage) and the fallback is enabled."""
+        if not self._discovered:
+            self._discovery_pass()
+        discovered = self._discovered.get(niche_name, [])
+        if discovered:
+            return [self._market_from_discovered(d) for d in discovered]
+        if cfg_get(self.config, "discovery_fallback_to_match", True):
+            try:
+                return [m for m in self.venue.get_markets()
+                        if niche.match_market(m)]
+            except Exception:  # noqa: BLE001
+                log.exception("scan(%s): legacy market listing fallback failed",
+                              niche_name)
+        return []
+
+    def _market_from_discovered(self, d) -> Market:
+        return Market(
+            market_id=d.market_id,
+            venue=self.venue.name,
+            title=d.title,
+            niche_hint=d.category,
+            yes_bid=d.yes_bid,
+            yes_ask=d.yes_ask,
+            volume=d.volume,
+            close_time=_parse_close(d.closes_at),
+            raw={"discovered": True, "metadata": d.metadata,
+                 "series_ticker": d.series_ticker,
+                 "event_ticker": d.event_ticker},
+        )
+
+    def _remember_prediction(self, niche_name: str, market: Market,
+                             prediction, decision) -> None:
+        """Mirror a prediction into market memory (only for discovery-claimed
+        markets, so memory stays aligned with the discovered universe)."""
+        if not self.memory.is_known(market.market_id):
+            return
+        fm = (getattr(decision, "detail", {}) or {}).get("fee_math") or {}
+        chosen = fm.get("chosen") or {}
+        self.memory.record_prediction(market.market_id, niche_name, {
+            "model_prob": prediction.quant_prob,
+            "ai_adjusted_prob": prediction.final_prob,
+            "implied_prob": market.mid,
+            "net_edge": chosen.get("net_edge"),
+            "decision": "BET" if decision.accepted else "PASS",
+            "pass_reason": None if decision.accepted else decision.reject_reason,
+        })
+
+    def _settlement_pass(self) -> None:
+        try:
+            self.settlement_poller.poll(
+                self.memory, self.ledger, self.catalog, self.reporter,
+                venue=self.venue,
+                min_sample=cfg_get(self.config, "learning_min_sample_size", 5),
+                min_confidence=cfg_get(self.config, "learning_min_confidence",
+                                       0.65))
+        except Exception:  # noqa: BLE001
+            log.exception("settlement pass failed")
+
     # ------------------------------------------------------------- scan
     def scan_niche(self, niche_name: str) -> dict:
         """One full pass over one niche. Returns a small stats dict."""
@@ -90,11 +202,7 @@ class Orchestrator:
                                  {"niche": niche_name, "action": "scan skipped"})
             return stats
 
-        try:
-            markets = [m for m in self.venue.get_markets() if niche.match_market(m)]
-        except Exception:  # noqa: BLE001
-            log.exception("scan(%s): venue market listing failed", niche_name)
-            return stats
+        markets = self._markets_for_niche(niche_name, niche)
         stats["markets"] = len(markets)
 
         for market in markets:
@@ -129,6 +237,7 @@ class Orchestrator:
             )
             self.reporter.prediction_made(niche_name, prediction, market,
                                           decision)
+            self._remember_prediction(niche_name, market, prediction, decision)
             if not decision.accepted:
                 stats["rejections"][decision.reject_reason] = \
                     stats["rejections"].get(decision.reject_reason, 0) + 1
@@ -175,6 +284,11 @@ class Orchestrator:
         return stats
 
     def scan_all(self) -> None:
+        self._scan_count += 1
+        interval = max(1, cfg_get(self.config, "discovery_interval_scans", 6))
+        # Discovery on the first scan and every N scans thereafter.
+        if not self._discovered or (self._scan_count - 1) % interval == 0:
+            self._discovery_pass()
         for name in self.niches:
             self.scan_niche(name)
 
@@ -190,8 +304,25 @@ class Orchestrator:
         else:
             pnl = self.ledger.realized_pnl(market_id=market_id)
         last = self.ledger.latest_prediction(market_id) or {}
+        niche_name = last.get("niche", "")
+        # Feed market memory too, then extract learnings for the niche so a
+        # manual settlement is as informative as an auto-polled one.
+        if self.memory.is_known(market_id):
+            self.memory.settle_market(market_id, outcome_yes)
+            if niche_name:
+                try:
+                    n = self.memory.extract_and_store_learnings(
+                        niche_name,
+                        min_sample=cfg_get(self.config,
+                                           "learning_min_sample_size", 5),
+                        min_confidence=cfg_get(self.config,
+                                               "learning_min_confidence", 0.65))
+                    for learning in self.memory.get_learnings(niche_name)[:n]:
+                        self.reporter.learning_stored(niche_name, learning)
+                except Exception:  # noqa: BLE001
+                    log.exception("settle: learning extraction failed")
         self.reporter.settlement(
-            last.get("niche", ""), market_id, outcome_yes,
+            niche_name, market_id, outcome_yes,
             pnl=pnl, prediction_prob=last.get("final_prob", 0.5))
 
     # ------------------------------------------------------------- loop
@@ -200,7 +331,11 @@ class Orchestrator:
         interval = cfg_get(self.config, "scan_interval_seconds", 300)
         feedback_interval = cfg_get(self.config, "feedback_interval_seconds",
                                     24 * 3600)
+        settle_interval = cfg_get(self.config,
+                                  "settlement_poll_interval_seconds", 900)
         scheduler.every(interval, self.scan_all, name="scan_all")
+        scheduler.every(settle_interval, self._settlement_pass,
+                        name="settlement", run_immediately=False)
         scheduler.every(feedback_interval, self._run_feedback,
                         name="feedback", run_immediately=False)
         scheduler.every(3600, self._pulse, name="pulse", run_immediately=False)
@@ -259,3 +394,18 @@ class Orchestrator:
 
     def _pulse(self) -> None:
         self.reporter.pulse(self._pulse_payload())
+
+
+def _parse_close(raw) -> float | None:
+    """Kalshi close_time (ISO string) → unix epoch for relative-time display.
+    Tolerant: returns None on anything unparseable rather than raising."""
+    if not raw:
+        return None
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    import datetime
+    try:
+        return datetime.datetime.fromisoformat(
+            str(raw).replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError):
+        return None

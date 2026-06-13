@@ -24,6 +24,11 @@ class Niche(abc.ABC):
 
     def __init__(self, config) -> None:
         self.config = config
+        # Optional MarketMemory, injected by the orchestrator after build so
+        # niches can read learnings/history at prediction time. None in
+        # contexts without memory (backtests, unit tests) — always guard with
+        # ``getattr(self, "memory", None)``.
+        self.memory = None
 
     @abc.abstractmethod
     def match_market(self, market: Market) -> bool:

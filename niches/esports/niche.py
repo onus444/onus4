@@ -20,12 +20,31 @@ log = logging.getLogger(__name__)
 
 class EsportsNiche(Niche):
     name = "esports"
-    data_source_names = ["esports"]
+    # PandaScore is the canonical live feed; "esports" (bundled sample) is the
+    # offline fallback so paper/backtest still run with no API key.
+    data_source_names = ["pandascore", "esports"]
 
     def __init__(self, config) -> None:
         super().__init__(config)
         self.es_cfg = EsportsConfig()
         self._last_data_at = 0.0
+
+    def _match_history(self, game: str = "cs2") -> list[dict]:
+        """Recent matches from the first source that returns data: PandaScore
+        (live) then the bundled sample. Lets the niche price real CS2/LoL games
+        when a PandaScore key is configured, and keep working offline when not."""
+        for source_name in self.data_source_names:
+            source = get_source(source_name)
+            if source is None:
+                continue
+            try:
+                matches = source.get({"kind": "matches", "game": game})
+            except Exception as exc:  # noqa: BLE001 — try the next source
+                log.info("esports: %s match fetch failed: %s", source_name, exc)
+                continue
+            if matches:
+                return matches
+        return []
 
     def match_market(self, market: Market) -> bool:
         text = f" {market.title} {market.niche_hint} ".lower()
@@ -39,15 +58,7 @@ class EsportsNiche(Niche):
             return None
         team_a, team_b = teams
 
-        source = get_source("esports")
-        if source is None:
-            log.warning("esports: source not registered")
-            return None
-        try:
-            matches = source.get({"kind": "matches", "game": "cs2"})
-        except Exception as exc:  # noqa: BLE001
-            log.warning("esports: match fetch failed: %s", exc)
-            return None
+        matches = self._match_history("cs2")
         if not matches:
             return None
 
@@ -71,10 +82,9 @@ class EsportsNiche(Niche):
         )
 
     def backtest(self, limit: int = 200) -> dict:
-        source = get_source("esports")
-        if source is None:
-            return {"model": es_model.MODEL_NAME, "n": 0, "error": "source missing"}
-        matches = source.get({"kind": "matches", "game": "cs2"})
+        matches = self._match_history("cs2")
+        if not matches:
+            return {"model": es_model.MODEL_NAME, "n": 0, "error": "no match data"}
         return es_model.backtest(matches, self.es_cfg, limit)
 
     def data_freshness(self) -> float:

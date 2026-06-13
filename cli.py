@@ -114,17 +114,21 @@ def cmd_health(args) -> int:
     from data_sources import all_sources, register_source
     from data_sources.chesscom import ChessComSource
     from data_sources.esports_hltv import EsportsSource
+    from data_sources.kalshi_catalog import KalshiCatalogSource
     from data_sources.lichess import LichessSource
     from data_sources.odds.kalshi_odds import KalshiOddsSource
     from data_sources.odds.polymarket_odds import PolymarketOddsSource
+    from data_sources.pandascore import PandaScoreSource
     from config.global_config import GlobalConfig
 
     config = GlobalConfig()
     register_source(KalshiOddsSource(config))
+    register_source(KalshiCatalogSource(config))
     register_source(PolymarketOddsSource(config))
     register_source(LichessSource())
     register_source(ChessComSource())
     register_source(EsportsSource())
+    register_source(PandaScoreSource(config))
     for name, source in all_sources().items():
         h = source.health_check()
         flag = "OK " if h.healthy else "DOWN"
