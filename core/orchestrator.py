@@ -166,10 +166,12 @@ class Orchestrator:
         if not discovered:
             return self._legacy_markets(niche_name, niche)
 
-        prioritized = self.prioritizer.prioritize(discovered, niche_name)
+        # Pass the niche OBJECT so the prioritizer can ask it for data-coverage
+        # (Addendum D — no niche-name branches live in the prioritizer).
+        prioritized = self.prioritizer.prioritize(discovered, niche)
         max_n = cfg_get(self.config, "max_predictions_per_cycle",
                         {}).get(niche_name, 5)
-        min_score = cfg_get(self.config, "priority_min_score", 0.30)
+        min_score = cfg_get(self.config, "priority_min_score", 0.25)
 
         top: list = []
         for pm in prioritized:
@@ -191,9 +193,13 @@ class Orchestrator:
         return [self._market_from_discovered(pm.market) for pm in top]
 
     def _predictable(self, dm) -> bool:
-        """Skip markets we can't responsibly trade: no orderbook (can't price an
-        edge) or closing too soon to research."""
-        if (cfg_get(self.config, "skip_markets_without_quotes", True)
+        """Skip only markets we genuinely can't research yet: closing too soon.
+
+        Sprint 6: a no-orderbook market is still worth a prediction (and is
+        tracked early); the edge engine handles "don't bet without quotes"
+        downstream. ``skip_markets_without_quotes`` (default False) can re-enable
+        the old hard skip if ever wanted."""
+        if (cfg_get(self.config, "skip_markets_without_quotes", False)
                 and getattr(dm, "mid", None) is None):
             return False
         skip_hours = cfg_get(self.config, "skip_markets_closing_within_hours", 2)

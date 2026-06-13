@@ -1,10 +1,10 @@
-"""Esports niche configuration. Read via cfg_get only."""
+"""CS2 niche configuration. Read via cfg_get only."""
 
 
-class EsportsConfig:
+class Cs2Config:
     def __init__(self) -> None:
         self.market_keywords = [
-            "cs2", "counter-strike", "counter strike", "esports", "iem",
+            "cs2", "counter-strike", "counter strike", "iem",
             "blast", "esl", "major", "navi", "vitality", "faze", "spirit",
             "mouz", " g2 ",
         ]
@@ -30,7 +30,7 @@ class EsportsConfig:
         # Form bump, in Elo points per unit (recent score − 0.5).
         self.form_elo_points = 50.0
         self.form_matches = 5
-        # Esports outcomes are noisier than chess; cap confidence lower and
+        # CS2 outcomes are noisier than chess; cap confidence lower and
         # shrink predictions toward 0.5.
         self.shrink_toward_half = 0.15   # final = 0.5 + (p − 0.5)·(1 − shrink)
         self.max_confidence = 0.7

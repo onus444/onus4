@@ -59,11 +59,11 @@ def test_system_event_routes_to_system_webhook(reporter, posts):
 
 
 def test_unconfigured_niche_falls_back_to_system_with_label(reporter, posts):
-    reporter.niche_scan_complete("esports", {"markets": 1, "rejections": {}})
+    reporter.niche_scan_complete("cs2", {"markets": 1, "rejections": {}})
     _drain_all(reporter)
     assert posts[0][0] == SYSTEM_URL
     title = posts[0][1]["embeds"][0]["title"]
-    assert title.startswith("[esports]")
+    assert title.startswith("[cs2]")
 
 
 def test_disabled_reporter_sends_nothing(config, posts):
@@ -166,12 +166,13 @@ def test_send_failure_never_raises(reporter, monkeypatch):
 
 
 # ---------------------------------------------------------------- embeds
-def test_embed_footer_has_niche_and_utc(reporter, posts):
+def test_embed_footer_has_niche_and_central_time(reporter, posts):
+    # Sprint 6: footers display Central time (Dallas), not UTC.
     reporter.niche_scan_complete("chess", {"rejections": {}})
     _drain_all(reporter)
     footer = posts[0][1]["embeds"][0]["footer"]["text"]
     assert footer.startswith("onus4 • chess • ")
-    assert footer.endswith("UTC")
+    assert footer.endswith("CDT") or footer.endswith("CST")
 
 
 def test_scan_summary_shows_top_pass_reason(reporter, posts):

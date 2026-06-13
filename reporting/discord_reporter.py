@@ -35,6 +35,7 @@ from enum import Enum
 import requests
 
 from config import cfg_get
+from core.timefmt import fmt_central, fmt_footer, fmt_relative, from_epoch, now_utc
 
 log = logging.getLogger(__name__)
 
@@ -105,8 +106,14 @@ data source is expensive or complex, say so honestly.
 Respond ONLY through the compose_data_request tool."""
 
 
-def _ts_utc(t: float | None = None) -> str:
-    return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(t))
+def _ts(t: float | None = None) -> str:
+    """Full Central-time stamp for human display (UTC stays internal-only)."""
+    return fmt_central(from_epoch(t) if t else now_utc())
+
+
+def _footer_ts(t: float | None = None) -> str:
+    """Compact Central stamp for embed footers: 'Jun 13 6:14:31 AM CDT'."""
+    return fmt_footer(from_epoch(t) if t else now_utc())
 
 
 def _money(v) -> str:
@@ -130,21 +137,10 @@ def _cents(v) -> str:
 
 
 def _rel_time(t: float | None) -> str:
-    """'Jun 14 18:00 UTC (in 2h 14m)' for an epoch timestamp."""
+    """'Jun 14 1:00 PM CDT (in 2h 14m)' for an epoch timestamp (Central)."""
     if not t:
         return "unknown"
-    stamp = time.strftime("%b %d %H:%M UTC", time.gmtime(t))
-    delta = t - time.time()
-    sign = "in " if delta >= 0 else ""
-    suffix = "" if delta >= 0 else " ago"
-    delta = abs(delta)
-    if delta >= 86400:
-        rel = f"{delta / 86400:.1f}d"
-    elif delta >= 3600:
-        rel = f"{int(delta // 3600)}h {int(delta % 3600 // 60)}m"
-    else:
-        rel = f"{int(delta // 60)}m"
-    return f"{stamp} ({sign}{rel}{suffix})"
+    return fmt_relative(from_epoch(t))
 
 
 class _WebhookClient:
@@ -332,6 +328,9 @@ class DiscordReporter:
         # data_wishlist dedup: (niche, what) -> last posted epoch.
         self._wishlist_last: dict[tuple[str, str], float] = {}
         self._wishlist_lock = threading.Lock()
+        # Sprint 6 noise control: suppress identical consecutive prioritization
+        # embeds. niche -> (n_prioritized, n_total) last posted.
+        self._last_prioritization: dict[str, tuple[int, int]] = {}
         if self.enabled and not (self.system_webhook or self.niche_webhooks):
             self.enabled = False
 
@@ -394,7 +393,7 @@ class DiscordReporter:
                  "inline": bool(inline)}
                 for name, value, inline in fields
             ][:25],
-            "footer": {"text": f"onus4 • {footer_niche} • {_ts_utc()}"},
+            "footer": {"text": f"onus4 • {footer_niche} • {_footer_ts()}"},
         }
         if description:
             embed["description"] = str(description)[:4000]
@@ -480,7 +479,7 @@ class DiscordReporter:
         tripped = guardian.get("circuit_breaker_latched")
         last_scans = payload.get("last_scans", {})
         scans = "\n".join(
-            f"{n}: {_ts_utc(t) if t else 'never'}"
+            f"{n}: {_ts(t) if t else 'never'}"
             for n, t in sorted(last_scans.items())
         ) or "no scans yet"
         fields = [
@@ -801,7 +800,15 @@ class DiscordReporter:
                            new_count: int = 0) -> None:
         """Niche channel. ONE summary per discovery pass (Sprint 5 — no
         per-market embeds): which series matched (with the method that matched
-        them), how many markets are new, and the top markets by volume."""
+        them), how many markets are new, and the top markets by volume.
+
+        Sprint 6: only fires when something changed — a pass that added no new
+        markets (and classified no new series) logs a one-line "unchanged" to
+        stdout instead of re-posting the same embed to Discord."""
+        if new_count == 0 and not newly_classified:
+            log.info("discovery(%s): unchanged — %d markets, none new "
+                     "(Discord embed suppressed)", niche, len(markets))
+            return
         n = len(markets)
         n_series = len(series_matched or [])
         fields: list[tuple[str, str, bool]] = []
@@ -856,8 +863,19 @@ class DiscordReporter:
         listed and their one-line reasoning. Replaces the per-market flood.
 
         ``prioritized`` is a list of PrioritizedMarket (the top-N that will be
-        predicted on)."""
+        predicted on).
+
+        Sprint 6: kill the "0/N prioritized" spam — a zero-prioritization cycle
+        posts nothing (unless ``report_zero_prioritization``), and an embed
+        identical to the last one for this niche is suppressed too."""
         n_pri = len(prioritized)
+        if n_pri == 0 and not cfg_get(self.config,
+                                      "report_zero_prioritization", False):
+            return
+        key = (n_pri, total)
+        if self._last_prioritization.get(niche) == key:
+            return
+        self._last_prioritization[niche] = key
         fields = [("Prioritized this cycle",
                    f"{n_pri}/{total} markets", True)]
         lines = []
@@ -913,7 +931,7 @@ class DiscordReporter:
 
         trigger = market_id or "—"
         if prediction_time:
-            trigger += f", prediction at {_ts_utc(prediction_time)}"
+            trigger += f", prediction at {_ts(prediction_time)}"
         fields = [
             ("What I need", what[:1024], False),
             ("Why it would help", str(item.get("why", ""))[:1024] or "—", False),
@@ -997,5 +1015,5 @@ class DiscordReporter:
             ("Calls today", str(status.get("calls_today", 0)), True),
         ]
         self.send_to_system(self._embed(
-            "⚠️ LLM daily budget reached — running quant-only until midnight "
-            "UTC", fields, WARN), critical=True)
+            "⚠️ LLM daily budget reached — running quant-only until the daily "
+            "budget resets", fields, WARN), critical=True)

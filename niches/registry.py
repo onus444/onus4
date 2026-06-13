@@ -14,11 +14,11 @@ def build_niches(config) -> dict[str, Niche]:
     """Instantiate every niche enabled in config."""
     from config import cfg_get
     from niches.chess.niche import ChessNiche
-    from niches.esports.niche import EsportsNiche
+    from niches.cs2.niche import Cs2Niche
 
     available = {
         "chess": ChessNiche,
-        "esports": EsportsNiche,
+        "cs2": Cs2Niche,
     }
     enabled = cfg_get(config, "enabled_niches", list(available))
     out: dict[str, Niche] = {}
@@ -42,11 +42,11 @@ def build_discoveries(config, matcher=None, memory=None) -> dict:
     """
     from config import cfg_get
     from niches.chess.discovery import ChessDiscovery
-    from niches.esports.discovery import EsportsDiscovery
+    from niches.cs2.discovery import Cs2Discovery
 
     available = {
         "chess": ChessDiscovery,
-        "esports": EsportsDiscovery,
+        "cs2": Cs2Discovery,
     }
     enabled = cfg_get(config, "enabled_niches", list(available))
     out = {}

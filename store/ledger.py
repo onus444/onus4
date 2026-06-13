@@ -16,87 +16,8 @@ from typing import Any, Optional
 
 from edge.edge_engine import BetIntent
 from engine.prediction import Prediction
+from store.migrations import LEDGER as LEDGER_MIGRATIONS
 from venues.base import Fill, Order
-
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS predictions (
-    prediction_id TEXT PRIMARY KEY,
-    niche TEXT NOT NULL,
-    market_id TEXT NOT NULL,
-    venue TEXT NOT NULL,
-    quant_prob REAL NOT NULL,
-    final_prob REAL NOT NULL,
-    confidence REAL,
-    model_name TEXT,
-    features_json TEXT,
-    rationale TEXT,
-    data_as_of REAL,
-    created_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS ai_adjustments (
-    prediction_id TEXT PRIMARY KEY REFERENCES predictions(prediction_id),
-    requested_prob REAL,
-    applied_prob REAL NOT NULL,
-    vetoed INTEGER NOT NULL,
-    clamped INTEGER NOT NULL,
-    confidence REAL,
-    rationale TEXT,
-    data_requests INTEGER,
-    model TEXT,
-    error TEXT,
-    created_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS bet_intents (
-    intent_id TEXT PRIMARY KEY,
-    prediction_id TEXT REFERENCES predictions(prediction_id),
-    niche TEXT, market_id TEXT, venue TEXT,
-    side TEXT, order_type TEXT, limit_price REAL,
-    contracts INTEGER, stake_usd REAL,
-    model_prob REAL, market_implied_prob REAL,
-    expected_edge REAL, fee_per_contract REAL,
-    guardian_approved INTEGER,
-    guardian_reason TEXT,
-    created_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS orders (
-    order_id TEXT PRIMARY KEY,
-    intent_id TEXT,
-    market_id TEXT, venue TEXT, side TEXT, order_type TEXT,
-    quantity INTEGER, limit_price REAL, status TEXT,
-    filled_quantity INTEGER,
-    created_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS fills (
-    fill_id TEXT PRIMARY KEY,
-    order_id TEXT, market_id TEXT, venue TEXT, side TEXT,
-    quantity INTEGER, price REAL, fee REAL, is_maker INTEGER,
-    filled_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS outcomes (
-    market_id TEXT PRIMARY KEY,
-    venue TEXT,
-    outcome_yes INTEGER NOT NULL,
-    settled_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS guardian_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    event_type TEXT NOT NULL,
-    detail_json TEXT,
-    created_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS source_health (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    source TEXT NOT NULL,
-    healthy INTEGER NOT NULL,
-    latency_ms REAL,
-    detail TEXT,
-    checked_at REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_predictions_market ON predictions(market_id);
-CREATE INDEX IF NOT EXISTS idx_predictions_niche ON predictions(niche, created_at);
-CREATE INDEX IF NOT EXISTS idx_fills_market ON fills(market_id);
-CREATE INDEX IF NOT EXISTS idx_intents_market ON bet_intents(market_id);
-"""
 
 
 class Ledger:
@@ -106,7 +27,9 @@ class Ledger:
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.executescript(_SCHEMA)
+        # Versioned, idempotent migrations (see store/migrations.py): the ledger
+        # upgrades its own schema on startup and is never deleted.
+        LEDGER_MIGRATIONS.ensure_schema(self._conn)
         self._conn.commit()
 
     def close(self) -> None:

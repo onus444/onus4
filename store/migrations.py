@@ -1,0 +1,303 @@
+"""Versioned, idempotent schema migrations for onus4 databases.
+
+The durability fix: the Sprint 5 → 6 transition required deleting the SQLite
+files because the schema changed. That can't keep happening. Each migration is
+a function taking a ``sqlite3.Connection``; migrations run in order on startup,
+are recorded in a per-database ``schema_versions`` table, and never re-run.
+
+onus4 has two databases — the market-memory store and the append-only ledger —
+each with its own schema and its own migration list (``MEMORY`` / ``LEDGER``).
+This module owns only the framework and the surgical migration steps; it holds
+no business logic about what the schema *means* (that lives in the stores).
+
+Adding a new migration:
+  1. Append a function under the right registry with ``@MEMORY.register(N, ...)``
+     or ``@LEDGER.register(N, ...)`` — N is the next integer for that database.
+  2. Make it idempotent (CREATE ... IF NOT EXISTS, PRAGMA-guarded ALTERs).
+Never delete a database again.
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from typing import Callable
+
+log = logging.getLogger(__name__)
+
+
+class Migrations:
+    """A registry of ordered, idempotent migrations for one database."""
+
+    def __init__(self, label: str) -> None:
+        self.label = label
+        # (version, name, fn), kept sorted by version at run time.
+        self._migrations: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = []
+
+    def register(self, version: int, name: str):
+        """Decorator: register a migration at ``version`` with ``name``."""
+        def deco(fn):
+            self._migrations.append((version, name, fn))
+            return fn
+        return deco
+
+    def ensure_schema(self, conn: sqlite3.Connection) -> int:
+        """Run all pending migrations in order. Returns the count applied."""
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS schema_versions (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+        """)
+        applied = {row[0] for row in
+                   conn.execute("SELECT version FROM schema_versions").fetchall()}
+        done: list[str] = []
+        for version, name, fn in sorted(self._migrations, key=lambda m: m[0]):
+            if version in applied:
+                continue
+            fn(conn)
+            conn.execute(
+                "INSERT INTO schema_versions (version, name) VALUES (?, ?)",
+                (version, name))
+            conn.commit()
+            done.append(name)
+        if done:
+            log.info("%s: applied %d migration(s): %s",
+                     self.label, len(done), ", ".join(done))
+        return len(done)
+
+
+# Niche-bearing tables get the esports → cs2 rename. Listed per database.
+_MEMORY_NICHE_TABLES = ("discovered_markets", "market_predictions",
+                        "market_learnings", "ai_data_requests",
+                        "series_classifications", "pending_data_requests",
+                        "web_search_cache")
+_LEDGER_NICHE_TABLES = ("predictions", "bet_intents")
+
+
+# ======================================================================
+# Market-memory database
+# ======================================================================
+MEMORY = Migrations("market_memory")
+
+
+@MEMORY.register(1, "initial_schema")
+def _mem_001_initial(conn: sqlite3.Connection) -> None:
+    """Sprint 1-4 market-memory tables (Sprint 5 columns land in migration 2)."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS discovered_markets (
+            market_id TEXT PRIMARY KEY,
+            niche TEXT NOT NULL,
+            series_ticker TEXT,
+            event_ticker TEXT,
+            title TEXT,
+            category TEXT,
+            metadata_json TEXT,
+            first_seen_at TEXT,
+            last_seen_at TEXT,
+            closes_at TEXT,
+            settled INTEGER DEFAULT 0,
+            outcome_yes INTEGER,
+            volume_at_discovery INTEGER,
+            volume_at_close INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS market_predictions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            market_id TEXT NOT NULL,
+            niche TEXT NOT NULL,
+            predicted_at TEXT,
+            model_prob REAL,
+            ai_adjusted_prob REAL,
+            implied_prob REAL,
+            net_edge REAL,
+            decision TEXT,
+            pass_reason TEXT,
+            outcome_correct INTEGER,
+            FOREIGN KEY(market_id) REFERENCES discovered_markets(market_id)
+        );
+        CREATE TABLE IF NOT EXISTS market_learnings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            niche TEXT NOT NULL,
+            learning_type TEXT,
+            subject TEXT,
+            key TEXT,
+            value_json TEXT,
+            confidence REAL,
+            sample_size INTEGER,
+            created_at TEXT,
+            updated_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS series_classifications (
+            series_ticker TEXT NOT NULL,
+            niche TEXT NOT NULL,
+            classification TEXT NOT NULL,
+            confidence REAL,
+            method TEXT,
+            reasoning TEXT,
+            title TEXT,
+            category TEXT,
+            classified_at TEXT,
+            PRIMARY KEY(series_ticker, niche)
+        );
+        CREATE TABLE IF NOT EXISTS ai_data_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            niche TEXT,
+            market_id TEXT,
+            source_name TEXT,
+            request_type TEXT,
+            request_params_json TEXT,
+            was_useful INTEGER,
+            delta_prob REAL,
+            created_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS pending_data_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            market_id TEXT,
+            niche TEXT,
+            data_source TEXT,
+            description TEXT,
+            status TEXT DEFAULT 'pending',
+            created_at TEXT,
+            fulfilled_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS web_search_cache (
+            cache_key TEXT PRIMARY KEY,
+            niche TEXT,
+            subject TEXT,
+            query TEXT,
+            results_json TEXT,
+            created_at TEXT,
+            expires_at_epoch REAL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sc_niche ON series_classifications(niche, classification);
+        CREATE INDEX IF NOT EXISTS idx_dm_niche ON discovered_markets(niche, settled);
+        CREATE INDEX IF NOT EXISTS idx_mp_market ON market_predictions(market_id);
+        CREATE INDEX IF NOT EXISTS idx_mp_niche ON market_predictions(niche);
+        CREATE INDEX IF NOT EXISTS idx_pdr_status ON pending_data_requests(status);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_unique
+            ON market_learnings(niche, learning_type, subject, key);
+    """)
+
+
+@MEMORY.register(2, "add_following_columns")
+def _mem_002_following(conn: sqlite3.Connection) -> None:
+    """Sprint 5 prioritization + pause/resume columns on discovered_markets,
+    plus the following index. Idempotent: only ALTERs columns that are missing."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(discovered_markets)")}
+    for col, ddl in (("priority_score", "REAL"),
+                     ("priority_rank", "INTEGER"),
+                     ("priority_reason", "TEXT"),
+                     ("priority_at", "TEXT"),
+                     ("following", "INTEGER DEFAULT 0"),
+                     ("follow_reason", "TEXT"),
+                     ("follow_at", "TEXT")):
+        if col not in cols:
+            conn.execute(
+                f"ALTER TABLE discovered_markets ADD COLUMN {col} {ddl}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_dm_following "
+                 "ON discovered_markets(niche, following)")
+
+
+@MEMORY.register(3, "rename_esports_to_cs2")
+def _mem_003_rename_cs2(conn: sqlite3.Connection) -> None:
+    """Rename niche='esports' to niche='cs2' in every niche-bearing table."""
+    for table in _MEMORY_NICHE_TABLES:
+        conn.execute(f"UPDATE {table} SET niche='cs2' WHERE niche='esports'")
+
+
+# ======================================================================
+# Ledger database (append-only audit trail)
+# ======================================================================
+LEDGER = Migrations("ledger")
+
+
+@LEDGER.register(1, "initial_schema")
+def _led_001_initial(conn: sqlite3.Connection) -> None:
+    """Sprint 1-5 ledger tables."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS predictions (
+            prediction_id TEXT PRIMARY KEY,
+            niche TEXT NOT NULL,
+            market_id TEXT NOT NULL,
+            venue TEXT NOT NULL,
+            quant_prob REAL NOT NULL,
+            final_prob REAL NOT NULL,
+            confidence REAL,
+            model_name TEXT,
+            features_json TEXT,
+            rationale TEXT,
+            data_as_of REAL,
+            created_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS ai_adjustments (
+            prediction_id TEXT PRIMARY KEY REFERENCES predictions(prediction_id),
+            requested_prob REAL,
+            applied_prob REAL NOT NULL,
+            vetoed INTEGER NOT NULL,
+            clamped INTEGER NOT NULL,
+            confidence REAL,
+            rationale TEXT,
+            data_requests INTEGER,
+            model TEXT,
+            error TEXT,
+            created_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS bet_intents (
+            intent_id TEXT PRIMARY KEY,
+            prediction_id TEXT REFERENCES predictions(prediction_id),
+            niche TEXT, market_id TEXT, venue TEXT,
+            side TEXT, order_type TEXT, limit_price REAL,
+            contracts INTEGER, stake_usd REAL,
+            model_prob REAL, market_implied_prob REAL,
+            expected_edge REAL, fee_per_contract REAL,
+            guardian_approved INTEGER,
+            guardian_reason TEXT,
+            created_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS orders (
+            order_id TEXT PRIMARY KEY,
+            intent_id TEXT,
+            market_id TEXT, venue TEXT, side TEXT, order_type TEXT,
+            quantity INTEGER, limit_price REAL, status TEXT,
+            filled_quantity INTEGER,
+            created_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS fills (
+            fill_id TEXT PRIMARY KEY,
+            order_id TEXT, market_id TEXT, venue TEXT, side TEXT,
+            quantity INTEGER, price REAL, fee REAL, is_maker INTEGER,
+            filled_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS outcomes (
+            market_id TEXT PRIMARY KEY,
+            venue TEXT,
+            outcome_yes INTEGER NOT NULL,
+            settled_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS guardian_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_type TEXT NOT NULL,
+            detail_json TEXT,
+            created_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS source_health (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source TEXT NOT NULL,
+            healthy INTEGER NOT NULL,
+            latency_ms REAL,
+            detail TEXT,
+            checked_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_predictions_market ON predictions(market_id);
+        CREATE INDEX IF NOT EXISTS idx_predictions_niche ON predictions(niche, created_at);
+        CREATE INDEX IF NOT EXISTS idx_fills_market ON fills(market_id);
+        CREATE INDEX IF NOT EXISTS idx_intents_market ON bet_intents(market_id);
+    """)
+
+
+@LEDGER.register(2, "rename_esports_to_cs2")
+def _led_002_rename_cs2(conn: sqlite3.Connection) -> None:
+    """Rename niche='esports' to niche='cs2' in the niche-bearing ledger tables."""
+    for table in _LEDGER_NICHE_TABLES:
+        conn.execute(f"UPDATE {table} SET niche='cs2' WHERE niche='esports'")

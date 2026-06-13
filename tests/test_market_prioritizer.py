@@ -50,11 +50,11 @@ def test_score_monotonic_in_liquidity(prioritizer):
 
 def test_score_monotonic_in_time_to_close(prioritizer):
     now = time.time()
-    # Beyond the ideal window, closer-to-now scores higher (less noise).
-    far = _score(prioritizer, _dm(hours_to_close=24 * 60), now)   # 60 days
-    near = _score(prioritizer, _dm(hours_to_close=24 * 12), now)  # 12 days
-    ideal = _score(prioritizer, _dm(hours_to_close=24 * 3), now)  # 3 days (sweet spot)
-    assert far < near < ideal
+    # Sprint 6 band curve peaks in the 3-14 day window and decays further out.
+    far = _score(prioritizer, _dm(hours_to_close=24 * 60), now)   # 60 days → 0.4
+    mid = _score(prioritizer, _dm(hours_to_close=24 * 20), now)   # 20 days → 0.7
+    ideal = _score(prioritizer, _dm(hours_to_close=24 * 5), now)  # 5 days  → 1.0
+    assert far < mid < ideal
 
 
 def test_no_quotes_scores_lower_than_tight_book(prioritizer):

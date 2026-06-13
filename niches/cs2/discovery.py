@@ -1,12 +1,12 @@
-"""Esports-specific Kalshi market discovery.
+"""CS2-specific Kalshi market discovery.
 
-Implements ``NicheDiscovery`` for esports — series-first, same shape as chess.
-Esports is the highest-activity niche on Kalshi right now (CS2/LoL/Valorant/
-CoD/OW), so getting its series classification right is where the system earns
-its keep. The ``DiscoveryCoordinator`` drives ``classify_series_cheap`` (known
-ticker prefix → category → title keyword) and only sends the ambiguous
-remainder to the LLM in one batch; ``claim_series_markets`` then extracts
-team/game metadata via regex, no LLM tokens.
+Implements ``NicheDiscovery`` for CS2 — series-first, same shape as chess.
+CS2 is among the highest-activity niches on Kalshi right now, so getting its
+series classification right is where the system earns its keep. The
+``DiscoveryCoordinator`` drives ``classify_series_cheap`` (known ticker prefix →
+category → title keyword) and only sends the ambiguous remainder to the LLM in
+one batch; ``claim_series_markets`` then extracts team/game metadata via regex,
+no LLM tokens.
 """
 
 from __future__ import annotations
@@ -20,8 +20,8 @@ from discovery.market_discovery import DiscoveredMarket, NicheDiscovery
 log = logging.getLogger(__name__)
 
 
-class EsportsDiscovery(NicheDiscovery):
-    # Sprint 5: esports v1 is SCOPED TO CS2 ONLY. The allowlist holds CS2 series
+class Cs2Discovery(NicheDiscovery):
+    # Sprint 5: the niche is SCOPED TO CS2 ONLY. The allowlist holds CS2 series
     # tickers; the denylist confirms the false positives from the live run plus
     # the other-game series that are out of scope until they get dedicated data
     # sources. New CS2 series graduate onto the allowlist via LLM verification.
@@ -57,14 +57,14 @@ class EsportsDiscovery(NicheDiscovery):
 
     @property
     def niche_name(self) -> str:
-        return "esports"
+        return "cs2"
 
     # ---------------------------------------------------- series-first API
     # ``classify_series_cheap`` is inherited from NicheDiscovery and works off
     # SERIES_ALLOWLIST / SERIES_DENYLIST / KEYWORD_HINTS declared above.
 
     def claim_series_markets(self, markets: list[dict]) -> list[DiscoveredMarket]:
-        """Turn the markets of an already-matched esports series into
+        """Turn the markets of an already-matched CS2 series into
         ``DiscoveredMarket`` objects, regex metadata only."""
         claimed: dict[str, DiscoveredMarket] = {}
         for m in markets:
@@ -73,7 +73,7 @@ class EsportsDiscovery(NicheDiscovery):
                 meta.setdefault("matched_by", "series")
                 self._claim(m, claimed, metadata=meta)
             except Exception:  # noqa: BLE001
-                log.exception("esports discovery: claim_series_markets failed "
+                log.exception("cs2 discovery: claim_series_markets failed "
                               "on %r", m.get("ticker"))
         return list(claimed.values())
 
@@ -87,7 +87,7 @@ class EsportsDiscovery(NicheDiscovery):
             self._pass_series(all_markets, claimed)
             self._pass_keyword(all_markets, claimed)
         except Exception:  # noqa: BLE001 — discovery must never crash a scan
-            log.exception("esports discovery: claim_markets failed")
+            log.exception("cs2 discovery: claim_markets failed")
         return list(claimed.values())
 
     def _series_ok(self, series: str) -> bool:
@@ -124,7 +124,7 @@ class EsportsDiscovery(NicheDiscovery):
         if not text:
             return None
 
-        # v1 is CS2-only: the game is always CS2 for a claimed esports market.
+        # v1 is CS2-only: the game is always CS2 for a claimed market.
         game = "CS2"
         m = self._VS_RE.search(text)
         if m:
@@ -149,7 +149,7 @@ class EsportsDiscovery(NicheDiscovery):
             event_ticker=m.get("event_ticker", ""),
             series_ticker=m.get("series_ticker", ""),
             title=m.get("title", ""),
-            niche="esports",
+            niche="cs2",
             closes_at=str(m.get("close_time", "") or ""),
             yes_bid=m.get("yes_bid"),
             yes_ask=m.get("yes_ask"),

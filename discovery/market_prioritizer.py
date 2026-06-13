@@ -1,21 +1,27 @@
-"""Market prioritization — the Sprint 5 "deep, not wide" fix.
+"""Market prioritization — the Sprint 6 "predict early, bet late" fix.
 
-Discovery now finds the right markets, but predicting on all ~1,000+ of them
-every cycle drowns Discord and starves the AI researcher of depth. The
-prioritizer ranks claimed markets by edge potential so only the top-N per niche
-(``max_predictions_per_cycle``) get the full prediction + AI pipeline. Everything
-else is tracked in memory with its score and reason, never predicted on.
+Discovery finds the right markets, but predicting on all ~1,000+ of them every
+cycle drowns Discord and starves the AI researcher of depth. The prioritizer
+ranks claimed markets so only the top-N per niche
+(``max_predictions_per_cycle``) get the full prediction + AI pipeline.
 
-The scoring inputs are fixed by the spec; the exact math is the builder's call.
+Sprint 6 reweights the score around *research-ability*, not current orderbook
+activity. Kalshi markets reliably show $0 volume and no quotes until close to
+event time — chess Olympiad, Titled Tuesday, CS2 map markets are all open weeks
+ahead with empty books. A market we know how to analyze, closing in 1-14 days,
+with data covering its subjects, deserves a prediction even at $0 volume; the
+edge engine downstream still won't *bet* without a book.
+
+    score = 0.40·data + 0.25·time + 0.15·memory + 0.10·volume + 0.10·liquidity
+
 Each component is independently monotonic and combined as a weighted sum, so the
-final score moves the right way with each input:
+final score moves the right way with each input. A market with full data
+coverage and 5 days to close clears the 0.25 threshold easily at zero volume.
 
-    score = 0.30·volume + 0.25·liquidity + 0.20·time_to_close + 0.25·data
-            (+ a small memory calibration bonus, clamped to [0,1])
-
-A market with a tight two-sided book, healthy volume, a close 1-7 days out, and
-both participants covered by our data sources scores near 1.0; an illiquid,
-far-dated market with unknown participants scores near 0.
+Single responsibility: this module *scores* markets and nothing else. It does
+not decide what to do with the scores, post to Discord, or fetch data — it asks
+the niche (``niche.data_richness_for``) whether subjects are covered, so niche
+behaviour lives in the niche, never as a niche-name branch here.
 """
 
 from __future__ import annotations
@@ -31,14 +37,22 @@ from config import cfg_get
 
 log = logging.getLogger(__name__)
 
-# Volume at which the volume component saturates (≈ $100K notional).
-_VOL_REF = 100_000.0
-# Spread (in YES dollars) at or above which liquidity scores ~0.
-_MAX_USEFUL_SPREAD = 0.20
-# The ideal close window: 1-7 days out (too far = noisy, too close = no time).
-_IDEAL_MAX_HOURS = 7 * 24
+# Time-to-close bands (hours) → score. Curve peaks in the 3-14 day window:
+# close enough to research, far enough for liquidity to build.
+_TOO_SOON_HOURS = 2
+_DAY = 24
+_VOL_LOG_REF = 4.0      # log10(volume) / this saturates the volume score at ~$10K
+_MAX_USEFUL_SPREAD = 0.20   # spread (YES dollars) at/above which liquidity ~0
 
-_WEIGHTS = {"volume": 0.30, "liquidity": 0.25, "time": 0.20, "data": 0.25}
+# Subject metadata key pairs used by the generic fallback when no niche object
+# is supplied (e.g. a string-niche caller in tests). The niche itself owns the
+# real coverage check via ``data_richness_for``.
+_SUBJECT_KEY_PAIRS = (("player_a", "player_b"),
+                      ("team_a", "team_b"),
+                      ("subject_a", "subject_b"))
+
+_WEIGHTS = {"data": 0.40, "time": 0.25, "memory": 0.15,
+            "volume": 0.10, "liquidity": 0.10}
 
 
 @dataclass
@@ -46,137 +60,157 @@ class PrioritizedMarket:
     market: object          # DiscoveredMarket
     score: float
     rank: int
-    reasoning: str          # one line: "high volume + closes in 2 days + ..."
+    reasoning: str          # one line: "data 1.00 · time 1.00 · vol 0.30 · ..."
 
 
 class MarketPrioritizer:
-    """Ranks discovered markets by edge potential. Only the top-N per niche get
-    the full prediction pipeline; the rest are tracked but not predicted on."""
+    """Ranks discovered markets by research-ability. Only the top-N per niche
+    get the full prediction pipeline; the rest are tracked but not predicted on."""
 
     def __init__(self, config=None, memory=None) -> None:
         self.config = config
         self.memory = memory
 
-    def prioritize(self, markets: list, niche: str,
+    def prioritize(self, markets: list, niche,
                    now: Optional[float] = None) -> list[PrioritizedMarket]:
-        """Score and rank ``markets`` for ``niche``. Returns a ranked list
-        (highest score first, rank 1..n). The caller takes the top-N."""
+        """Score and rank ``markets`` for ``niche`` (a Niche instance or its
+        name string). Returns a ranked list (highest score first, rank 1..n);
+        the caller takes the top-N."""
         now = now if now is not None else time.time()
-        skip_hours = cfg_get(self.config, "skip_markets_closing_within_hours", 2)
-        cal_bonus = self._memory_bonus(niche)
+        niche_name = niche if isinstance(niche, str) else getattr(niche, "name", "")
 
         scored: list[PrioritizedMarket] = []
         for m in markets:
-            score, parts = self._score_one(m, niche, now, skip_hours)
-            score = max(0.0, min(1.0, score + cal_bonus))
+            score, parts = self._score_one(m, niche, niche_name, now)
             scored.append(PrioritizedMarket(
-                market=m, score=round(score, 4), rank=0,
-                reasoning=self._reasoning(parts, now, m)))
+                market=m, score=round(max(0.0, min(1.0, score)), 4), rank=0,
+                reasoning=self._reasoning(parts)))
         scored.sort(key=lambda pm: pm.score, reverse=True)
         for i, pm in enumerate(scored, 1):
             pm.rank = i
         return scored
 
     # ------------------------------------------------------------------
-    def _score_one(self, market, niche: str, now: float,
-                   skip_hours: float) -> tuple[float, dict]:
+    def _score_one(self, market, niche, niche_name: str,
+                   now: float) -> tuple[float, dict]:
+        data = self._compute_data_richness(market, niche)
+        tim = self._compute_time_score(market, now)
+        mem = self._compute_memory_score(market, niche_name)
         vol = self._volume_score(getattr(market, "volume", 0) or 0)
-        liq = self._liquidity_score(getattr(market, "yes_bid", None),
-                                    getattr(market, "yes_ask", None))
-        hours = _hours_to_close(getattr(market, "closes_at", ""), now)
-        tim = self._time_score(hours, skip_hours)
-        data = self._data_richness(market, niche)
-        score = (_WEIGHTS["volume"] * vol + _WEIGHTS["liquidity"] * liq
-                 + _WEIGHTS["time"] * tim + _WEIGHTS["data"] * data)
-        return score, {"volume": vol, "liquidity": liq, "time": tim,
-                       "data": data, "hours": hours}
+        liq = self._compute_liquidity_score(market)
+        score = (_WEIGHTS["data"] * data + _WEIGHTS["time"] * tim
+                 + _WEIGHTS["memory"] * mem + _WEIGHTS["volume"] * vol
+                 + _WEIGHTS["liquidity"] * liq)
+        return score, {"data": data, "time": tim, "memory": mem,
+                       "volume": vol, "liquidity": liq}
 
+    # --- data richness (40%): can we research the subjects? Highest weight. ---
+    def _compute_data_richness(self, market, niche) -> float:
+        """Delegate to the niche's own coverage check when available; otherwise
+        fall back to a niche-agnostic metadata heuristic. No niche-name branches
+        — niche behaviour lives in the niche (Addendum D)."""
+        fn = getattr(niche, "data_richness_for", None)
+        if callable(fn):
+            try:
+                return float(fn(market))
+            except Exception:  # noqa: BLE001 — coverage check is best-effort
+                log.debug("prioritize: data_richness_for failed", exc_info=True)
+        a, b = self._subjects(market)
+        if a and b:
+            return 1.0
+        if a or b:
+            return 0.6
+        return 0.1
+
+    # --- time to close (25%): prefer 1-14 days out. ---
+    @staticmethod
+    def _compute_time_score(market, now: float) -> float:
+        hours = _hours_to_close(getattr(market, "closes_at", ""), now)
+        if hours is None:
+            return 0.5                          # unknown close — neutral
+        if hours < _TOO_SOON_HOURS:
+            return 0.0                          # too late to research
+        if hours < 1 * _DAY:
+            return 0.4                          # 2-24h
+        if hours < 3 * _DAY:
+            return 0.8                          # 1-3 days
+        if hours <= 14 * _DAY:
+            return 1.0                          # 3-14 days — the sweet spot
+        if hours <= 30 * _DAY:
+            return 0.7                          # 14-30 days
+        return 0.4                              # >30 days — too speculative
+
+    # --- memory familiarity (15%): have we predicted these subjects well? ---
+    def _compute_memory_score(self, market, niche_name: str) -> float:
+        memory = self.memory
+        if memory is None or not niche_name:
+            return 0.0
+        score = 0.0
+        # Recent calibration quality in this niche: a strong hit rate means our
+        # predictions here have been paying off, so its markets earn attention.
+        try:
+            cal = memory.get_recent_calibration(niche_name, n=20)
+        except Exception:  # noqa: BLE001 — familiarity is best-effort
+            cal = {}
+        hit = cal.get("hit_rate")
+        if cal.get("n") and hit is not None:
+            score += max(0.0, min(0.6, (hit - 0.5) * 1.2))   # 0.5→0, 1.0→0.6
+        # Subject familiarity: stored learnings or settled history on either
+        # participant means we start from a better prior.
+        a, b = self._subjects(market)
+        for subj in (a, b):
+            if not subj:
+                continue
+            try:
+                seen = (memory.get_learnings(niche_name, subject=str(subj))
+                        or memory.get_market_history_for_subject(
+                            niche_name, str(subj)))
+            except Exception:  # noqa: BLE001
+                seen = None
+            if seen:
+                score += 0.2
+        return max(0.0, min(1.0, score))
+
+    # --- volume (10%): nice to have, log-scaled. Most markets are $0 — OK. ---
     @staticmethod
     def _volume_score(volume: int) -> float:
-        """Log-scaled volume in [0,1], monotonically increasing."""
         if volume <= 0:
             return 0.0
-        return min(1.0, math.log10(volume + 1) / math.log10(_VOL_REF + 1))
+        return min(1.0, math.log10(max(1, volume)) / _VOL_LOG_REF)
 
+    # --- liquidity (10%): has a tight, two-sided book? ---
     @staticmethod
-    def _liquidity_score(bid: Optional[float], ask: Optional[float]) -> float:
-        """Tight, two-sided book → high. One-sided / no quotes → 0."""
+    def _compute_liquidity_score(market) -> float:
+        bid = getattr(market, "yes_bid", None)
+        ask = getattr(market, "yes_ask", None)
         if bid is None or ask is None:
             return 0.0
         spread = max(0.0, float(ask) - float(bid))
         return max(0.0, 1.0 - spread / _MAX_USEFUL_SPREAD)
 
+    # ----------------------------------------------------------- helpers
     @staticmethod
-    def _time_score(hours: Optional[float], skip_hours: float) -> float:
-        """Peaks in the 1-7 day window; decays for far-dated markets; near-zero
-        for markets closing too soon to research. Monotonically rewards markets
-        closer to (but not inside) the too-soon cutoff."""
-        if hours is None:
-            return 0.3                      # unknown close — neutral
-        if hours < skip_hours:
-            return 0.05                     # too close to research
-        if hours <= _IDEAL_MAX_HOURS:
-            return 1.0                      # the sweet spot
-        return _IDEAL_MAX_HOURS / hours     # decays toward 0 as it goes further out
-
-    def _data_richness(self, market, niche: str) -> float:
-        """Do we have data covering this market's subjects? Proxy: did metadata
-        extraction resolve both participants? For chess that's player_a/player_b
-        being in Lichess/Chess.com territory; for CS2 it's team_a/team_b. Both
-        resolved → 1.0; one → 0.6; neither → 0.3."""
-        meta = getattr(market, "metadata", {}) or {}
-        if niche == "chess":
-            a, b = meta.get("player_a"), meta.get("player_b")
-        else:
-            a, b = meta.get("team_a"), meta.get("team_b")
-        if a and b:
-            return 1.0
-        if a or b:
-            return 0.6
-        return 0.3
-
-    def _memory_bonus(self, niche: str) -> float:
-        """A small bonus when recent calibration in this niche is strong — we
-        have demonstrated edge here, so its markets are worth more attention.
-        Bounded to [0, 0.1]. No-op without memory or samples."""
-        memory = self.memory
-        if memory is None:
-            return 0.0
-        try:
-            cal = memory.get_recent_calibration(niche, n=20)
-        except Exception:  # noqa: BLE001 — bonus is best-effort
-            return 0.0
-        hit = cal.get("hit_rate")
-        if not cal.get("n") or hit is None:
-            return 0.0
-        # hit_rate 0.5 → 0 bonus; 1.0 → +0.1.
-        return max(0.0, min(0.1, (hit - 0.5) * 0.2))
+    def _subjects(market) -> tuple[Optional[str], Optional[str]]:
+        meta = getattr(market, "metadata", None)
+        if not isinstance(meta, dict):
+            raw = getattr(market, "raw", {}) or {}
+            meta = raw.get("metadata", {}) if isinstance(raw, dict) else {}
+        for a_key, b_key in _SUBJECT_KEY_PAIRS:
+            a, b = meta.get(a_key), meta.get(b_key)
+            if a or b:
+                return a, b
+        return None, None
 
     @staticmethod
-    def _reasoning(parts: dict, now: float, market) -> str:
-        bits = []
-        v = parts["volume"]
-        bits.append("high volume" if v >= 0.66 else
-                    "moderate volume" if v >= 0.33 else "thin volume")
-        liq = parts["liquidity"]
-        if liq <= 0.0:
-            bits.append("no two-sided quotes")
-        elif liq >= 0.66:
-            bits.append("tight spread")
-        else:
-            bits.append("wide spread")
-        hours = parts["hours"]
-        if hours is None:
-            bits.append("close time unknown")
-        elif hours < 48:
-            bits.append(f"closes in {hours/24:.1f}d")
-        else:
-            bits.append(f"closes in {hours/24:.0f}d")
-        d = parts["data"]
-        bits.append("both subjects covered" if d >= 1.0 else
-                    "one subject covered" if d >= 0.6 else
-                    "subjects not resolved")
-        return " + ".join(bits)
+    def _reasoning(parts: dict) -> str:
+        bits = [f"data {parts['data']:.2f}", f"time {parts['time']:.2f}"]
+        if parts["memory"] > 0.0:
+            bits.append(f"mem {parts['memory']:.2f}")
+        if parts["volume"] > 0.0:
+            bits.append(f"vol {parts['volume']:.2f}")
+        if parts["liquidity"] > 0.0:
+            bits.append(f"liq {parts['liquidity']:.2f}")
+        return " · ".join(bits)
 
 
 def _hours_to_close(closes_at, now: float) -> Optional[float]:

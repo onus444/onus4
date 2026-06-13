@@ -9,29 +9,29 @@ import pytest
 
 from engine.ai_orchestrator import AIOrchestrator, _SYSTEM_PROMPT
 from niches.chess.niche import ChessNiche
-from niches.esports.niche import EsportsNiche
+from niches.cs2.niche import Cs2Niche
 
 
 @pytest.fixture
 def niches(config):
-    return {"chess": ChessNiche(config), "esports": EsportsNiche(config)}
+    return {"chess": ChessNiche(config), "cs2": Cs2Niche(config)}
 
 
 def test_each_niche_exposes_prompts(niches):
-    chess, esports = niches["chess"], niches["esports"]
+    chess, cs2 = niches["chess"], niches["cs2"]
     assert "chess analyst" in chess.researcher_system_prompt.lower()
-    assert "counter-strike 2" in esports.researcher_system_prompt.lower()
+    assert "counter-strike 2" in cs2.researcher_system_prompt.lower()
     # Scope statements encode what's in/out of scope.
     assert "chess" in chess.scope_definition.lower()
-    assert "cs2" in esports.scope_definition.lower() or \
-        "counter-strike" in esports.scope_definition.lower()
+    assert "cs2" in cs2.scope_definition.lower() or \
+        "counter-strike" in cs2.scope_definition.lower()
     # CS2 v1 scope explicitly excludes the other games.
-    assert "valorant" in esports.scope_definition.lower()
+    assert "valorant" in cs2.scope_definition.lower()
 
 
 def test_prompts_are_distinct(niches):
     assert (niches["chess"].researcher_system_prompt
-            != niches["esports"].researcher_system_prompt)
+            != niches["cs2"].researcher_system_prompt)
 
 
 def test_chess_prompt_mentions_chess_features(niches):
@@ -41,7 +41,7 @@ def test_chess_prompt_mentions_chess_features(niches):
 
 
 def test_cs2_prompt_mentions_cs2_features(niches):
-    p = niches["esports"].researcher_system_prompt.lower()
+    p = niches["cs2"].researcher_system_prompt.lower()
     assert "map" in p          # map veto / per-map win rates
     assert "lan" in p          # online vs LAN
     assert "roster" in p or "stand-in" in p
@@ -51,8 +51,8 @@ def test_orchestrator_uses_active_niche_prompt(niches):
     orch = AIOrchestrator(None)
     assert (orch._system_prompt_for(niches["chess"])
             == niches["chess"].researcher_system_prompt)
-    assert (orch._system_prompt_for(niches["esports"])
-            == niches["esports"].researcher_system_prompt)
+    assert (orch._system_prompt_for(niches["cs2"])
+            == niches["cs2"].researcher_system_prompt)
 
 
 def test_orchestrator_falls_back_to_generic_without_niche():

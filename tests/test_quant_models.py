@@ -7,8 +7,8 @@ import pytest
 from niches.chess import model as chess_model
 from niches.chess.config import ChessConfig
 from niches.chess.features import MatchupFeatures, PlayerFeatures, parse_matchup
-from niches.esports import model as es_model
-from niches.esports.config import EsportsConfig
+from niches.cs2 import model as cs2_model
+from niches.cs2.config import Cs2Config
 
 
 # ------------------------------------------------------------------ chess
@@ -89,15 +89,15 @@ def make_matches():
 
 
 def test_elo_fit_ranks_teams():
-    cfg = EsportsConfig()
-    ratings = es_model.fit_elo(make_matches(), cfg)
+    cfg = Cs2Config()
+    ratings = cs2_model.fit_elo(make_matches(), cfg)
     assert ratings["alpha"] > ratings["beta"] > ratings["gamma"]
 
 
 def test_esports_win_probability_ordering():
-    cfg = EsportsConfig()
+    cfg = Cs2Config()
     matches = make_matches()
-    strong = es_model.win_probability("alpha", "gamma", matches, cfg)
+    strong = cs2_model.win_probability("alpha", "gamma", matches, cfg)
     assert strong is not None
     p, conf, _, _ = strong
     assert p > 0.5
@@ -106,23 +106,23 @@ def test_esports_win_probability_ordering():
 
 def test_esports_shrinks_toward_half():
     """The shrink keeps esports from claiming chess-grade certainty."""
-    cfg = EsportsConfig()
+    cfg = Cs2Config()
     cfg.shrink_toward_half = 0.0
-    raw = es_model.win_probability("alpha", "gamma", make_matches(), cfg)[0]
+    raw = cs2_model.win_probability("alpha", "gamma", make_matches(), cfg)[0]
     cfg.shrink_toward_half = 0.3
-    shrunk = es_model.win_probability("alpha", "gamma", make_matches(), cfg)[0]
+    shrunk = cs2_model.win_probability("alpha", "gamma", make_matches(), cfg)[0]
     assert abs(shrunk - 0.5) < abs(raw - 0.5)
 
 
 def test_esports_refuses_thin_history():
-    cfg = EsportsConfig()
+    cfg = Cs2Config()
     matches = make_matches()[:2]    # below min_matches_per_team
-    assert es_model.win_probability("alpha", "beta", matches, cfg) is None
+    assert cs2_model.win_probability("alpha", "beta", matches, cfg) is None
 
 
 def test_esports_backtest_no_lookahead():
-    cfg = EsportsConfig()
+    cfg = Cs2Config()
     cfg.min_matches_per_team = 2
-    result = es_model.backtest(make_matches(), cfg)
+    result = cs2_model.backtest(make_matches(), cfg)
     assert result["n"] > 0
     assert 0.0 <= result["brier"] <= 1.0

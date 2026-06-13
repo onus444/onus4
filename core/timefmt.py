@@ -1,0 +1,63 @@
+"""Time formatting helpers. Internal storage is always UTC; display is always
+Central (the operator is in Dallas).
+
+Single responsibility: convert and format time. This module knows nothing about
+Discord, niches, markets, or logging configuration — it is a pure utility. The
+``America/Chicago`` zone handles CST/CDT (and DST transitions) automatically.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+CENTRAL = ZoneInfo("America/Chicago")
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def to_central(dt: datetime) -> datetime:
+    """Convert any datetime to Central. Naive datetimes are assumed UTC."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(CENTRAL)
+
+
+def from_epoch(epoch: float) -> datetime:
+    """A UTC-aware datetime for a unix timestamp."""
+    return datetime.fromtimestamp(epoch, tz=timezone.utc)
+
+
+def fmt_central(dt: datetime, with_tz: bool = True) -> str:
+    """Format for human display: '2026-06-13 02:14:32 AM CDT'."""
+    local = to_central(dt)
+    if with_tz:
+        return local.strftime("%Y-%m-%d %I:%M:%S %p %Z")
+    return local.strftime("%Y-%m-%d %I:%M:%S %p")
+
+
+def fmt_footer(dt: datetime) -> str:
+    """Compact Central stamp for embed footers: 'Jun 13 6:14:31 AM CDT'."""
+    local = to_central(dt)
+    return local.strftime("%b %d %-I:%M:%S %p %Z")
+
+
+def fmt_relative(dt: datetime) -> str:
+    """Central time plus a relative offset:
+    'Jun 16 5:00 PM CDT (in 2d 18h)' / 'Jun 13 1:00 AM CDT (3h ago)'."""
+    local = to_central(dt)
+    stamp = local.strftime("%b %d %-I:%M %p %Z")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    delta = (dt - now_utc()).total_seconds()
+    ahead = delta >= 0
+    delta = abs(delta)
+    if delta >= 86400:
+        rel = f"{int(delta // 86400)}d {int(delta % 86400 // 3600)}h"
+    elif delta >= 3600:
+        rel = f"{int(delta // 3600)}h {int(delta % 3600 // 60)}m"
+    else:
+        rel = f"{int(delta // 60)}m"
+    return f"{stamp} ({'in ' + rel if ahead else rel + ' ago'})"

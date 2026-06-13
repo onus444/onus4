@@ -67,12 +67,12 @@ _FALLBACK_SCOPE = {
     "chess": ("High-level chess match and tournament outcomes (Titled Tuesday, "
               "FIDE World Championship, Grand Chess Tour, Chess Olympiad, FIDE "
               "rating markets). Excludes all other games and sports."),
-    "esports": ("Only Counter-Strike 2 (CS2) professional match outcomes. "
-                "Excludes other esports (League of Legends, Valorant, Dota 2, "
-                "Call of Duty, Overwatch) — out of scope for this niche "
-                "version. Also excludes AI/tech rankings (coding model "
-                "benchmarks), corporate event markets (Tesla deliveries), and "
-                "non-game tournaments."),
+    "cs2": ("Only Counter-Strike 2 (CS2) professional match outcomes. "
+            "Excludes other esports (League of Legends, Valorant, Dota 2, "
+            "Call of Duty, Overwatch) — out of scope for this niche "
+            "version. Also excludes AI/tech rankings (coding model "
+            "benchmarks), corporate event markets (Tesla deliveries), and "
+            "non-game tournaments."),
 }
 
 
@@ -207,6 +207,6 @@ class NicheMarketMatcher:
 def system_prompt_for(niche_name: str) -> Optional[str]:
     """The classification system prompt for a niche (always available now —
     the prompt is generated per niche rather than bundled)."""
-    if niche_name in ("chess", "esports"):
+    if niche_name in ("chess", "cs2"):
         return _classify_system_prompt(niche_name)
     return None

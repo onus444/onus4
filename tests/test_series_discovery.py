@@ -9,7 +9,7 @@ import pytest
 
 from discovery.market_discovery import DiscoveryCoordinator
 from niches.chess.discovery import ChessDiscovery
-from niches.esports.discovery import EsportsDiscovery
+from niches.cs2.discovery import Cs2Discovery
 from store.market_memory import MarketMemory
 
 
@@ -43,7 +43,7 @@ def test_series_classification_upserts_in_place(memory):
 def test_get_classified_series_filters_by_verdict(memory):
     memory.set_series_classification("A", "chess", "match", 0.9, "keyword", "")
     memory.set_series_classification("B", "chess", "no_match", 0.9, "llm", "")
-    memory.set_series_classification("C", "esports", "match", 0.9, "keyword", "")
+    memory.set_series_classification("C", "cs2", "match", 0.9, "keyword", "")
     assert {r["series_ticker"] for r in
             memory.get_classified_series("chess", "match")} == {"A"}
 
@@ -77,7 +77,7 @@ def test_chess_cheap_classify_unrelated_is_none():
 
 
 def test_esports_cheap_classify_cs2_only():
-    disc = EsportsDiscovery()
+    disc = Cs2Discovery()
     # CS2 allowlist → match.
     assert disc.classify_series_cheap(
         {"series_ticker": "KXCS2", "title": "CS2 Major"})[0] == "match"
@@ -95,7 +95,7 @@ def test_esports_cheap_classify_cs2_only():
 def test_esports_denylist_blocks_false_positives():
     # The confirmed false positives are skipped even though a keyword could
     # otherwise pull them in.
-    disc = EsportsDiscovery()
+    disc = Cs2Discovery()
     for tk in ("KXCODINGMODEL", "KXTESLASEMI", "KXESPORTSTEST"):
         cls, method, _ = disc.classify_series_cheap(
             {"series_ticker": tk, "title": "CS2 best coding counter-strike model"})

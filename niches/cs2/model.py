@@ -1,4 +1,4 @@
-"""Esports quant model: recency-weighted Elo fit + form, with shrinkage.
+"""CS2 quant model: recency-weighted Elo fit + form, with shrinkage.
 
 Ratings are re-fit from the match-history source on every scan (the dataset
 is small — hundreds of matches — so a full refit is cheap and avoids state
@@ -6,7 +6,7 @@ files that drift). Tier weighting trusts big-LAN results more than online
 qualifiers; recency weighting decays old matches with a configurable
 half-life.
 
-Esports is structurally noisier than chess (roster swaps, map vetoes, online
+CS2 is structurally noisier than chess (roster swaps, map vetoes, online
 vs LAN), so the model deliberately shrinks toward 0.5 and caps its own
 confidence — overconfident probabilities are how a noisy niche bleeds money
 through the edge engine.
@@ -18,9 +18,9 @@ import math
 import time
 
 from config import cfg_get
-from niches.esports.features import TeamFeatures, team_form
+from niches.cs2.features import TeamFeatures, team_form
 
-MODEL_NAME = "esports_elo_form_v1"
+MODEL_NAME = "cs2_elo_form_v1"
 
 
 def fit_elo(matches: list[dict], es_cfg, now: float | None = None) -> dict[str, float]:
@@ -131,5 +131,5 @@ def backtest(matches: list[dict], es_cfg, limit: int = 200) -> dict:
         "brier": round(brier / n, 4),
         "log_loss": round(logloss / n, 4),
         "note": "walk-forward over match-history source (sample data unless "
-                "ONUS4_ESPORTS_API_URL is set)",
+                "ONUS4_CS2_API_URL is set)",
     }

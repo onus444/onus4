@@ -1,4 +1,4 @@
-"""Esports feature engineering: market parsing + team form from match records."""
+"""CS2 feature engineering: market parsing + team form from match records."""
 
 from __future__ import annotations
 

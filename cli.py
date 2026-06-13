@@ -4,7 +4,7 @@
 Commands:
     scan --niche chess        one scan pass for a single niche (paper)
     run                       full loop in paper mode (default venue)
-    backtest --niche esports  quant-model walk-forward backtest, offline
+    backtest --niche cs2      quant-model walk-forward backtest, offline
     report                    calibration report from the ledger
     settle MARKET --outcome yes|no
     guardian                  print Guardian status
@@ -23,11 +23,25 @@ import sys
 from dotenv import load_dotenv
 
 
+class _CentralFormatter(logging.Formatter):
+    """Render log timestamps in Central time (the operator is in Dallas).
+    Storage stays UTC everywhere; only the displayed stdout line is Central."""
+
+    def formatTime(self, record, datefmt=None):
+        from core.timefmt import from_epoch, to_central
+        local = to_central(from_epoch(record.created))
+        if datefmt:
+            return local.strftime(datefmt)
+        return local.strftime("%Y-%m-%d %I:%M:%S %p %Z")
+
+
 def _setup_logging() -> None:
-    logging.basicConfig(
-        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
-        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
-    )
+    handler = logging.StreamHandler()
+    handler.setFormatter(_CentralFormatter(
+        "%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.setLevel(os.environ.get("LOG_LEVEL", "INFO").upper())
+    root.handlers = [handler]
 
 
 def _build_orchestrator():

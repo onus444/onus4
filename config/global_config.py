@@ -188,7 +188,7 @@ class GlobalConfig:
         self.discovery_fallback_to_match = True
 
         # ------------------------------------------------------------------
-        # Esports data (PandaScore — canonical live feed)
+        # CS2 data (PandaScore — canonical live feed)
         # ------------------------------------------------------------------
         self.pandascore_api_key = os.environ.get("PANDASCORE_API_KEY", "")
         self.pandascore_api_base = os.environ.get(
@@ -212,14 +212,22 @@ class GlobalConfig:
         # Only the top-N prioritized markets per niche per cycle get the full
         # prediction + AI researcher pipeline. The rest are tracked in memory
         # (with their score and reason) but not predicted on.
-        self.max_predictions_per_cycle = {"chess": 10, "esports": 5}
-        # Markets scoring below this don't get predicted on at all.
-        self.priority_min_score = 0.30
-        # A market with no orderbook can't be traded — skip it silently until
-        # liquidity appears (no "no_quotes" PASS embeds).
-        self.skip_markets_without_quotes = True
+        self.max_predictions_per_cycle = {"chess": 10, "cs2": 5}
+        # Markets scoring below this don't get predicted on at all. Sprint 6:
+        # the scoring formula now weights research-ability over current
+        # liquidity, so the threshold is meaningful again (most Kalshi markets
+        # show $0 volume / no quotes until close to event time — that's fine,
+        # the edge engine still won't bet without a book).
+        self.priority_min_score = 0.25
+        # Sprint 6: a no-orderbook market is still worth predicting + tracking
+        # early; the edge engine handles "don't bet without quotes" downstream.
+        # Set True only to suppress prediction on no-quote markets entirely.
+        self.skip_markets_without_quotes = False
         # Too close to close = no time to research; skip.
         self.skip_markets_closing_within_hours = 2
+        # Reduce Discord noise: don't post a prioritization embed for cycles
+        # that prioritized zero markets (and suppress identical consecutive ones).
+        self.report_zero_prioritization = False
 
         # ------------------------------------------------------------------
         # AI researcher mode (Sprint 5)
@@ -234,37 +242,42 @@ class GlobalConfig:
         self.recheck_pending_data_on_startup = True
 
         # ------------------------------------------------------------------
-        # Esports scope (Sprint 5) — explicit v1 narrowing to CS2 only.
-        # Add games here once data sources for them are configured; each new
-        # game graduates to its own niche directory + Discord channel.
+        # CS2 scope (Sprint 5/6) — the niche v1 scope is CS2 only. Future
+        # LoL/Valorant additions each graduate to their own niche directory +
+        # Discord channel rather than expanding this one.
         # ------------------------------------------------------------------
-        self.esports_v1_games = ["CS2"]
+        self.cs2_v1_games = ["CS2"]
 
         # ------------------------------------------------------------------
         # Niches
         # ------------------------------------------------------------------
-        self.enabled_niches = ["chess", "esports"]
+        self.enabled_niches = ["chess", "cs2"]
 
     @staticmethod
     def _load_niche_webhooks() -> dict:
         """Load per-niche webhooks from env: DISCORD_WEBHOOK_{NICHE_UPPER}.
         Adding a niche later = one entry in this list + the env var.
 
-        Sprint 5: the esports niche's v1 scope is CS2-only, and the operator
-        renamed the Discord channel ``onus4-esports`` → ``onus4-cs2``. We accept
-        both the old (DISCORD_WEBHOOK_ESPORTS) and new (DISCORD_WEBHOOK_CS2)
-        env var names. When only the CS2 webhook is set, esports output routes
-        to the cs2 channel: the niche still *calls* itself "esports" (the
-        framework names a niche by the discipline it studies), but its v1 output
-        belongs in the cs2 channel. LoL/Valorant become their own niches later.
+        Sprint 6: the esports niche was renamed to ``cs2`` (directory, class,
+        and key). ``DISCORD_WEBHOOK_CS2`` is canonical; ``DISCORD_WEBHOOK_ESPORTS``
+        is still accepted as a backward-compat fallback for the cs2 channel, with
+        a one-time deprecation warning telling the operator to rename it. This is
+        the ONLY place the old name is honored — nothing else in the system knows
+        there was ever a rename.
         """
+        import logging
+        log = logging.getLogger(__name__)
         result = {}
-        for niche in ["chess", "esports", "cs2"]:
+        for niche in ["chess", "cs2"]:
             url = os.environ.get(f"DISCORD_WEBHOOK_{niche.upper()}", "")
             if url:
                 result[niche] = url
-        if "esports" not in result and "cs2" in result:
-            result["esports"] = result["cs2"]
+        if "cs2" not in result:
+            legacy = os.environ.get("DISCORD_WEBHOOK_ESPORTS", "")
+            if legacy:
+                log.warning("DISCORD_WEBHOOK_ESPORTS is deprecated; rename it to "
+                            "DISCORD_WEBHOOK_CS2.")
+                result["cs2"] = legacy
         return result
 
     # The env var is read at call time (not cached) so an operator can flip

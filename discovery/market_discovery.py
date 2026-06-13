@@ -41,8 +41,8 @@ class DiscoveredMarket:
     metadata: dict = field(default_factory=dict)  # niche-specific extras
     # e.g. chess: {"player_a": "Carlsen", "player_b": "Firouzja",
     #              "tournament": "Titled Tuesday", "market_type": "match_winner"}
-    # e.g. esports: {"team_a": "NaVi", "team_b": "G2", "game": "CS2",
-    #                "tournament": "IEM"}
+    # e.g. cs2: {"team_a": "NaVi", "team_b": "G2", "game": "CS2",
+    #            "tournament": "IEM"}
 
     @property
     def mid(self) -> Optional[float]:
@@ -99,7 +99,7 @@ class NicheDiscovery(ABC):
 
         Returns ``None`` if this market cannot be parsed (skip it).
         Chess: player names, tournament name, market type.
-        Esports: team names, game title, tournament.
+        CS2: team names, game title, tournament.
         """
         ...
 

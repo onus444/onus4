@@ -8,7 +8,7 @@ claim markets directly — it only nominates a series for LLM verification.
 import pytest
 
 from niches.chess.discovery import ChessDiscovery
-from niches.esports.discovery import EsportsDiscovery
+from niches.cs2.discovery import Cs2Discovery
 
 
 # ---------------------------------------------------------------- denylist
@@ -18,7 +18,7 @@ from niches.esports.discovery import EsportsDiscovery
     "KXCODGAME", "KXOVERWATCH",
 ])
 def test_denylist_blocks_even_with_keyword(ticker):
-    disc = EsportsDiscovery()
+    disc = Cs2Discovery()
     # A title stuffed with CS2 keywords must NOT rescue a denylisted series.
     verdict, method, _ = disc.classify_series_cheap(
         {"series_ticker": ticker, "title": "CS2 counter-strike showdown",
@@ -28,7 +28,7 @@ def test_denylist_blocks_even_with_keyword(ticker):
 
 
 def test_denylisted_markets_never_claimed_in_fallback():
-    disc = EsportsDiscovery()
+    disc = Cs2Discovery()
     markets = [
         {"ticker": "KXCODINGMODEL-1", "series_ticker": "KXCODINGMODEL",
          "title": "Best CS2 counter-strike coding model 2026", "yes_bid": 0.5,
@@ -42,7 +42,7 @@ def test_denylisted_markets_never_claimed_in_fallback():
 
 # --------------------------------------------------------------- allowlist
 def test_allowlist_claims_immediately_no_llm():
-    disc = EsportsDiscovery()
+    disc = Cs2Discovery()
     verdict, method, _ = disc.classify_series_cheap(
         {"series_ticker": "KXCS2GAME", "title": "NaVi vs G2"})
     assert verdict == "match"
@@ -52,7 +52,7 @@ def test_allowlist_claims_immediately_no_llm():
 def test_keyword_is_only_a_hint_not_a_claim():
     # A CS2 keyword on a non-allowlisted ticker is a candidate for the LLM, not
     # a direct claim.
-    disc = EsportsDiscovery()
+    disc = Cs2Discovery()
     verdict, method, _ = disc.classify_series_cheap(
         {"series_ticker": "KXNEWCS2THING", "title": "Counter-Strike 2 invitational"})
     assert verdict == "hint"
@@ -69,7 +69,7 @@ def test_chess_allowlist_seeded_from_observed_tickers():
 
 def test_unrelated_series_skipped_silently():
     # No keyword, not allow/deny → None (never reaches the LLM).
-    for disc in (ChessDiscovery(), EsportsDiscovery()):
+    for disc in (ChessDiscovery(), Cs2Discovery()):
         assert disc.classify_series_cheap(
             {"series_ticker": "KXNBAFINALS", "title": "NBA Finals 2026",
              "category": "Sports"})[0] is None

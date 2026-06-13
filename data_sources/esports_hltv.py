@@ -66,8 +66,12 @@ class EsportsSource(DataSource):
 
     def __init__(self) -> None:
         super().__init__()
-        self.api_url = os.environ.get("ONUS4_ESPORTS_API_URL", "")
-        self.api_key = os.environ.get("ONUS4_ESPORTS_API_KEY", "")
+        # Sprint 6: ONUS4_CS2_API_URL is canonical; the old ONUS4_ESPORTS_API_URL
+        # is still honored as a backward-compat fallback.
+        self.api_url = (os.environ.get("ONUS4_CS2_API_URL", "")
+                        or os.environ.get("ONUS4_ESPORTS_API_URL", ""))
+        self.api_key = (os.environ.get("ONUS4_CS2_API_KEY", "")
+                        or os.environ.get("ONUS4_ESPORTS_API_KEY", ""))
         self.using_sample_data = not self.api_url
 
     def fetch(self, query: dict) -> Any:
@@ -117,7 +121,7 @@ class EsportsSource(DataSource):
             # Sample data "works" but isn't live — surface that honestly so
             # the feedback layer can flag it and nobody mistakes backtest
             # plumbing for a live feed.
-            health.detail = "running on bundled sample data (no ONUS4_ESPORTS_API_URL)"
+            health.detail = "running on bundled sample data (no ONUS4_CS2_API_URL)"
         return health
 
     def health_query(self) -> dict:

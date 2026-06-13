@@ -7,7 +7,7 @@ regex metadata) that must work even when the AI layer is off.
 import pytest
 
 from niches.chess.discovery import ChessDiscovery
-from niches.esports.discovery import EsportsDiscovery
+from niches.cs2.discovery import Cs2Discovery
 from store.market_memory import MarketMemory
 
 
@@ -105,7 +105,7 @@ def test_discovery_never_raises_on_garbage(memory):
 def test_esports_claims_cs2_only(catalog, memory):
     # Sprint 5: esports v1 is CS2-only. The CS2 series is claimed; LoL (out of
     # scope) and weather are not.
-    disc = EsportsDiscovery(matcher=None, memory=memory)
+    disc = Cs2Discovery(matcher=None, memory=memory)
     claimed = {m.market_id for m in disc.claim_markets(catalog)}
     assert "KXCS2-IEM-NAVI" in claimed
     assert "KXLOL-WORLDS-T1" not in claimed   # out of scope for v1
@@ -113,7 +113,7 @@ def test_esports_claims_cs2_only(catalog, memory):
 
 
 def test_esports_extracts_team_metadata(catalog, memory):
-    disc = EsportsDiscovery(matcher=None, memory=memory)
+    disc = Cs2Discovery(matcher=None, memory=memory)
     by_id = {m.market_id: m for m in disc.claim_markets(catalog)}
     navi = by_id["KXCS2-IEM-NAVI"]
     assert navi.metadata["team_a"] == "NaVi"

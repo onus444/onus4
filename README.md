@@ -16,7 +16,7 @@ default. Live trading exists, is fully implemented, and is hard-gated off
 
 1. **The quant models are the spine; the AI is an orchestrator.** LLMs are
    not calibrated probability estimators. Per-niche models
-   (Glicko-logistic for chess, recency-weighted Elo for esports) produce the
+   (Glicko-logistic for chess, recency-weighted Elo for CS2) produce the
    probabilities and are backtestable. The AI layer
    (`engine/ai_orchestrator.py`) researches breaking information through the
    data-source registry, then may *nudge* a probability within a configured
@@ -47,7 +47,7 @@ default. Live trading exists, is fully implemented, and is hard-gated off
 ```
 core/orchestrator.py        the main loop (wiring only, no logic)
   │
-  ├─ niches/                Layer 1 — plugins: chess/, esports/
+  ├─ niches/                Layer 1 — plugins: chess/, cs2/
   │    └─ niche.py, model.py, features.py, config.py   per niche
   ├─ data_sources/          Layer 2 — dumb pipes w/ cache + rate limits
   │    ├─ lichess.py, chesscom.py, esports_hltv.py, pandascore.py
@@ -103,7 +103,7 @@ set it to enable the orchestrator).
 ```bash
 python cli.py health                    # data source health checks
 python cli.py backtest --niche chess    # offline model calibration check
-python cli.py backtest --niche esports
+python cli.py backtest --niche cs2
 python cli.py scan --niche chess        # one paper scan pass
 python cli.py run                       # full paper loop (Ctrl-C to stop)
 python cli.py report                    # calibration report from the ledger
@@ -189,8 +189,8 @@ venues default to worst-case Kalshi fees on purpose).
 - **Own ~60-line scheduler** instead of APScheduler — the need is exactly
   "interval jobs that can't kill the loop"; swap it out behind the same
   three methods if cron schedules become necessary.
-- **Esports source is generic, not an HLTV scraper** — HLTV has no official
-  API and scrapes are brittle. Point `ONUS4_ESPORTS_API_URL` at any JSON
+- **CS2 source is generic, not an HLTV scraper** — HLTV has no official
+  API and scrapes are brittle. Point `ONUS4_CS2_API_URL` at any JSON
   match-history backend; without it, a bundled sample dataset keeps the
   niche fully exercisable offline (and its health check honestly reports
   "degraded" so sample data can't masquerade as a live feed).
@@ -211,7 +211,7 @@ venues default to worst-case Kalshi fees on purpose).
   discovery is one line in `build_discoveries` — zero edits to catalog, memory,
   or matcher, matching the "new niche = new folder + registry entry" rule.
 - **Series-ticker seeds are best-effort; the LLM pass is the safety net.** The
-  seeded chess/esports series tickers are inferred from Kalshi URL patterns and
+  seeded chess/cs2 series tickers are inferred from Kalshi URL patterns and
   may be wrong. Discovery runs cheapest-first (series → category → LLM batch),
   so wrong seeds cost nothing and the one-batch LLM match (confidence ≥ 0.85)
   finds the real markets. With no API key the LLM pass is skipped and discovery
@@ -223,8 +223,8 @@ venues default to worst-case Kalshi fees on purpose).
   in `ChessNiche` from `MarketMemory`. Same outcome — the quant number the AI
   sees is already memory-corrected — without a DB handle in the model or a
   contaminated backtest. The shift is bounded by `ai_max_abs_adjustment`.
-- **PandaScore is the canonical esports feed, with graceful fallback.** It
-  registers as `pandascore` and the esports niche prefers it, falling back to
+- **PandaScore is the canonical CS2 feed, with graceful fallback.** It
+  registers as `pandascore` and the cs2 niche prefers it, falling back to
   the bundled sample feed when `PANDASCORE_API_KEY` is unset (health check
   reports the degradation honestly). HLTV scraping was rejected for the same
   ToS/brittleness reasons as Sprint 1.

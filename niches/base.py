@@ -16,7 +16,14 @@ from venues.base import Market
 
 
 class Niche(abc.ABC):
-    """One prediction-market domain (chess, esports, ...)."""
+    """One prediction-market domain (chess, cs2, ...)."""
+
+    # Metadata key pairs that name the two participants a market is about. The
+    # default ``subjects_of`` tries these in order, so a niche whose discovery
+    # writes any of them needs no override.
+    _SUBJECT_KEY_PAIRS = (("player_a", "player_b"),
+                          ("team_a", "team_b"),
+                          ("subject_a", "subject_b"))
 
     name: str = "abstract"
     # Data source names (see data_sources registry) this niche subscribes to.
@@ -75,3 +82,49 @@ class Niche(abc.ABC):
         subclasses with real feeds should override."""
         import time
         return time.time()
+
+    # ------------------------------------------------------- data richness
+    # Sprint 6: the prioritizer asks the niche whether it can research a
+    # market's subjects, rather than branching on the niche name itself
+    # (Addendum D). A niche owns its own data-coverage check; the prioritizer
+    # only consumes the resulting [0,1] score.
+    def data_richness_for(self, market) -> float:
+        """How well can this niche research ``market``? In [0,1]:
+        both subjects covered → 1.0, one → 0.6, neither resolvable → 0.1.
+        The base implementation resolves subjects from metadata and asks
+        ``_subject_covered`` for each; niches with a concrete coverage check
+        (a data-source listing, a cache) override ``_subject_covered``."""
+        a, b = self.subjects_of(market)
+        a_ok = bool(a) and self._subject_covered(a)
+        b_ok = bool(b) and self._subject_covered(b)
+        if a_ok and b_ok:
+            return 1.0
+        if a_ok or b_ok:
+            return 0.6
+        return 0.1
+
+    def subjects_of(self, market) -> tuple[Optional[str], Optional[str]]:
+        """The two primary participants the market is about, from metadata.
+        Default tries the common subject-key pairs; override for exotic schemas."""
+        meta = self._market_metadata(market)
+        for a_key, b_key in self._SUBJECT_KEY_PAIRS:
+            a, b = meta.get(a_key), meta.get(b_key)
+            if a or b:
+                return a, b
+        return None, None
+
+    def _subject_covered(self, subject) -> bool:
+        """Whether a data source can cover ``subject``. Default: a named subject
+        is assumed coverable (public feeds). Niches with a real listing/cache
+        override this with an actual check."""
+        return bool(subject)
+
+    @staticmethod
+    def _market_metadata(market) -> dict:
+        """Extract a metadata dict from either a DiscoveredMarket (``.metadata``)
+        or a venue Market (``.raw['metadata']``)."""
+        meta = getattr(market, "metadata", None)
+        if isinstance(meta, dict):
+            return meta
+        raw = getattr(market, "raw", {}) or {}
+        return raw.get("metadata", {}) if isinstance(raw, dict) else {}

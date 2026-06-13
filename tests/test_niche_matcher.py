@@ -178,5 +178,5 @@ def test_budget_recorded_per_batch(config):
 
 def test_system_prompt_lookup():
     assert system_prompt_for("chess") is not None
-    assert system_prompt_for("esports") is not None
+    assert system_prompt_for("cs2") is not None
     assert system_prompt_for("nonexistent") is None

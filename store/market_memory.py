@@ -24,130 +24,9 @@ import time
 from typing import Any, Optional
 
 from discovery.market_discovery import DiscoveredMarket
+from store.migrations import MEMORY as MEMORY_MIGRATIONS
 
 log = logging.getLogger(__name__)
-
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS discovered_markets (
-    market_id TEXT PRIMARY KEY,
-    niche TEXT NOT NULL,
-    series_ticker TEXT,
-    event_ticker TEXT,
-    title TEXT,
-    category TEXT,
-    metadata_json TEXT,
-    first_seen_at TEXT,
-    last_seen_at TEXT,
-    closes_at TEXT,
-    settled INTEGER DEFAULT 0,
-    outcome_yes INTEGER,
-    volume_at_discovery INTEGER,
-    volume_at_close INTEGER,
-    -- Sprint 5 prioritization + pause/resume (also added to old DBs via
-    -- _migrate(); kept here so fresh DBs satisfy the idx_dm_following index).
-    priority_score REAL,
-    priority_rank INTEGER,
-    priority_reason TEXT,
-    priority_at TEXT,
-    following INTEGER DEFAULT 0,
-    follow_reason TEXT,
-    follow_at TEXT
-);
-CREATE TABLE IF NOT EXISTS market_predictions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    market_id TEXT NOT NULL,
-    niche TEXT NOT NULL,
-    predicted_at TEXT,
-    model_prob REAL,
-    ai_adjusted_prob REAL,
-    implied_prob REAL,
-    net_edge REAL,
-    decision TEXT,
-    pass_reason TEXT,
-    outcome_correct INTEGER,
-    FOREIGN KEY(market_id) REFERENCES discovered_markets(market_id)
-);
-CREATE TABLE IF NOT EXISTS market_learnings (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    niche TEXT NOT NULL,
-    learning_type TEXT,
-    subject TEXT,
-    key TEXT,
-    value_json TEXT,
-    confidence REAL,
-    sample_size INTEGER,
-    created_at TEXT,
-    updated_at TEXT
-);
-CREATE TABLE IF NOT EXISTS series_classifications (
-    series_ticker TEXT NOT NULL,
-    niche TEXT NOT NULL,
-    classification TEXT NOT NULL,   -- "match" | "no_match"
-    confidence REAL,
-    method TEXT,                    -- "memory" | "category" | "keyword" | "llm"
-    reasoning TEXT,                 -- short human-readable rationale
-    title TEXT,
-    category TEXT,
-    classified_at TEXT,
-    PRIMARY KEY(series_ticker, niche)
-);
-CREATE TABLE IF NOT EXISTS ai_data_requests (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    niche TEXT,
-    market_id TEXT,
-    source_name TEXT,
-    request_type TEXT,
-    request_params_json TEXT,
-    was_useful INTEGER,
-    delta_prob REAL,
-    created_at TEXT
-);
--- Sprint 5: AI-requested human data acquisitions that gate followed markets.
--- On restart the orchestrator re-checks each pending request: if the source is
--- now configured, it re-runs predictions on the markets that asked for it.
-CREATE TABLE IF NOT EXISTS pending_data_requests (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    market_id TEXT,
-    niche TEXT,
-    data_source TEXT,
-    description TEXT,
-    status TEXT DEFAULT 'pending',   -- pending | fulfilled
-    created_at TEXT,
-    fulfilled_at TEXT
-);
--- Sprint 5: web-search cache so repeat predictions on the same subject don't
--- re-search. Keyed by (niche, subject, query), expires after web_search_cache_hours.
-CREATE TABLE IF NOT EXISTS web_search_cache (
-    cache_key TEXT PRIMARY KEY,
-    niche TEXT,
-    subject TEXT,
-    query TEXT,
-    results_json TEXT,
-    created_at TEXT,
-    expires_at_epoch REAL
-);
-CREATE INDEX IF NOT EXISTS idx_sc_niche ON series_classifications(niche, classification);
-CREATE INDEX IF NOT EXISTS idx_dm_niche ON discovered_markets(niche, settled);
-CREATE INDEX IF NOT EXISTS idx_dm_following ON discovered_markets(niche, following);
-CREATE INDEX IF NOT EXISTS idx_mp_market ON market_predictions(market_id);
-CREATE INDEX IF NOT EXISTS idx_mp_niche ON market_predictions(niche);
-CREATE INDEX IF NOT EXISTS idx_pdr_status ON pending_data_requests(status);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_unique
-    ON market_learnings(niche, learning_type, subject, key);
-"""
-
-# Sprint 5: columns added to ``discovered_markets`` after the table already
-# existed in older DBs. Applied idempotently at startup (SQLite ADD COLUMN is
-# the only supported online migration). (column, definition).
-_DISCOVERED_MARKET_MIGRATIONS = [
-    ("priority_score", "REAL"),
-    ("priority_rank", "INTEGER"),
-    ("priority_reason", "TEXT"),
-    ("priority_at", "TEXT"),
-    ("following", "INTEGER DEFAULT 0"),
-    ("follow_reason", "TEXT"),
-    ("follow_at", "TEXT"),
-]
 
 
 def _now_iso() -> str:
@@ -161,19 +40,10 @@ class MarketMemory:
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.executescript(_SCHEMA)
-        self._migrate()
+        # Versioned, idempotent migrations replace the old _SCHEMA + ad-hoc
+        # _migrate(): the DB upgrades itself on startup and is never deleted.
+        MEMORY_MIGRATIONS.ensure_schema(self._conn)
         self._conn.commit()
-
-    def _migrate(self) -> None:
-        """Add Sprint 5 columns to pre-existing ``discovered_markets`` tables.
-        Idempotent: skips columns that already exist."""
-        cols = {r["name"] for r in
-                self._conn.execute("PRAGMA table_info(discovered_markets)")}
-        for col, ddl in _DISCOVERED_MARKET_MIGRATIONS:
-            if col not in cols:
-                self._conn.execute(
-                    f"ALTER TABLE discovered_markets ADD COLUMN {col} {ddl}")
 
     def close(self) -> None:
         self._conn.close()
