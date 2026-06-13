@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% block title %}Control{% endblock %}
+{% block content %}
+
+<h1 style="font-size:1.4rem; font-weight:700;">Control panel</h1>
+<div class="muted-note" style="margin:.2rem 0 1rem;">
+  Every action writes a command the orchestrator applies on its next poll (~10s).
+  Nothing here changes the bot directly — it stays crash-safe and auditable.
+</div>
+
+<div id="cmd-result" style="margin-bottom:1rem;"></div>
+
+{% macro cmd_button(label, command_type, cls='btn', fields={}) %}
+<form hx-post="/control/command" hx-target="#cmd-result" hx-swap="innerHTML"
+      style="display:inline;">
+  <input type="hidden" name="command_type" value="{{ command_type }}">
+  {% for k, v in fields.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+  <button class="{{ cls }}" type="submit">{{ label }}</button>
+</form>
+{% endmacro %}
+
+<div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:1rem;">
+
+  {# ---- Bot lifecycle ---- #}
+  <div class="card">
+    <div class="section-title">Bot lifecycle</div>
+    <div class="muted-note" style="margin-bottom:.6rem;">
+      Current: {% if paused %}<span class="text-warn">PAUSED</span>{% else %}<span class="text-good">running</span>{% endif %}
+      (soft pause — scheduler keeps running; not a process kill)
+    </div>
+    {{ cmd_button('Pause orchestrator', 'pause_orchestrator', 'btn btn-danger') }}
+    {{ cmd_button('Resume', 'resume_orchestrator', 'btn btn-good') }}
+  </div>
+
+  {# ---- LLM budget ---- #}
+  <div class="card">
+    <div class="section-title">LLM budget</div>
+    <div class="muted-note" style="margin-bottom:.6rem;">
+      Spent today ${{ '%.2f'|format(budget.cost_today_usd or 0) }}
+      of ${{ '%.2f'|format(budget.daily_budget_usd or 0) }}
+      · {{ budget.calls_today or 0 }} calls
+    </div>
+    <form hx-post="/control/command" hx-target="#cmd-result" hx-swap="innerHTML"
+          style="display:flex; gap:.5rem; align-items:center; margin-bottom:.5rem;">
+      <input type="hidden" name="command_type" value="set_llm_daily_budget">
+      <input class="inp" name="usd" type="number" step="0.50" min="0"
+             value="{{ '%.2f'|format(budget.daily_budget_usd or 2.0) }}" style="width:100px;">
+      <button class="btn" type="submit">Set daily cap</button>
+    </form>
+    {{ cmd_button('Reset LLM cycle', 'reset_llm_cycle') }}
+  </div>
+
+  {# ---- Guardian ---- #}
+  <div class="card">
+    <div class="section-title">Guardian</div>
+    <div class="muted-note" style="margin-bottom:.6rem;">
+      {% if guardian.circuit_breaker_latched %}<span class="text-bad">circuit breaker TRIPPED</span>
+        — {{ guardian.tripped_reason }}
+      {% elif guardian.circuit_breaker %}<span class="text-warn">armed — near loss cap</span>
+      {% else %}<span class="text-good">nominal</span>{% endif %}
+    </div>
+    {{ cmd_button('Reset circuit breaker', 'reset_circuit_breaker', 'btn btn-danger') }}
+    <div class="muted-note" style="margin-top:.4rem;">Deliberate, logged reset — same as the CLI.</div>
+  </div>
+
+  {# ---- Re-evaluate a specific market ---- #}
+  <div class="card">
+    <div class="section-title">Re-evaluate a market</div>
+    <form hx-post="/control/command" hx-target="#cmd-result" hx-swap="innerHTML"
+          style="display:flex; gap:.5rem;">
+      <input type="hidden" name="command_type" value="reevaluate_market">
+      <input class="inp" name="market_id" placeholder="market_id (ticker)" style="flex:1;">
+      <button class="btn" type="submit">Re-evaluate</button>
+    </form>
+    <div class="muted-note" style="margin-top:.4rem;">Re-runs the full prediction pipeline on one market.</div>
+  </div>
+
+  {# ---- Bootstrap ---- #}
+  <div class="card">
+    <div class="section-title">Bootstrap (chess)</div>
+    {{ cmd_button('Re-run player resolver', 'rerun_bootstrap', 'btn',
+                  {'niche':'chess','capability':'chess_player_resolver'}) }}
+    {{ cmd_button('Re-backfill Titled Tuesday', 'rerun_bootstrap', 'btn',
+                  {'niche':'chess','capability':'chess_titled_tuesday','weeks':'52'}) }}
+  </div>
+
+</div>
+
+{# ---- Per-niche controls ---- #}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">Niches</div>
+  <table class="data">
+    <thead><tr><th>Niche</th><th>State</th><th>Actions</th></tr></thead>
+    <tbody>
+      {% for n in niches %}
+      <tr>
+        <td style="font-weight:600;">{{ n }}</td>
+        <td>{% if n in disabled_niches %}<span class="text-warn">disabled</span>{% else %}<span class="text-good">enabled</span>{% endif %}</td>
+        <td style="display:flex; gap:.4rem; flex-wrap:wrap;">
+          {{ cmd_button('Enable', 'toggle_niche', 'btn btn-good', {'niche':n,'enabled':'true'}) }}
+          {{ cmd_button('Disable', 'toggle_niche', 'btn btn-danger', {'niche':n,'enabled':'false'}) }}
+          {{ cmd_button('Force discovery', 'force_discovery', 'btn', {'niche':n}) }}
+          {{ cmd_button('Force prioritization', 'force_prioritization', 'btn', {'niche':n}) }}
+          {{ cmd_button('Re-eval followed', 'reevaluate_followed', 'btn', {'niche':n}) }}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{# ---- Recent commands ---- #}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">Recent commands</div>
+  <div id="command-log" hx-get="/api/commands" hx-trigger="load, every 5s" hx-swap="innerHTML">
+    {% include "components/command_log.html" %}
+  </div>
+</div>
+
+{% endblock %}

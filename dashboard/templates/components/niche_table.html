@@ -1,0 +1,47 @@
+{# Dense, client-sortable market table. `mode` ∈ watching|followed|settled.
+   A macro so niche.html renders all three tabs and the HTMX tab endpoint
+   renders one. Rows come from the dedicated row components; sorting/filtering
+   is client-side (see niche.html). #}
+{% from "components/prediction_row.html" import prediction_row %}
+{% from "components/settlement_row.html" import settlement_row %}
+
+{% macro render_table(rows, mode) %}
+{% if rows %}
+<table class="data" data-sortable>
+  <thead>
+    <tr>
+      <th data-key="title">Market</th>
+      <th data-key="ticker">Ticker</th>
+      {% if mode == 'settled' %}
+        <th data-key="outcome">Outcome</th>
+        <th data-key="pred" data-num>Our pred</th>
+        <th data-key="correct">Correct</th>
+        <th data-key="pnl" data-num>P&amp;L</th>
+        <th data-key="settled">Settled</th>
+      {% else %}
+        <th data-key="closes">Closes</th>
+        <th data-key="volume" data-num>Volume</th>
+        <th data-key="quant" data-num>Quant</th>
+        <th data-key="ai" data-num>AI adj</th>
+        <th data-key="edge" data-num>Net edge</th>
+        <th data-key="decision">Decision</th>
+        <th data-key="predicted">Last pred</th>
+      {% endif %}
+    </tr>
+  </thead>
+  <tbody>
+    {% for m in rows %}
+      {% if mode == 'settled' %}{{ settlement_row(m) }}{% else %}{{ prediction_row(m) }}{% endif %}
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+  <div class="empty">
+    <div class="big">No {{ mode }} markets yet</div>
+    <div>Discovery runs every 30 min — the first markets appear after the next pass.</div>
+  </div>
+{% endif %}
+{% endmacro %}
+
+{# When rendered directly (HTMX tab refresh), draw the active tab's table. #}
+{% if rows is defined and mode is defined %}{{ render_table(rows, mode) }}{% endif %}

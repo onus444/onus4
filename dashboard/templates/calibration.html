@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}Calibration{% endblock %}
+{% block content %}
+
+<h1 style="font-size:1.4rem; font-weight:700;">Calibration</h1>
+<div class="muted-note" style="margin:.2rem 0 1rem;">
+  Is the bot learning? Rolling Brier should descend; calibration points should sit near the diagonal.
+</div>
+
+{% if not models %}
+  <div class="empty">
+    <div class="big">No calibration data yet</div>
+    <div>Charts appear once a niche × model × market type has ≥ 5 settled samples.
+         The first Titled Tuesday settlement seeds the chess curves.</div>
+  </div>
+{% endif %}
+
+{% for m in models %}
+<div class="card" style="margin-top:1rem;">
+  <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:.5rem; align-items:baseline;">
+    <div style="font-weight:600;">
+      {{ m.niche }} · <span class="mono">{{ m.model_name }}</span> · {{ m.market_type }}
+    </div>
+    <div class="muted-note mono">
+      n={{ m.samples }} · Brier {{ m.brier | prob }} · log loss {{ m.log_loss | prob }}
+      · AI {{ m.ai_helped }}/{{ m.ai_helped + m.ai_hurt }}
+    </div>
+  </div>
+  <div style="display:grid; grid-template-columns:1fr 1fr; gap:1rem; margin-top:.8rem;" class="grid-collapse">
+    <div id="brier-{{ loop.index }}" style="height:260px;"></div>
+    <div id="scatter-{{ loop.index }}" style="height:260px;"></div>
+  </div>
+  <script type="application/json" id="caldata-{{ loop.index }}">
+    {{ {"rolling": m.rolling, "scatter": m.scatter} | tojson }}
+  </script>
+</div>
+{% endfor %}
+
+{# ---- Subject leaderboards ---- #}
+{% for lb in leaderboards %}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">{{ lb.niche }} — subject calibration</div>
+  <div style="display:grid; grid-template-columns:1fr 1fr; gap:1rem;" class="grid-collapse">
+    <div>
+      <div class="muted-note" style="margin-bottom:.4rem;">Best calibrated (bot is sharp)</div>
+      {% if lb.best %}
+      <table class="data"><tbody>
+        {% for s in lb.best %}
+        <tr><td>{{ s.subject }}</td>
+            <td class="mono text-good">{{ s.brier | prob }}</td>
+            <td class="muted-note">n={{ s.n }}</td></tr>
+        {% endfor %}
+      </tbody></table>
+      {% else %}<div class="muted-note">not enough samples</div>{% endif %}
+    </div>
+    <div>
+      <div class="muted-note" style="margin-bottom:.4rem;">Worst calibrated (data wishlist matters)</div>
+      {% if lb.worst %}
+      <table class="data"><tbody>
+        {% for s in lb.worst %}
+        <tr><td>{{ s.subject }}</td>
+            <td class="mono text-bad">{{ s.brier | prob }}</td>
+            <td class="muted-note">n={{ s.n }}</td></tr>
+        {% endfor %}
+      </tbody></table>
+      {% else %}<div class="muted-note">not enough samples</div>{% endif %}
+    </div>
+  </div>
+</div>
+{% endfor %}
+
+{% endblock %}
+{% block scripts %}
+<script>
+  (function () {
+    const dark = document.documentElement.classList.contains("dark");
+    const grid = dark ? "#27272a" : "#e4e4e7";
+    const txt = dark ? "#a1a1aa" : "#52525b";
+    document.querySelectorAll("script[id^='caldata-']").forEach(function (node) {
+      const idx = node.id.split("-")[1];
+      const data = JSON.parse(node.textContent);
+      const layoutBase = {
+        margin: { l: 42, r: 12, t: 8, b: 34 },
+        paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)",
+        font: { color: txt, family: "JetBrains Mono, monospace", size: 10 },
+      };
+      // Rolling Brier learning curve.
+      const roll = data.rolling || [];
+      Plotly.newPlot("brier-" + idx, [{
+        x: roll.map(r => r[0]), y: roll.map(r => r[1]),
+        mode: "lines+markers", line: { color: "#a855f7", width: 2 },
+        name: "rolling Brier",
+      }], Object.assign({}, layoutBase, {
+        yaxis: { title: "Brier", gridcolor: grid, rangemode: "tozero" },
+        xaxis: { gridcolor: grid },
+      }), { displayModeBar: false, responsive: true });
+      // Calibration scatter (predicted vs realized) + diagonal.
+      const sc = data.scatter || [];
+      Plotly.newPlot("scatter-" + idx, [
+        { x: sc.map(p => p[0]), y: sc.map(p => p[1] ? 1 : 0),
+          mode: "markers", type: "scatter",
+          marker: { color: "#3b82f6", size: 7, opacity: 0.6 }, name: "outcomes" },
+        { x: [0, 1], y: [0, 1], mode: "lines",
+          line: { color: txt, dash: "dot", width: 1 }, name: "ideal" },
+      ], Object.assign({}, layoutBase, {
+        xaxis: { title: "predicted", range: [0, 1], gridcolor: grid },
+        yaxis: { title: "outcome", range: [-0.1, 1.1], gridcolor: grid },
+        showlegend: false,
+      }), { displayModeBar: false, responsive: true });
+    });
+  })();
+</script>
+{% endblock %}

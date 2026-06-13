@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% from "components/niche_table.html" import render_table %}
+{% block title %}{{ niche }}{% endblock %}
+{% block content %}
+
+<div style="display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:.6rem;">
+  <h1 style="font-size:1.4rem; font-weight:700;">{{ niche }}</h1>
+  <a href="/" class="link muted-note">← all niches</a>
+</div>
+
+{# Calibration summary line for the niche. #}
+<div class="muted-note" style="margin:.3rem 0 1rem;">
+  {% if brier.n %}
+    {{ niche }}: {{ brier.n }} settled · Brier
+    {{ brier.brier | prob }}
+    ({% if brier.trend == 'improving' %}improving{% elif brier.trend == 'worsening' %}worsening{% else %}flat{% endif %})
+    · AI helped {{ brier.ai_helped }}/{{ brier.ai_helped + brier.ai_hurt }}
+  {% else %}
+    {{ niche }}: no settled markets yet — calibration appears after the first settlements.
+  {% endif %}
+</div>
+
+{# Sticky filter bar. #}
+<div class="card" style="position:sticky; top:60px; z-index:20; display:flex; gap:.6rem; align-items:center; flex-wrap:wrap;">
+  <input class="inp" id="niche-search" placeholder="Filter by title, ticker, player/team…"
+         oninput="onusFilter()" style="flex:1; min-width:220px;">
+  <select class="inp" id="follow-filter" onchange="onusFilter()">
+    <option value="all">All follow states</option>
+    <option value="followed">Followed only</option>
+    <option value="unfollowed">Unfollowed only</option>
+  </select>
+</div>
+
+<div class="tabs" style="margin-top:1rem;">
+  <div class="tab active" data-tab="followed" onclick="onusTab('followed')">Followed ({{ followed|length }})</div>
+  <div class="tab" data-tab="watching" onclick="onusTab('watching')">Watching ({{ watching|length }})</div>
+  <div class="tab" data-tab="settled" onclick="onusTab('settled')">Settled ({{ settled|length }})</div>
+</div>
+
+<div class="card" id="tab-followed"
+     hx-get="/api/niche/{{ niche }}/tab/followed" hx-trigger="every 30s" hx-swap="innerHTML">
+  {{ render_table(followed, 'followed') }}
+</div>
+<div class="card" id="tab-watching" style="display:none;"
+     hx-get="/api/niche/{{ niche }}/tab/watching" hx-trigger="every 30s" hx-swap="innerHTML">
+  {{ render_table(watching, 'watching') }}
+</div>
+<div class="card" id="tab-settled" style="display:none;"
+     hx-get="/api/niche/{{ niche }}/tab/settled" hx-trigger="every 30s" hx-swap="innerHTML">
+  {{ render_table(settled, 'settled') }}
+</div>
+
+{% endblock %}
+{% block scripts %}
+<script>
+  let onusActiveTab = "followed";
+  function onusTab(tab) {
+    onusActiveTab = tab;
+    ["followed", "watching", "settled"].forEach(function (t) {
+      document.getElementById("tab-" + t).style.display = (t === tab) ? "" : "none";
+    });
+    document.querySelectorAll(".tab").forEach(function (el) {
+      el.classList.toggle("active", el.dataset.tab === tab);
+    });
+    onusFilter();
+  }
+
+  // Client-side filter across the active tab's rows.
+  function onusFilter() {
+    const q = (document.getElementById("niche-search").value || "").toLowerCase();
+    const follow = document.getElementById("follow-filter").value;
+    const container = document.getElementById("tab-" + onusActiveTab);
+    container.querySelectorAll("tbody tr").forEach(function (tr) {
+      const text = tr.textContent.toLowerCase();
+      let show = !q || text.indexOf(q) !== -1;
+      // Follow filter applies only to rows that carry follow state (the
+      // settled tab's rows don't, so they're never hidden by it).
+      const f = tr.getAttribute("data-follow");
+      if (show && follow !== "all" && f !== null) {
+        if (follow === "followed" && f !== "1") show = false;
+        if (follow === "unfollowed" && f !== "0") show = false;
+      }
+      tr.style.display = show ? "" : "none";
+    });
+  }
+
+  // Click-to-sort on any [data-sortable] header.
+  document.addEventListener("click", function (e) {
+    const th = e.target.closest("table.data[data-sortable] th");
+    if (!th) return;
+    const table = th.closest("table");
+    const idx = Array.prototype.indexOf.call(th.parentNode.children, th);
+    const numeric = th.hasAttribute("data-num");
+    const tbody = table.querySelector("tbody");
+    const rows = Array.prototype.slice.call(tbody.querySelectorAll("tr"));
+    const dir = th.dataset.dir === "asc" ? -1 : 1;
+    th.dataset.dir = dir === 1 ? "asc" : "desc";
+    rows.sort(function (a, b) {
+      const ca = a.children[idx], cb = b.children[idx];
+      let va = ca.getAttribute("data-sort"); let vb = cb.getAttribute("data-sort");
+      if (va === null) va = ca.textContent.trim();
+      if (vb === null) vb = cb.textContent.trim();
+      if (numeric) { return (parseFloat(va) - parseFloat(vb)) * dir; }
+      return va.localeCompare(vb) * dir;
+    });
+    rows.forEach(function (r) { tbody.appendChild(r); });
+  });
+</script>
+{% endblock %}

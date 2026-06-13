@@ -1,0 +1,17 @@
+{# A single settled market row (track-record audit). Reused by the niche table. #}
+{% macro settlement_row(m) %}
+<tr onclick="location.href='/predictions/{{ m.market_id }}'"
+    class="{{ 'row-yes' if m.outcome_yes else 'row-no' }}">
+  <td class="truncate-200" title="{{ m.title }}">{{ m.title or m.market_id }}</td>
+  <td class="mono text-muted">{{ m.series_ticker or '—' }}</td>
+  <td><span class="chip {{ 'chip-bet' if m.outcome_yes else 'chip-pass' }}">{{ 'YES' if m.outcome_yes else 'NO' }}</span></td>
+  <td class="mono" data-sort="{{ m.ai_adjusted_prob if m.ai_adjusted_prob is not none else m.model_prob or 0 }}">
+    {{ (m.ai_adjusted_prob if m.ai_adjusted_prob is not none else m.model_prob) | prob }}</td>
+  <td>{% if m.outcome_correct == 1 %}<span class="text-good">✓</span>
+      {% elif m.outcome_correct == 0 %}<span class="text-bad">✗</span>
+      {% else %}—{% endif %}</td>
+  <td class="mono {% if m.pnl and m.pnl > 0 %}pos{% elif m.pnl and m.pnl < 0 %}neg{% endif %}"
+      data-sort="{{ m.pnl or 0 }}">{{ m.pnl | signed_money if m.pnl is not none else '—' }}</td>
+  <td class="text-muted" data-sort="{{ m.last_seen_at }}">{{ m.last_seen_at | relative }}</td>
+</tr>
+{% endmacro %}

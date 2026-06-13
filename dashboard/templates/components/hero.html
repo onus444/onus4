@@ -1,0 +1,55 @@
+{# Home hero status bar. Refreshed every 5s via HTMX (see home.html). #}
+<div class="hero">
+  <div class="hero-item">
+    <span class="kv-label">Mode</span>
+    <span class="v">
+      {% if hero.mode == 'LIVE' %}<span class="badge badge-live">LIVE</span>
+      {% else %}<span class="badge badge-paper">PAPER</span>{% endif %}
+      {% if hero.paused %}<span class="badge badge-paused">PAUSED</span>{% endif %}
+    </span>
+  </div>
+  <div class="hero-item">
+    <span class="kv-label">Venue</span>
+    <span class="v mono">{{ hero.venue }}</span>
+  </div>
+  <div class="hero-item">
+    <span class="kv-label">Bankroll</span>
+    <span class="v">{{ hero.bankroll | money }}</span>
+  </div>
+  <div class="hero-item">
+    <span class="kv-label">Day P&amp;L</span>
+    <span class="v {% if hero.day_pnl > 0 %}pos{% elif hero.day_pnl < 0 %}neg{% else %}neu{% endif %}">
+      {% if hero.day_pnl > 0 %}▲{% elif hero.day_pnl < 0 %}▼{% else %}■{% endif %}
+      {{ hero.day_pnl | signed_money }}
+    </span>
+  </div>
+  <div class="hero-item">
+    <span class="kv-label">Week P&amp;L</span>
+    <span class="v {% if hero.week_pnl > 0 %}pos{% elif hero.week_pnl < 0 %}neg{% else %}neu{% endif %}">
+      {% if hero.week_pnl > 0 %}▲{% elif hero.week_pnl < 0 %}▼{% else %}■{% endif %}
+      {{ hero.week_pnl | signed_money }}
+    </span>
+  </div>
+  <div class="hero-item">
+    <span class="kv-label">Exposure</span>
+    <span class="v">{{ hero.exposure | money }}</span>
+  </div>
+  <div class="hero-item">
+    <span class="kv-label">Guardian</span>
+    <span class="v">
+      <span class="dot dot-{{ hero.guardian_dot }}"></span>
+      {% if hero.guardian.circuit_breaker_latched %}tripped
+      {% elif hero.guardian.circuit_breaker %}armed (near cap)
+      {% elif hero.guardian.kill_switch %}kill switch
+      {% else %}nominal{% endif %}
+    </span>
+  </div>
+  <div class="hero-item" style="margin-left:auto;">
+    <span class="kv-label">Orchestrator pulse</span>
+    <span class="v">
+      <span class="dot dot-pulse dot-{{ hero.pulse_dot }}"></span>
+      {% if hero.has_snapshot %}{{ hero.pulse_at | relative }}
+      {% else %}<span class="text-muted">never — bot not running</span>{% endif %}
+    </span>
+  </div>
+</div>

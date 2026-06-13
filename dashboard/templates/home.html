@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Home{% endblock %}
+{% block content %}
+
+<div id="hero" hx-get="/api/home/hero" hx-trigger="every 5s" hx-swap="innerHTML">
+  {% include "components/hero.html" %}
+</div>
+
+<div class="section-title" style="margin-top:1.4rem;">Niches</div>
+<div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:1rem;">
+  {% for card in cards %}
+    {% include "components/niche_card.html" %}
+  {% else %}
+    <div class="empty">
+      <div class="big">No niches in memory yet</div>
+      <div>Discovery runs every 30 min — the first markets appear after the next pass.</div>
+    </div>
+  {% endfor %}
+</div>
+
+<div class="card" style="margin-top:1.4rem;">
+  <div class="section-title">Recent activity</div>
+  <div id="activity" hx-get="/api/home/activity" hx-trigger="every 15s" hx-swap="innerHTML">
+    {% include "components/activity.html" %}
+  </div>
+</div>
+
+{% endblock %}

@@ -1,0 +1,27 @@
+{# A single watching/followed market row. Reused by the niche table macro. #}
+{% macro prediction_row(m) %}
+<tr onclick="location.href='/predictions/{{ m.market_id }}'"
+    data-follow="{{ 1 if m.following else 0 }}">
+  <td class="truncate-200" title="{{ m.title }}">{{ m.title or m.market_id }}</td>
+  <td class="mono text-muted">{{ m.series_ticker or '—' }}</td>
+  <td class="text-muted" data-sort="{{ m.closes_at }}">{{ m.closes_at | relative }}</td>
+  <td class="mono" data-sort="{{ m.volume or 0 }}">{{ m.volume | money(0) }}</td>
+  <td class="mono" data-sort="{{ m.model_prob or 0 }}">
+    <div style="display:flex; align-items:center; gap:.4rem;">
+      <span>{{ m.model_prob | prob }}</span>
+      {% if m.model_prob is not none %}
+        <span class="bar"><span style="width:{{ (m.model_prob * 100) }}%"></span></span>
+      {% endif %}
+    </div>
+  </td>
+  <td class="mono" data-sort="{{ m.ai_adjusted_prob or 0 }}">{{ m.ai_adjusted_prob | prob }}</td>
+  <td class="mono" data-sort="{{ m.net_edge or 0 }}">
+    {% if m.net_edge is not none %}<span class="{{ 'pos' if m.net_edge > 0 else 'neg' }}">{{ '%+.4f'|format(m.net_edge) }}</span>{% else %}—{% endif %}</td>
+  <td>
+    {% if m.decision == 'BET' %}<span class="chip chip-bet">BET</span>
+    {% elif m.decision == 'PASS' %}<span class="chip chip-pass" title="{{ m.pass_reason }}">PASS</span>
+    {% else %}<span class="text-muted">—</span>{% endif %}
+  </td>
+  <td class="text-muted" data-sort="{{ m.predicted_at }}">{{ m.predicted_at | relative }}</td>
+</tr>
+{% endmacro %}

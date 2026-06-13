@@ -1,0 +1,40 @@
+{# Objective confidence breakdown. `comps` is the ConfidenceComponents dict
+   (feature_completeness, calibration, sample_size_factor, overall, notes) when
+   the bot persisted it; `confidence` is the scalar fallback. #}
+{% macro confidence_breakdown(comps, confidence) %}
+<div class="card" style="background:var(--bg);">
+  <div class="section-title">Confidence</div>
+  {% if comps and comps.overall is defined %}
+    <div style="font-family:'JetBrains Mono',monospace; font-size:1.4rem; font-weight:600;">
+      {{ comps.overall | prob }} <span class="muted-note" style="font-size:.8rem;">overall</span>
+    </div>
+    {% for label, key in [('Feature completeness','feature_completeness'),
+                          ('Calibration','calibration'),
+                          ('Sample size','sample_size_factor')] %}
+      {% set v = comps[key] %}
+      <div style="margin-top:.55rem;">
+        <div style="display:flex; justify-content:space-between; font-size:.78rem;">
+          <span class="text-muted">{{ label }}</span>
+          <span class="mono">{{ v | prob }}</span>
+        </div>
+        <span class="bar" style="width:100%; display:block; margin-top:.2rem;">
+          <span style="width:{{ ((v or 0) * 100) }}%;"></span></span>
+      </div>
+    {% endfor %}
+    {% if comps.notes %}
+      <ul class="muted-note" style="margin-top:.6rem; padding-left:1rem; list-style:disc;">
+        {% for n in comps.notes %}<li>{{ n }}</li>{% endfor %}
+      </ul>
+    {% endif %}
+  {% elif confidence is not none %}
+    <div style="font-family:'JetBrains Mono',monospace; font-size:1.4rem; font-weight:600;">
+      {{ confidence | prob }} <span class="muted-note" style="font-size:.8rem;">overall</span>
+    </div>
+    <div class="muted-note" style="margin-top:.4rem;">
+      Component breakdown isn’t persisted in the ledger; the scalar confidence is shown.
+    </div>
+  {% else %}
+    <div class="muted-note">No confidence recorded.</div>
+  {% endif %}
+</div>
+{% endmacro %}

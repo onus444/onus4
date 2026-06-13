@@ -1,0 +1,166 @@
+"""Dashboard command handlers — the orchestrator-side of the Sprint 8 write-back.
+
+The dashboard never mutates orchestrator state directly. It writes a row into
+``dashboard_commands`` (see ``dashboard/data/commands.py``); the orchestrator
+polls that table every ~10s (``Orchestrator._poll_dashboard_commands``) and
+dispatches each pending row here.
+
+Single responsibility: validate one command's params and apply it by calling the
+orchestrator's *existing public methods / module APIs* — never by reaching into
+niche or guardian internals. Each handler does ONE thing and returns a short
+human-readable result message (surfaced in the dashboard's activity ticker).
+
+Adding a command = one handler function + one entry in ``COMMAND_HANDLERS``. The
+poller treats anything not in the registry as a rejected command (logged), so an
+unknown or malformed command can never put the bot in an undefined state.
+"""
+
+from __future__ import annotations
+
+import logging
+
+log = logging.getLogger(__name__)
+
+
+class DashboardCommandError(Exception):
+    """A command failed validation (bad/unknown params, unknown niche). The
+    poller marks the row 'rejected' rather than 'failed' — it's a client error,
+    not an orchestrator fault."""
+
+
+# --------------------------------------------------------------- validation
+def _require(params: dict, key: str):
+    if key not in params or params[key] in (None, ""):
+        raise DashboardCommandError(f"missing required param: {key!r}")
+    return params[key]
+
+
+def _known_niche(orch, params: dict) -> str:
+    niche = str(_require(params, "niche"))
+    if niche not in orch.niches:
+        raise DashboardCommandError(
+            f"unknown niche {niche!r}; available: {sorted(orch.niches)}")
+    return niche
+
+
+# ------------------------------------------------------------------ handlers
+def _toggle_niche(orch, params: dict) -> str:
+    niche = _known_niche(orch, params)
+    enabled = params.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise DashboardCommandError("'enabled' must be a boolean")
+    if enabled:
+        orch._disabled_niches.discard(niche)
+        return f"niche {niche} enabled"
+    orch._disabled_niches.add(niche)
+    return f"niche {niche} disabled (scans skipped)"
+
+
+def _set_llm_daily_budget(orch, params: dict) -> str:
+    raw = _require(params, "usd")
+    try:
+        usd = float(raw)
+    except (TypeError, ValueError):
+        raise DashboardCommandError(f"'usd' must be a number, got {raw!r}")
+    if usd < 0:
+        raise DashboardCommandError("'usd' must be >= 0")
+    orch.config.llm_daily_budget_usd = usd
+    return f"LLM daily budget set to ${usd:.2f}"
+
+
+def _reset_llm_cycle(orch, params: dict) -> str:
+    orch.llm_budget.start_cycle()
+    return "LLM cycle counter reset"
+
+
+def _force_discovery(orch, params: dict) -> str:
+    # Discovery runs across all niches via the coordinator; validate the niche
+    # so a typo is rejected rather than silently running everything.
+    niche = _known_niche(orch, params)
+    discovered = orch._discovery_pass()
+    return (f"discovery re-run; {niche} now has "
+            f"{len(discovered.get(niche, []))} discovered markets")
+
+
+def _force_prioritization(orch, params: dict) -> str:
+    niche = _known_niche(orch, params)
+    markets = orch._prioritized_markets(niche, orch.niches[niche])
+    return f"prioritization re-run for {niche}: {len(markets)} markets selected"
+
+
+def _reevaluate_market(orch, params: dict) -> str:
+    market_id = str(_require(params, "market_id"))
+    if orch.memory.get_market(market_id) is None:
+        raise DashboardCommandError(f"unknown market_id {market_id!r}")
+    orch._repredict_market(market_id)
+    return f"re-evaluated market {market_id}"
+
+
+def _reevaluate_followed(orch, params: dict) -> str:
+    niche = _known_niche(orch, params)
+    n = len(orch.memory.get_followed_markets(niche))
+    orch._repredict_followed(niche)
+    return f"re-evaluated {n} followed {niche} market(s)"
+
+
+def _pause_orchestrator(orch, params: dict) -> str:
+    orch._paused = True
+    return "orchestrator paused (scans skipped until resumed)"
+
+
+def _resume_orchestrator(orch, params: dict) -> str:
+    orch._paused = False
+    return "orchestrator resumed"
+
+
+def _rerun_bootstrap(orch, params: dict) -> str:
+    niche = _known_niche(orch, params)
+    capability = str(_require(params, "capability"))
+    obj = orch.niches[niche]
+    if capability == "chess_player_resolver":
+        if not hasattr(obj, "bootstrap_player_handles"):
+            raise DashboardCommandError(
+                f"{niche} has no player-handle bootstrap")
+        n = obj.bootstrap_player_handles()
+        orch.mark_capability_added("chess_player_resolver", niche)
+        return f"re-ran player-handle bootstrap: {n} handles"
+    if capability == "chess_titled_tuesday":
+        if not hasattr(obj, "backfill_titled_tuesday"):
+            raise DashboardCommandError(f"{niche} has no TT backfill")
+        weeks = int(params.get("weeks", 52))
+        n = obj.backfill_titled_tuesday(weeks=weeks)
+        if n:
+            orch.mark_capability_added("chess_titled_tuesday", niche)
+        return f"re-ran Titled Tuesday backfill: {n} events"
+    raise DashboardCommandError(f"unknown capability {capability!r}")
+
+
+def _reset_circuit_breaker(orch, params: dict) -> str:
+    # The same deliberate, logged reset the CLI 'reset-breaker' command runs.
+    orch.guardian.reset_breaker()
+    return "circuit breaker reset"
+
+
+COMMAND_HANDLERS = {
+    "toggle_niche": _toggle_niche,
+    "set_llm_daily_budget": _set_llm_daily_budget,
+    "reset_llm_cycle": _reset_llm_cycle,
+    "force_discovery": _force_discovery,
+    "force_prioritization": _force_prioritization,
+    "reevaluate_market": _reevaluate_market,
+    "reevaluate_followed": _reevaluate_followed,
+    "pause_orchestrator": _pause_orchestrator,
+    "resume_orchestrator": _resume_orchestrator,
+    "rerun_bootstrap": _rerun_bootstrap,
+    "reset_circuit_breaker": _reset_circuit_breaker,
+}
+
+
+def apply_dashboard_command(orch, command_type: str, params: dict) -> str:
+    """Dispatch ONE command to its handler. Raises ``DashboardCommandError`` for
+    an unknown command type or failed validation; lets other exceptions
+    propagate so the poller can mark the row 'failed' with the message."""
+    handler = COMMAND_HANDLERS.get(command_type)
+    if handler is None:
+        raise DashboardCommandError(f"unknown command type: {command_type!r}")
+    return handler(orch, dict(params or {}))

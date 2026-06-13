@@ -1,0 +1,16 @@
+{# Recent-activity ticker. Refreshed periodically via HTMX. #}
+{% if activity %}
+  {% for e in activity %}
+    <a class="activity-row" href="{{ e.link }}">
+      <span class="dot dot-{{ 'green' if e.color=='green' else 'red' if e.color=='bad' or e.color=='red' else 'amber' }}"
+            style="background: var(--{{ 'good' if e.color=='green' else 'bad' if e.color=='red' else 'warn' if e.color=='amber' else 'info' if e.color=='blue' else 'edge' }});"></span>
+      <span style="flex:1;">{{ e.text }}</span>
+      <span class="activity-time">{{ e.at | relative }}</span>
+    </a>
+  {% endfor %}
+{% else %}
+  <div class="empty">
+    <div class="big">No activity yet</div>
+    <div>Bets, settlements, Guardian events, and applied commands appear here.</div>
+  </div>
+{% endif %}

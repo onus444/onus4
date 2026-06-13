@@ -1,0 +1,37 @@
+"""Niche detail — Watching / Followed / Settled tabs over one niche's markets."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Request
+
+from dashboard.data import calibration_reader as cal
+from dashboard.data import ledger_reader as led
+from dashboard.data import memory_reader as mem
+from dashboard.routes import _common as ctx
+
+router = APIRouter()
+
+
+def _niche_payload(request: Request, name: str) -> dict:
+    c = ctx.cfg(request)
+    watching = mem.get_active_predictions(c.memory_path, name, status="all")
+    followed = [m for m in watching if m.get("following")]
+    settled = mem.get_settled_markets(c.memory_path, name, limit=60)
+    brier = cal.get_niche_brier(c.memory_path, name)
+    settlements = {s["market_id"]: s
+                   for s in led.get_recent_settlements(c.ledger_path, niche=name,
+                                                       limit=200)}
+    # Enrich settled rows with realized P&L from the ledger.
+    for row in settled:
+        s = settlements.get(row["market_id"])
+        row["pnl"] = s["pnl"] if s else None
+    return {
+        "page": "niche", "niche": name,
+        "watching": watching, "followed": followed, "settled": settled,
+        "brier": brier,
+    }
+
+
+@router.get("/niche/{name}")
+def niche_detail(request: Request, name: str):
+    return ctx.render(request, "niche.html", _niche_payload(request, name))

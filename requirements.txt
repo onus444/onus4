@@ -5,3 +5,9 @@ python-dotenv>=1.0
 anthropic>=0.40        # AI orchestrator (lazy-imported; optional if ai_enabled=false)
 cryptography>=42.0     # Kalshi RSA-PSS request signing (lazy-imported; live only)
 pytest>=8.0
+# Local dashboard (Sprint 8) — a separate process, `python -m dashboard`.
+# HTMX, Plotly, and Tailwind are CDN-loaded, so there is no node_modules and no
+# build step; these are the only new Python deps.
+fastapi>=0.115
+uvicorn[standard]>=0.32
+jinja2>=3.1

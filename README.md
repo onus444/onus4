@@ -158,6 +158,72 @@ Platt-scaling recalibration per niche (only applied when it demonstrably
 improves in-sample log loss on ≥30 settled predictions) and health-checks
 every data source, flagging the unreliable ones in the ledger.
 
+## Dashboard
+
+A local web dashboard provides full visibility into onus4's predictions,
+memory, calibration, and AI activity. It runs as a separate process and
+reads from the same SQLite databases the bot uses.
+
+### Starting
+
+In a second terminal, with the venv active:
+
+    python -m dashboard
+
+Then open http://127.0.0.1:8080 in your browser.
+
+The dashboard runs alongside `python cli.py run` safely — SQLite is in WAL
+mode so concurrent reads and writes don't block each other. The dashboard
+opens the memory and ledger files **read-only** (`mode=ro`); the only table it
+ever writes to is `dashboard_commands`, which the orchestrator polls and applies
+on its own 10-second schedule.
+
+### What you can do from the dashboard
+
+- See live status of every niche and every prediction
+- Drill into a single market's full history, AI reasoning, and confidence
+- Watch calibration curves descend as the bot learns
+- Audit the bot's track record by niche, model, and subject
+- Pause, resume, and configure the bot without restarting it
+- Trigger re-evaluation when new data sources come online
+
+### How control works (write-back, not direct mutation)
+
+A control click does not touch orchestrator state. It inserts a row into
+`dashboard_commands` (`pending`); the orchestrator's `_poll_dashboard_commands`
+job validates it against a small allow-list of handlers
+(`core/dashboard_commands.py`), applies it via existing public methods, and marks
+it `applied` / `failed` / `rejected` with a message. This survives restarts, is
+auditable, and can never put the bot in an undefined state. Applied commands
+appear in the home activity ticker.
+
+### Configuration
+
+| Env var | Default | Purpose |
+| ------- | ------- | ------- |
+| ONUS4_DASHBOARD_HOST | 127.0.0.1 | Bind address (localhost-only by default) |
+| ONUS4_DASHBOARD_PORT | 8080 | HTTP port |
+| ONUS4_DASHBOARD_REQUIRE_AUTH | false | (Future) require token auth |
+| DASHBOARD_TOKEN | (empty) | (Future) token for auth |
+| ONUS4_MEMORY / ONUS4_LEDGER | (bot defaults) | Which SQLite files to read |
+
+### Auth (localhost-only today, deployment-ready)
+
+The initial release binds to `127.0.0.1` and trusts the loopback — no auth.
+The seam is already in place (`dashboard/dashboard_auth.py`, `current_user`):
+flipping `ONUS4_DASHBOARD_REQUIRE_AUTH=true` and setting `DASHBOARD_TOKEN`, then
+filling in the marked ~10-line token check and binding to `0.0.0.0`, is all a
+future hosted deployment (Railway, Fly.io) needs. No architectural change.
+
+### Architecture (SRP)
+
+`dashboard/` is a self-contained top-level package that depends only on
+`store/` and `core.timefmt`. It imports nothing from `engine/`, `discovery/`,
+or `niches/`, and contains no prediction/edge/calibration math — the read layer
+(`dashboard/data/`) runs focused SQL and reuses `store.calibration`'s Brier /
+log-loss primitives, and the routes render results. It could be lifted into its
+own repository with just those two dependencies.
+
 ## Extending
 
 **New niche** — create `niches/<name>/` implementing the `Niche` ABC

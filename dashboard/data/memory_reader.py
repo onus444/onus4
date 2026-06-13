@@ -1,0 +1,263 @@
+"""Read-only views over the market-memory database.
+
+Surgical queries returning plain dicts — no MarketMemory instance, no ORM. Each
+call opens its own read-only connection (cheap; SQLite connection setup is
+microseconds) and is defensive against a not-yet-migrated database (returns an
+empty result rather than raising). The dashboard renders these; it never writes
+here.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from typing import Optional
+
+from dashboard.data._conn import ro_connect
+
+log = logging.getLogger(__name__)
+
+
+def _q(path: str, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+    """Run a read-only query; an absent table (older DB) yields []."""
+    try:
+        with ro_connect(path) as conn:
+            return conn.execute(sql, params).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return []
+        log.warning("memory_reader query failed: %s", exc)
+        return []
+
+
+def _parse_meta(raw: Optional[str]) -> dict:
+    try:
+        return json.loads(raw or "{}")
+    except (json.JSONDecodeError, ValueError):
+        return {}
+
+
+def _market_dict(row: sqlite3.Row) -> dict:
+    d = dict(row)
+    d["metadata"] = _parse_meta(d.get("metadata_json"))
+    d["volume"] = d.get("volume_at_close") or d.get("volume_at_discovery") or 0
+    d["following"] = bool(d.get("following"))
+    d["settled"] = bool(d.get("settled"))
+    if d.get("outcome_yes") is not None:
+        d["outcome_yes"] = bool(d["outcome_yes"])
+    # Convenience: the two subjects (players/teams) the market is about.
+    meta = d["metadata"]
+    d["subject_a"] = (meta.get("player_a") or meta.get("team_a")
+                      or meta.get("subject_a"))
+    d["subject_b"] = (meta.get("player_b") or meta.get("team_b")
+                      or meta.get("subject_b"))
+    return d
+
+
+# The latest prediction per market, joined onto a market row. One correlated
+# subquery keeps it to a single round-trip and uses idx_mp_market.
+_LATEST_PRED = (
+    "LEFT JOIN market_predictions mp ON mp.id = "
+    "(SELECT id FROM market_predictions p WHERE p.market_id = d.market_id "
+    " ORDER BY p.id DESC LIMIT 1)")
+_PRED_COLS = (
+    "mp.model_prob, mp.ai_adjusted_prob, mp.implied_prob, mp.net_edge, "
+    "mp.decision, mp.pass_reason, mp.predicted_at, mp.outcome_correct")
+
+
+def get_active_predictions(path: str, niche: str, status: str = "all",
+                           limit: int = 200) -> list[dict]:
+    """Open markets in a niche with their latest prediction. ``status`` is
+    'all' | 'followed' | 'unfollowed'. Ordered by priority then volume — the
+    front-end re-sorts client-side."""
+    where = "WHERE d.niche = ? AND d.settled = 0"
+    params: list = [niche]
+    if status == "followed":
+        where += " AND COALESCE(d.following, 0) = 1"
+    elif status == "unfollowed":
+        where += " AND COALESCE(d.following, 0) = 0"
+    rows = _q(path,
+              f"SELECT d.*, {_PRED_COLS} FROM discovered_markets d "
+              f"{_LATEST_PRED} {where} "
+              "ORDER BY COALESCE(d.priority_score, 0) DESC, "
+              "COALESCE(d.volume_at_close, 0) DESC LIMIT ?",
+              (*params, int(max(1, limit))))
+    return [_market_dict(r) for r in rows]
+
+
+def get_settled_markets(path: str, niche: str, limit: int = 30) -> list[dict]:
+    """Recently settled markets for the niche (the audit/track-record tab)."""
+    rows = _q(path,
+              f"SELECT d.*, {_PRED_COLS} FROM discovered_markets d "
+              f"{_LATEST_PRED} WHERE d.niche = ? AND d.settled = 1 "
+              "ORDER BY d.last_seen_at DESC LIMIT ?",
+              (niche, int(max(1, limit))))
+    return [_market_dict(r) for r in rows]
+
+
+def get_prediction_detail(path: str, market_id: str) -> dict:
+    """Everything memory holds about one market: the row, the full prediction
+    history (for the probability-over-time chart), and any data-wishlist items
+    raised against it. Ledger-side AI reasoning is merged by the route."""
+    rows = _q(path, "SELECT * FROM discovered_markets WHERE market_id = ? "
+              "LIMIT 1", (market_id,))
+    if not rows:
+        return {}
+    market = _market_dict(rows[0])
+    history = _q(path,
+                 "SELECT predicted_at, model_prob, ai_adjusted_prob, "
+                 "implied_prob, net_edge, decision, pass_reason, "
+                 "outcome_correct FROM market_predictions WHERE market_id = ? "
+                 "ORDER BY id ASC", (market_id,))
+    wishlist = _q(path, "SELECT * FROM pending_data_requests WHERE "
+                  "market_id = ? ORDER BY created_at", (market_id,))
+    preds = [dict(r) for r in history]
+    return {
+        "market": market,
+        "prediction_history": preds,
+        "latest": preds[-1] if preds else None,
+        "data_wishlist": [dict(r) for r in wishlist],
+    }
+
+
+def get_subject_history(path: str, niche: str, subject: str,
+                        limit: int = 50) -> list[dict]:
+    """Past settled markets featuring this subject (player/team), newest
+    first — the cross-market track record on a name."""
+    if not subject:
+        return []
+    rows = _q(path,
+              "SELECT market_id, predicted_prob, ai_adjusted_prob, outcome_yes, "
+              "market_type, settled_at FROM model_predictions_settled "
+              "WHERE niche = ? AND LOWER(subjects_json) LIKE ? "
+              "ORDER BY settled_at DESC LIMIT ?",
+              (niche, f"%{subject.lower()}%", int(max(1, limit))))
+    out = []
+    for r in rows:
+        d = dict(r)
+        if d.get("outcome_yes") is not None:
+            d["outcome_yes"] = bool(d["outcome_yes"])
+        out.append(d)
+    return out
+
+
+def get_followed_markets(path: str, niche: Optional[str] = None) -> list[dict]:
+    sql = ("SELECT * FROM discovered_markets WHERE COALESCE(following, 0) = 1 "
+           "AND settled = 0")
+    params: tuple = ()
+    if niche:
+        sql += " AND niche = ?"
+        params = (niche,)
+    sql += " ORDER BY COALESCE(priority_score, 0) DESC"
+    return [_market_dict(r) for r in _q(path, sql, params)]
+
+
+def get_data_wishlist_log(path: str, limit: int = 100) -> list[dict]:
+    """The AI's standing data wishlist: each pending/fulfilled request with how
+    many markets have asked for the same source."""
+    rows = _q(path,
+              "SELECT p.*, (SELECT COUNT(*) FROM pending_data_requests q "
+              " WHERE q.data_source = p.data_source) AS times_requested "
+              "FROM pending_data_requests p "
+              "ORDER BY (p.status = 'pending') DESC, p.created_at DESC LIMIT ?",
+              (int(max(1, limit)),))
+    return [dict(r) for r in rows]
+
+
+def get_ai_data_requests(path: str, niche: Optional[str] = None,
+                         limit: int = 200) -> list[dict]:
+    """Historical AI data-source requests with whether they moved the number —
+    the 'what did the AI ask for, did it help' record."""
+    sql = ("SELECT niche, market_id, source_name, request_type, "
+           "request_params_json, was_useful, delta_prob, created_at "
+           "FROM ai_data_requests")
+    params: tuple = ()
+    if niche:
+        sql += " WHERE niche = ?"
+        params = (niche,)
+    sql += " ORDER BY created_at DESC LIMIT ?"
+    rows = _q(path, sql, (*params, int(max(1, limit))))
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["was_useful"] = bool(d.get("was_useful"))
+        out.append(d)
+    return out
+
+
+def get_capability_status(path: str) -> list[dict]:
+    """Online capabilities + any still-pending capability requests (markets
+    waiting on a build that hasn't completed)."""
+    online = _q(path, "SELECT name, niche, added_at FROM capabilities "
+                "ORDER BY added_at DESC")
+    pending = _q(path,
+                 "SELECT name, niche, COUNT(*) AS pending_markets "
+                 "FROM capability_pending WHERE COALESCE(resolved, 0) = 0 "
+                 "GROUP BY name, niche")
+    out = [{"name": r["name"], "niche": r["niche"], "added_at": r["added_at"],
+            "status": "online"} for r in online]
+    for r in pending:
+        out.append({"name": r["name"], "niche": r["niche"],
+                    "added_at": None, "status": "pending",
+                    "pending_markets": r["pending_markets"]})
+    return out
+
+
+def get_niche_overview(path: str, niche: str) -> dict:
+    """Memory-side counts for a niche's home card / header: watching / followed
+    / settled-today, and prediction volume over the last cycle & 24h."""
+    def scalar(sql: str, params: tuple = ()) -> int:
+        rows = _q(path, sql, params)
+        return int(rows[0][0]) if rows else 0
+
+    watching = scalar("SELECT COUNT(*) FROM discovered_markets WHERE niche = ? "
+                      "AND settled = 0", (niche,))
+    followed = scalar("SELECT COUNT(*) FROM discovered_markets WHERE niche = ? "
+                      "AND settled = 0 AND COALESCE(following, 0) = 1", (niche,))
+    settled_today = scalar(
+        "SELECT COUNT(*) FROM model_predictions_settled WHERE niche = ? "
+        "AND substr(settled_at, 1, 10) = strftime('%Y-%m-%d', 'now')",
+        (niche,))
+    preds_24h = scalar(
+        "SELECT COUNT(*) FROM market_predictions WHERE niche = ? "
+        "AND predicted_at >= datetime('now', '-1 day')", (niche,))
+    return {
+        "niche": niche,
+        "watching": watching,
+        "followed": followed,
+        "settled_today": settled_today,
+        "predictions_24h": preds_24h,
+    }
+
+
+def get_known_niches(path: str) -> list[str]:
+    """Distinct niches that appear in memory (so the dashboard can enumerate
+    them without importing the niche registry)."""
+    rows = _q(path, "SELECT DISTINCT niche FROM discovered_markets "
+              "ORDER BY niche")
+    return [r["niche"] for r in rows]
+
+
+def get_player_handle(path: str, display_name: str) -> Optional[dict]:
+    """Cached player resolution (handle + ratings) for subject context on the
+    prediction-detail page. None if never resolved. Chess-flavored but harmless
+    for other niches (just returns nothing)."""
+    if not display_name:
+        return None
+    rows = _q(path, "SELECT * FROM player_handles WHERE "
+              "LOWER(display_name) = LOWER(?) LIMIT 1", (display_name,))
+    return dict(rows[0]) if rows else None
+
+
+def get_system_state(path: str, key: str = "dashboard_pulse") -> Optional[dict]:
+    """The orchestrator's latest liveness snapshot (None if it hasn't written
+    one yet — i.e. the bot has never run against this database)."""
+    rows = _q(path, "SELECT value_json FROM system_state WHERE key = ? LIMIT 1",
+              (key,))
+    if not rows:
+        return None
+    try:
+        return json.loads(rows[0]["value_json"] or "{}")
+    except (json.JSONDecodeError, ValueError):
+        return None

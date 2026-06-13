@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}onus4{% endblock %} · onus4</title>
+
+  <!-- No build step: everything is CDN-loaded. -->
+  <script>
+    // Apply the saved theme before first paint to avoid a flash.
+    (function () {
+      try {
+        var t = localStorage.getItem("onus4-theme");
+        if (t === "light") document.documentElement.classList.remove("dark");
+        else document.documentElement.classList.add("dark");
+      } catch (e) {}
+    })();
+  </script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = { darkMode: "class",
+      theme: { extend: {
+        fontFamily: {
+          sans: ['Inter', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+          mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
+        },
+      } } };
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <script src="https://unpkg.com/htmx.org@2.0.3"></script>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
+  <link rel="stylesheet" href="/static/dashboard.css">
+</head>
+<body class="min-h-screen font-sans">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="/" class="brand">onus<span class="brand-accent">4</span></a>
+      <nav class="nav">
+        <a href="/" class="nav-link {% if page == 'home' %}active{% endif %}">Home</a>
+        <a href="/calibration" class="nav-link {% if page == 'calibration' %}active{% endif %}">Calibration</a>
+        <a href="/ai" class="nav-link {% if page == 'ai' %}active{% endif %}">AI</a>
+        <a href="/control" class="nav-link {% if page == 'control' %}active{% endif %}">Control</a>
+      </nav>
+      <button class="theme-toggle" onclick="onusToggleTheme()" title="Toggle light/dark" aria-label="Toggle theme">
+        <span class="theme-dark">◐</span><span class="theme-light">◑</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="content">
+    {% block content %}{% endblock %}
+  </main>
+
+  <script>
+    function onusToggleTheme() {
+      var html = document.documentElement;
+      html.classList.toggle("dark");
+      try {
+        localStorage.setItem("onus4-theme",
+          html.classList.contains("dark") ? "dark" : "light");
+      } catch (e) {}
+    }
+  </script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

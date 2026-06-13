@@ -328,6 +328,49 @@ def _mem_008_capabilities(conn: sqlite3.Connection) -> None:
     """)
 
 
+@MEMORY.register(9, "enable_wal")
+def _mem_009_enable_wal(conn: sqlite3.Connection) -> None:
+    """Sprint 8 §1b: switch the memory database to WAL journaling so the local
+    dashboard (a separate process) can read while the orchestrator writes,
+    without either blocking the other. WAL is persisted in the file header, so
+    this is a one-time switch. PRAGMA journal_mode cannot run inside a
+    transaction, so commit any pending work first. ``:memory:`` databases keep
+    their in-memory journal (WAL is meaningless without a file)."""
+    conn.commit()
+    conn.execute("PRAGMA journal_mode=WAL")
+
+
+@MEMORY.register(10, "dashboard_commands")
+def _mem_010_dashboard_commands(conn: sqlite3.Connection) -> None:
+    """Sprint 8 §5a: the write-back surface for the local dashboard. The
+    dashboard NEVER mutates orchestrator state directly — it inserts a row here
+    and the orchestrator polls, validates, applies, and marks it (see
+    ``core/orchestrator._poll_dashboard_commands``). ``system_state`` is the
+    orchestrator's liveness/snapshot channel the dashboard reads for the home
+    hero (last pulse, bankroll, mode, guardian, budget) — a small key→JSON store
+    written by the same 10s poll."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS dashboard_commands (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            command_type TEXT NOT NULL,
+            params_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            issued_at TEXT NOT NULL DEFAULT (datetime('now')),
+            issued_by TEXT,
+            applied_at TEXT,
+            result_message TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_dashboard_commands_pending
+            ON dashboard_commands(status, issued_at)
+            WHERE status = 'pending';
+        CREATE TABLE IF NOT EXISTS system_state (
+            key TEXT PRIMARY KEY,
+            value_json TEXT,
+            updated_at TEXT
+        );
+    """)
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================
@@ -423,3 +466,12 @@ def _led_002_rename_cs2(conn: sqlite3.Connection) -> None:
     """Rename niche='esports' to niche='cs2' in the niche-bearing ledger tables."""
     for table in _LEDGER_NICHE_TABLES:
         conn.execute(f"UPDATE {table} SET niche='cs2' WHERE niche='esports'")
+
+
+@LEDGER.register(3, "enable_wal")
+def _led_003_enable_wal(conn: sqlite3.Connection) -> None:
+    """Sprint 8 §1b: switch the ledger database to WAL journaling so the local
+    dashboard can read it concurrently with the orchestrator's appends. One-time,
+    persisted in the file header (see the memory equivalent in migration 9)."""
+    conn.commit()
+    conn.execute("PRAGMA journal_mode=WAL")
