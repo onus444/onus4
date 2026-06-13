@@ -60,17 +60,46 @@ CLASSIFY_SERIES_TOOL = {
 }
 
 
-def _classify_system_prompt(niche_name: str) -> str:
+# Fallback scope statements when a niche doesn't supply its own. Real niches
+# pass ``scope_definition`` (see niches/*/niche.py); these keep the prompt
+# strict even for a minimal niche.
+_FALLBACK_SCOPE = {
+    "chess": ("High-level chess match and tournament outcomes (Titled Tuesday, "
+              "FIDE World Championship, Grand Chess Tour, Chess Olympiad, FIDE "
+              "rating markets). Excludes all other games and sports."),
+    "esports": ("Only Counter-Strike 2 (CS2) professional match outcomes. "
+                "Excludes other esports (League of Legends, Valorant, Dota 2, "
+                "Call of Duty, Overwatch) — out of scope for this niche "
+                "version. Also excludes AI/tech rankings (coding model "
+                "benchmarks), corporate event markets (Tesla deliveries), and "
+                "non-game tournaments."),
+}
+
+
+def _classify_system_prompt(niche_name: str,
+                            scope_definition: Optional[str] = None) -> str:
+    """The Sprint 5 strict series-scoping prompt (section 5c). The niche-specific
+    scope statement is the key: each niche declares exactly what's in and out of
+    scope, and the model classifies conservatively against it."""
+    scope = scope_definition or _FALLBACK_SCOPE.get(
+        niche_name, f"Markets about {niche_name}.")
     return (
-        f"You are an expert at identifying {niche_name} prediction-market "
-        f"series on Kalshi. You will receive a list of series, each with a "
-        f"ticker, a title, and a category. For EVERY series, decide whether "
-        f"it belongs to the {niche_name} niche and call the classify_series "
-        f"tool with one classification per series. A series belongs to "
-        f"{niche_name} if its markets are about {niche_name} events, players, "
-        f"teams, tournaments, or ratings. Be precise: a near-miss (a different "
-        f"sport, politics, economics, weather) is is_match=false. Give a "
-        f"confidence in [0,1] and a one-sentence reason for each."
+        f"You are classifying Kalshi prediction market series for the "
+        f"{niche_name} niche of an autonomous prediction system. Be "
+        f"conservative: false positives waste compute and pollute the niche "
+        f"channel. When uncertain, classify as no_match.\n\n"
+        f"The niche definition is:\n{scope}\n\n"
+        f"For each series, classify it as is_match=true ONLY if the series "
+        f"clearly fits the above definition with confidence >= 0.85. For "
+        f"everything else, is_match=false.\n\n"
+        f"Provide:\n"
+        f"- series_ticker: the input ticker\n"
+        f"- is_match: boolean\n"
+        f"- confidence: 0.0-1.0 (only return true when >= 0.85)\n"
+        f"- reasoning: one sentence explaining the call. This goes into "
+        f"permanent memory and will explain to a human reviewer why the system "
+        f"did or didn't include this series.\n\n"
+        f"Respond ONLY through the classify_series tool. No prose."
     )
 
 
@@ -94,9 +123,11 @@ class NicheMarketMatcher:
         return bool(cfg_get(self.config, "ai_enabled", False))
 
     def classify_series(self, niche_name: str, series: list[dict],
-                        budget=None) -> list[dict]:
+                        budget=None,
+                        scope_definition: Optional[str] = None) -> list[dict]:
         """Classify ``series`` (``[{series_ticker, title, category}]``) for
-        ``niche_name``.
+        ``niche_name`` against the niche's ``scope_definition`` (the strict
+        in/out-of-scope statement; falls back to a built-in if not supplied).
 
         Returns a list of ``{series_ticker, is_match, confidence, reasoning}``
         dicts. Returns ``[]`` when the LLM is disabled, the budget is spent, or
@@ -122,7 +153,8 @@ class NicheMarketMatcher:
                                 niche_name)
                     break
                 batch = series[start:start + batch_size]
-                out.extend(self._classify_batch(niche_name, batch))
+                out.extend(self._classify_batch(niche_name, batch,
+                                                scope_definition))
                 if budget is not None:
                     budget.record(
                         cfg_get(self.config, "llm_est_cost_per_call_usd", 0.01))
@@ -136,7 +168,8 @@ class NicheMarketMatcher:
         return out
 
     # ------------------------------------------------------------------
-    def _classify_batch(self, niche_name: str, batch: list[dict]) -> list[dict]:
+    def _classify_batch(self, niche_name: str, batch: list[dict],
+                        scope_definition: Optional[str] = None) -> list[dict]:
         client = self._get_client()
         model = cfg_get(self.config, "ai_model", "claude-opus-4-8")
         max_tokens = cfg_get(self.config, "ai_max_tokens", 2000)
@@ -150,7 +183,7 @@ class NicheMarketMatcher:
         response = client.messages.create(
             model=model,
             max_tokens=max_tokens,
-            system=_classify_system_prompt(niche_name),
+            system=_classify_system_prompt(niche_name, scope_definition),
             tools=[CLASSIFY_SERIES_TOOL],
             tool_choice={"type": "tool", "name": "classify_series"},
             messages=[{"role": "user", "content": user}],

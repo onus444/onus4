@@ -42,7 +42,16 @@ CREATE TABLE IF NOT EXISTS discovered_markets (
     settled INTEGER DEFAULT 0,
     outcome_yes INTEGER,
     volume_at_discovery INTEGER,
-    volume_at_close INTEGER
+    volume_at_close INTEGER,
+    -- Sprint 5 prioritization + pause/resume (also added to old DBs via
+    -- _migrate(); kept here so fresh DBs satisfy the idx_dm_following index).
+    priority_score REAL,
+    priority_rank INTEGER,
+    priority_reason TEXT,
+    priority_at TEXT,
+    following INTEGER DEFAULT 0,
+    follow_reason TEXT,
+    follow_at TEXT
 );
 CREATE TABLE IF NOT EXISTS market_predictions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -93,13 +102,52 @@ CREATE TABLE IF NOT EXISTS ai_data_requests (
     delta_prob REAL,
     created_at TEXT
 );
+-- Sprint 5: AI-requested human data acquisitions that gate followed markets.
+-- On restart the orchestrator re-checks each pending request: if the source is
+-- now configured, it re-runs predictions on the markets that asked for it.
+CREATE TABLE IF NOT EXISTS pending_data_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    market_id TEXT,
+    niche TEXT,
+    data_source TEXT,
+    description TEXT,
+    status TEXT DEFAULT 'pending',   -- pending | fulfilled
+    created_at TEXT,
+    fulfilled_at TEXT
+);
+-- Sprint 5: web-search cache so repeat predictions on the same subject don't
+-- re-search. Keyed by (niche, subject, query), expires after web_search_cache_hours.
+CREATE TABLE IF NOT EXISTS web_search_cache (
+    cache_key TEXT PRIMARY KEY,
+    niche TEXT,
+    subject TEXT,
+    query TEXT,
+    results_json TEXT,
+    created_at TEXT,
+    expires_at_epoch REAL
+);
 CREATE INDEX IF NOT EXISTS idx_sc_niche ON series_classifications(niche, classification);
 CREATE INDEX IF NOT EXISTS idx_dm_niche ON discovered_markets(niche, settled);
+CREATE INDEX IF NOT EXISTS idx_dm_following ON discovered_markets(niche, following);
 CREATE INDEX IF NOT EXISTS idx_mp_market ON market_predictions(market_id);
 CREATE INDEX IF NOT EXISTS idx_mp_niche ON market_predictions(niche);
+CREATE INDEX IF NOT EXISTS idx_pdr_status ON pending_data_requests(status);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_learning_unique
     ON market_learnings(niche, learning_type, subject, key);
 """
+
+# Sprint 5: columns added to ``discovered_markets`` after the table already
+# existed in older DBs. Applied idempotently at startup (SQLite ADD COLUMN is
+# the only supported online migration). (column, definition).
+_DISCOVERED_MARKET_MIGRATIONS = [
+    ("priority_score", "REAL"),
+    ("priority_rank", "INTEGER"),
+    ("priority_reason", "TEXT"),
+    ("priority_at", "TEXT"),
+    ("following", "INTEGER DEFAULT 0"),
+    ("follow_reason", "TEXT"),
+    ("follow_at", "TEXT"),
+]
 
 
 def _now_iso() -> str:
@@ -114,7 +162,18 @@ class MarketMemory:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_SCHEMA)
+        self._migrate()
         self._conn.commit()
+
+    def _migrate(self) -> None:
+        """Add Sprint 5 columns to pre-existing ``discovered_markets`` tables.
+        Idempotent: skips columns that already exist."""
+        cols = {r["name"] for r in
+                self._conn.execute("PRAGMA table_info(discovered_markets)")}
+        for col, ddl in _DISCOVERED_MARKET_MIGRATIONS:
+            if col not in cols:
+                self._conn.execute(
+                    f"ALTER TABLE discovered_markets ADD COLUMN {col} {ddl}")
 
     def close(self) -> None:
         self._conn.close()
@@ -225,6 +284,129 @@ class MarketMemory:
             "classification=? ORDER BY confidence DESC", (niche, classification))
         return [dict(r) for r in rows]
 
+    # ----------------------------------------------- prioritization tracking
+    # Sprint 5: every discovered market gets a priority score each cycle. Only
+    # the top-N per niche are predicted on (and "followed"); the rest are
+    # tracked here — score + reason — so the system can explain why it ignored
+    # them and revisit when conditions change.
+    def record_priority(self, market_id: str, niche: str, score: float,
+                        rank: int, reason: str, predicted: bool) -> None:
+        """Persist a market's priority for this cycle. ``predicted`` markets
+        are marked followed; tracked-but-not-predicted ones are not."""
+        self._execute(
+            "UPDATE discovered_markets SET priority_score=?, priority_rank=?, "
+            "priority_reason=?, priority_at=? WHERE market_id=?",
+            (round(float(score), 4), int(rank), str(reason)[:300], _now_iso(),
+             market_id))
+        if predicted:
+            self.mark_following(market_id, niche,
+                                f"prioritized rank {rank} (score {score:.2f})")
+
+    def get_tracked_markets(self, niche: str) -> list[dict]:
+        """Markets scored this cycle but NOT followed — the 'seen but not
+        predicted on' list, richest priority first."""
+        rows = self._query(
+            "SELECT * FROM discovered_markets WHERE niche=? AND settled=0 AND "
+            "priority_score IS NOT NULL AND COALESCE(following,0)=0 "
+            "ORDER BY priority_score DESC", (niche,))
+        return [self._market_row(r) for r in rows]
+
+    # ----------------------------------------------------- pause / resume
+    # Sprint 5: a "followed" market is one the bot is actively paying attention
+    # to (it made the top-N cut and got a real prediction). Persisting this lets
+    # a restart pick up exactly where it left off.
+    def mark_following(self, market_id: str, niche: str, reason: str) -> None:
+        self._execute(
+            "UPDATE discovered_markets SET following=1, follow_reason=?, "
+            "follow_at=? WHERE market_id=?",
+            (str(reason)[:300], _now_iso(), market_id))
+
+    def get_followed_markets(self, niche: str) -> list[dict]:
+        """All currently-followed (and not-yet-settled) markets for a niche."""
+        rows = self._query(
+            "SELECT * FROM discovered_markets WHERE niche=? AND "
+            "COALESCE(following,0)=1 AND settled=0 "
+            "ORDER BY priority_score DESC", (niche,))
+        return [self._market_row(r) for r in rows]
+
+    def mark_unfollowed(self, market_id: str, reason: str) -> None:
+        """Stop following a market (settled, closed, deprioritized)."""
+        self._execute(
+            "UPDATE discovered_markets SET following=0, follow_reason=? "
+            "WHERE market_id=?", (str(reason)[:300], market_id))
+
+    def record_pending_data_request(self, market_id: str, data_source: str,
+                                    description: str, niche: str = "") -> None:
+        """Persist that the AI asked a human to acquire ``data_source`` for this
+        market. De-duplicated on (market_id, data_source) while still pending so
+        repeated predictions don't pile up identical requests."""
+        existing = self._query(
+            "SELECT id FROM pending_data_requests WHERE market_id=? AND "
+            "data_source=? AND status='pending' LIMIT 1",
+            (market_id, data_source))
+        if existing:
+            return
+        self._execute(
+            "INSERT INTO pending_data_requests "
+            "(market_id, niche, data_source, description, status, created_at) "
+            "VALUES (?,?,?,?,'pending',?)",
+            (market_id, niche, data_source, str(description)[:500], _now_iso()))
+
+    def get_pending_data_requests(self) -> list[dict]:
+        """All still-pending data requests for the orchestrator to re-check on
+        startup."""
+        rows = self._query(
+            "SELECT * FROM pending_data_requests WHERE status='pending' "
+            "ORDER BY created_at")
+        return [dict(r) for r in rows]
+
+    def mark_data_request_fulfilled(self, data_source: str) -> list[dict]:
+        """Mark every pending request for ``data_source`` fulfilled; return the
+        rows that were just fulfilled (so the caller can re-predict them)."""
+        rows = self._query(
+            "SELECT * FROM pending_data_requests WHERE status='pending' AND "
+            "data_source=?", (data_source,))
+        self._execute(
+            "UPDATE pending_data_requests SET status='fulfilled', fulfilled_at=? "
+            "WHERE status='pending' AND data_source=?", (_now_iso(), data_source))
+        return [dict(r) for r in rows]
+
+    # ----------------------------------------------------- web-search cache
+    def get_cached_search(self, niche: str, subject: str,
+                          query: str) -> Optional[list]:
+        """Return cached web-search results for (niche, subject, query) if still
+        fresh, else None."""
+        key = self._search_key(niche, subject, query)
+        rows = self._query(
+            "SELECT results_json, expires_at_epoch FROM web_search_cache "
+            "WHERE cache_key=? LIMIT 1", (key,))
+        if not rows:
+            return None
+        if (rows[0]["expires_at_epoch"] or 0.0) < time.time():
+            return None
+        try:
+            return json.loads(rows[0]["results_json"] or "[]")
+        except (json.JSONDecodeError, ValueError):
+            return None
+
+    def cache_search(self, niche: str, subject: str, query: str,
+                     results: list, ttl_hours: float = 24.0) -> None:
+        key = self._search_key(niche, subject, query)
+        self._execute(
+            "INSERT INTO web_search_cache "
+            "(cache_key, niche, subject, query, results_json, created_at, "
+            "expires_at_epoch) VALUES (?,?,?,?,?,?,?) "
+            "ON CONFLICT(cache_key) DO UPDATE SET "
+            "results_json=excluded.results_json, created_at=excluded.created_at, "
+            "expires_at_epoch=excluded.expires_at_epoch",
+            (key, niche, subject, query[:300],
+             json.dumps(results, default=str), _now_iso(),
+             time.time() + ttl_hours * 3600.0))
+
+    @staticmethod
+    def _search_key(niche: str, subject: str, query: str) -> str:
+        return f"{niche}|{(subject or '').lower()}|{(query or '').lower().strip()}"
+
     # ------------------------------------------------------------ predictions
     def record_prediction(self, market_id: str, niche: str,
                           prediction_data: dict) -> None:
@@ -250,9 +432,11 @@ class MarketMemory:
         prediction recorded against it. A prediction is 'correct' when the side
         it leaned (final prob >= 0.5 → YES) matches the outcome."""
         with self._lock:
+            # Settling a market stops following it (it's resolved).
             self._conn.execute(
-                "UPDATE discovered_markets SET settled=1, outcome_yes=? "
-                "WHERE market_id=?", (1 if outcome_yes else 0, market_id))
+                "UPDATE discovered_markets SET settled=1, outcome_yes=?, "
+                "following=0 WHERE market_id=?",
+                (1 if outcome_yes else 0, market_id))
             preds = self._conn.execute(
                 "SELECT id, model_prob, ai_adjusted_prob FROM "
                 "market_predictions WHERE market_id=?", (market_id,)).fetchall()

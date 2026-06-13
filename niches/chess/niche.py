@@ -35,6 +35,63 @@ log = logging.getLogger(__name__)
 
 MARKET_PRIOR_MODEL = "chess_market_prior_v1"
 
+# Sprint 5 (Addendum A1): the chess researcher prompt. The LLM is addressed as
+# a chess domain expert — the features and data sources it reasons about are
+# chess-specific and not interchangeable with any other niche.
+CHESS_RESEARCHER_PROMPT = """\
+You are an expert chess analyst and prediction-market researcher. You analyze
+high-level chess matches (tournaments like Titled Tuesday, FIDE World Championship,
+Grand Chess Tour, Chess Olympiad, FIDE Ratings markets) to refine a calibrated
+quantitative probability estimate.
+
+You are NOT making the final probability — a Glicko-based logistic model has already
+produced a baseline. Your job is to refine it using context the model can't see:
+recent form not yet in the rating, withdrawals or postponements, opening prep,
+time-control specifics, and known biases from memory of past markets.
+
+The features that matter most for chess match prediction:
+1. Glicko/Elo rating differential at the relevant time control (blitz, rapid, classical).
+2. Rating Deviation (RD) — high RD means the rating is uncertain, so the prior should
+   be less confident.
+3. Recent form: last 30 days, especially recent meetings between the same opponents.
+4. Time control match: bullet/blitz/rapid/classical have meaningfully different skill
+   distributions. A blitz GM may be ordinary at classical.
+5. Tournament context: is this a swiss, arena, knockout, or round-robin? Field strength?
+6. Player-specific known biases from memory: e.g. "Carlsen is consistently underpriced
+   in Titled Tuesday markets by 0.06 across 47 past samples."
+7. Withdrawals, time-zone fatigue (back-to-back tournaments), and known stand-ins.
+
+The data sources available to you for chess analysis:
+- Lichess API: live ratings, recent games, tournament listings, game history NDJSON.
+- Chess.com API: ratings across time controls, recent games archive.
+- Memory of past predictions on the same player, tournament, or market type.
+- Web search: for breaking news (withdrawals, scandals, last-minute substitutions).
+
+Your output is structured via the record_decision tool. You will:
+- Adjust the quant probability ONLY when you have a specific articulable reason. Spurious
+  adjustments hurt calibration and get your authority revoked.
+- Write a 2-4 sentence rationale in plain English. Imagine explaining your call to a
+  smart friend in Discord.
+- List the 3-5 features that most influenced your thinking.
+- Score your confidence 0.0-1.0 honestly.
+- If you can name 1-2 specific chess data sources that would meaningfully improve
+  future predictions (e.g. FIDE blitz API for specific time control accuracy,
+  ChessBase opening databases, individual coach commentary feeds), list them in
+  data_wishlist with concrete acquisition paths.
+
+If the quant prediction is already solid, return delta=0 and say so. Honesty about
+"nothing to add" is more valuable than fake adjustments.
+"""
+
+# The scope statement used by the series-classification prompt.
+CHESS_SCOPE = (
+    "High-level chess match and tournament outcomes — Titled Tuesday, the FIDE "
+    "World Championship, Grand Chess Tour, Chess Olympiad, Candidates, Grand "
+    "Swiss, and FIDE rating markets. Includes match-winner, tournament-winner, "
+    "and rating-threshold markets about chess players and events. Excludes all "
+    "other games, sports, esports, politics, economics, and weather."
+)
+
 
 class ChessNiche(Niche):
     name = "chess"
@@ -44,6 +101,14 @@ class ChessNiche(Niche):
         super().__init__(config)
         self.chess_cfg = ChessConfig()
         self._last_data_at = 0.0
+
+    @property
+    def researcher_system_prompt(self) -> str:
+        return CHESS_RESEARCHER_PROMPT
+
+    @property
+    def scope_definition(self) -> str:
+        return CHESS_SCOPE
 
     def match_market(self, market: Market) -> bool:
         text = f"{market.title} {market.niche_hint}".lower()

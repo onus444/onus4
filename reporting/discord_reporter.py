@@ -29,12 +29,37 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import deque
+from enum import Enum
 
 import requests
 
 from config import cfg_get
 
 log = logging.getLogger(__name__)
+
+
+class MessagePriority(Enum):
+    """Sprint 5 (Addendum C): messages are tiered by criticality, not just
+    type. Under a burst the queue sheds the LOWEST priority first; CRITICAL is
+    never dropped."""
+    CRITICAL = 1   # bets, fills, settlements, Guardian events, errors
+    HIGH = 2       # predictions, AI reasoning, data wishlists
+    NORMAL = 3     # discovery/prioritization summaries, learnings
+    LOW = 4        # hourly rollups, status pulses, heartbeats
+
+
+# Per-priority sub-queue caps. CRITICAL is generous so it never overflows under
+# normal load; LOW is the first to shed.
+_PRIORITY_CAPS = {
+    MessagePriority.CRITICAL: 200,
+    MessagePriority.HIGH: 100,
+    MessagePriority.NORMAL: 50,
+    MessagePriority.LOW: 20,
+}
+# Drain order: most important first.
+_DRAIN_ORDER = [MessagePriority.CRITICAL, MessagePriority.HIGH,
+                MessagePriority.NORMAL, MessagePriority.LOW]
 
 # Embed colors (decimal RGB).
 GOOD = 0x2ECC71     # bets, profitable settlements
@@ -45,6 +70,39 @@ EDGE = 0x9B59B6     # edge/fee math (passes)
 AI = 0x1ABC9C       # AI events
 
 _RULE = "─" * 30
+
+# Sprint 5 (section 5b): the Data Acquisition Prompt. When the researcher returns
+# data_wishlist items, an operator-facing message can be composed with this
+# prompt (called at most once per unique (niche, what) per 24h — the same dedup
+# the data_wishlist embed enforces). A composer hook may be wired on the reporter
+# (``self.data_request_composer``); absent one, the structured fields below are
+# rendered directly. The text is preserved verbatim so the bot communicates in
+# the plain, respectful English the operator expects.
+DATA_ACQUISITION_PROMPT = """\
+You are writing a Discord message to the system operator describing a data source the
+prediction system needs. Be concrete and action-oriented. The operator should be able
+to read your message and know exactly what to do.
+
+You receive:
+- niche: which niche needs this
+- what: the data source identified
+- why: the analyst's reasoning
+- past_calibration_data: numeric evidence from memory (Brier score, sample count,
+  specific markets where this data would have helped)
+- existing_sources: data sources we already have, for comparison
+
+Compose:
+- A clear one-line title: "Data Source Needed: [Name]"
+- A 2-3 sentence "Why this matters" paragraph citing specific calibration data.
+- Step-by-step acquisition: numbered list, 1-5 steps, exact URLs, exact env var names.
+- Expected impact: one sentence with a Brier-improvement estimate if possible.
+- Estimated time investment: e.g. "5 minutes (free registration)" or "30 minutes
+  (paid API, $10/mo trial)".
+
+Keep the tone professional and respectful of the operator's time. No hype. If the
+data source is expensive or complex, say so honestly.
+
+Respond ONLY through the compose_data_request tool."""
 
 
 def _ts_utc(t: float | None = None) -> str:
@@ -90,18 +148,33 @@ def _rel_time(t: float | None) -> str:
 
 
 class _WebhookClient:
-    """One webhook URL: sliding-window rate limiter + bounded queue +
-    daemon drain thread."""
+    """One webhook URL: sliding-window rate limiter + priority sub-queues +
+    daemon drain thread.
+
+    Sprint 5 (Addendum C): a single FIFO queue dropped the oldest non-critical
+    message under a burst. Now there is one bounded deque per ``MessagePriority``
+    drained most-important-first. When room must be made, the LOWEST-priority
+    message in the queue is dropped — a CRITICAL message bumps a LOW one rather
+    than the other way around, and an all-CRITICAL backlog blocks the incoming
+    CRITICAL briefly (``block_timeout``) instead of ever dropping it."""
 
     def __init__(self, url: str, max_queue: int = 50, rate_limit: int = 30,
-                 window_seconds: float = 60.0, autostart: bool = True) -> None:
+                 window_seconds: float = 60.0, autostart: bool = True,
+                 block_timeout: float = 10.0) -> None:
         self.url = url
+        # Total soft capacity across all priorities (per-priority caps also
+        # apply). Saturation triggers priority-aware shedding.
         self.max_queue = max_queue
         self.rate_limit = rate_limit
         self.window_seconds = window_seconds
-        self._queue: list[tuple[dict, bool]] = []   # (payload, critical)
+        self.block_timeout = block_timeout
+        self.queues: dict[MessagePriority, deque] = {
+            p: deque() for p in MessagePriority}
         self._sent_at: list[float] = []             # monotonic send times
         self._cv = threading.Condition()
+        # Burst-warning throttle: at most one WARN per 60s regardless of volume.
+        self._dropped_in_window = 0
+        self._last_drop_warning = 0.0
         self._thread: threading.Thread | None = None
         if autostart:
             self._thread = threading.Thread(
@@ -110,23 +183,15 @@ class _WebhookClient:
             self._thread.start()
 
     # ----------------------------------------------------------- public
-    def enqueue(self, payload: dict, critical: bool = False) -> None:
+    def enqueue(self, payload: dict, critical: bool = False,
+                priority: "MessagePriority | None" = None) -> None:
+        if priority is None:
+            priority = (MessagePriority.CRITICAL if critical
+                        else MessagePriority.NORMAL)
         with self._cv:
-            if len(self._queue) >= self.max_queue:
-                idx = next((i for i, (_p, crit) in enumerate(self._queue)
-                            if not crit), None)
-                if idx is not None:
-                    log.warning("discord: queue full (%d) — dropping oldest "
-                                "non-critical message", self.max_queue)
-                    self._queue.pop(idx)
-                else:
-                    # Every queued message is critical (bets/settlements):
-                    # exceed the bound rather than drop one. Only reachable
-                    # when Discord is down during heavy bet flow.
-                    log.warning("discord: queue over bound (%d) with only "
-                                "critical messages — keeping all",
-                                len(self._queue))
-            self._queue.append((payload, critical))
+            if not self._admit_locked(priority):
+                return                          # shed (a low-priority message)
+            self.queues[priority].append(payload)
             self._cv.notify()
 
     def send_now(self, payload: dict) -> None:
@@ -135,6 +200,55 @@ class _WebhookClient:
         self._post(payload)
 
     # ---------------------------------------------------------- internal
+    def _total_locked(self) -> int:
+        return sum(len(q) for q in self.queues.values())
+
+    def _admit_locked(self, priority: "MessagePriority") -> bool:
+        """Decide whether a message of ``priority`` can be admitted, making room
+        by shedding lower-priority messages if needed. Returns False only when
+        a non-critical message is dropped. Caller holds the lock."""
+        cap = _PRIORITY_CAPS[priority]
+
+        def has_room() -> bool:
+            return (self._total_locked() < self.max_queue
+                    and len(self.queues[priority]) < cap)
+
+        if has_room():
+            return True
+        if self._evict_lower_locked(priority):
+            return True
+        if priority == MessagePriority.CRITICAL:
+            # Never drop a CRITICAL: wait briefly for the drain worker to free a
+            # slot, then admit regardless (exceed the bound rather than drop).
+            self._cv.wait_for(has_room, timeout=self.block_timeout)
+            return True
+        # Non-critical with nothing less-important to shed → drop the incoming.
+        self._note_drop_locked()
+        return False
+
+    def _evict_lower_locked(self, priority: "MessagePriority") -> bool:
+        """Drop one message from the lowest-priority non-empty queue that is
+        strictly LESS important than ``priority``. Returns True if one was
+        dropped. Caller holds the lock."""
+        for p in reversed(_DRAIN_ORDER):        # LOW → NORMAL → HIGH → CRITICAL
+            if p.value <= priority.value:
+                break                            # reached same/more important
+            if self.queues[p]:
+                self.queues[p].popleft()
+                self._note_drop_locked()
+                return True
+        return False
+
+    def _note_drop_locked(self) -> None:
+        """Count a drop; emit at most one WARN per 60s. Caller holds the lock."""
+        self._dropped_in_window += 1
+        now = time.time()
+        if now - self._last_drop_warning > 60:
+            log.warning("discord: dropped %d messages in last 60s under burst",
+                        self._dropped_in_window)
+            self._dropped_in_window = 0
+            self._last_drop_warning = now
+
     def _seconds_until_slot(self) -> float:
         """0.0 when a rate slot is free, else seconds until one frees up.
         Caller must hold the condition lock."""
@@ -145,26 +259,44 @@ class _WebhookClient:
             return 0.0
         return self._sent_at[0] + self.window_seconds - now
 
+    def _next_payload_locked(self):
+        """Pop the highest-priority queued payload, or None. Caller holds lock."""
+        for p in _DRAIN_ORDER:
+            if self.queues[p]:
+                return self.queues[p].popleft()
+        return None
+
+    @property
+    def _queue(self) -> list:
+        """Back-compat / introspection: all pending payloads in drain order."""
+        out: list = []
+        for p in _DRAIN_ORDER:
+            out.extend(self.queues[p])
+        return out
+
     def drain_pending(self) -> int:
-        """Synchronously send everything queued that fits in the current
-        rate window. The daemon thread does this continuously; exposed for
-        tests and deterministic flushing."""
+        """Synchronously send everything queued that fits in the current rate
+        window, highest priority first. Exposed for tests and deterministic
+        flushing; the daemon thread does this continuously."""
         sent = 0
         while True:
             with self._cv:
-                if not self._queue or self._seconds_until_slot() > 0:
+                if self._total_locked() == 0 or self._seconds_until_slot() > 0:
                     return sent
-                payload, _ = self._queue.pop(0)
+                payload = self._next_payload_locked()
+                self._cv.notify()               # a slot may free for a blocked CRITICAL
             self._post(payload)
             sent += 1
 
     def _drain_loop(self) -> None:
         while True:
             with self._cv:
-                while not self._queue:
+                while self._total_locked() == 0:
                     self._cv.wait()
                 delay = self._seconds_until_slot()
-                payload = None if delay > 0 else self._queue.pop(0)[0]
+                payload = None if delay > 0 else self._next_payload_locked()
+                if payload is not None:
+                    self._cv.notify()
             if payload is None:
                 time.sleep(min(delay, 1.0))
                 continue
@@ -214,7 +346,8 @@ class DiscordReporter:
             return client
 
     def send_to_niche(self, niche_name: str, embed: dict,
-                      critical: bool = False) -> None:
+                      critical: bool = False,
+                      priority: "MessagePriority | None" = None) -> None:
         """Route to the niche's webhook, or fall back to the system webhook
         with a niche label. Never silently drops."""
         if not self.enabled:
@@ -229,10 +362,12 @@ class DiscordReporter:
                         "webhook — message not sent: %s",
                         niche_name, embed.get("title"))
             return
-        self._client(url).enqueue({"embeds": [embed]}, critical=critical)
+        self._client(url).enqueue({"embeds": [embed]}, critical=critical,
+                                  priority=priority)
 
     def send_to_system(self, embed: dict, critical: bool = False,
-                       immediate: bool = False) -> None:
+                       immediate: bool = False,
+                       priority: "MessagePriority | None" = None) -> None:
         if not self.enabled:
             return
         url = self.system_webhook or next(iter(self.niche_webhooks.values()), "")
@@ -245,7 +380,7 @@ class DiscordReporter:
         if immediate:
             client.send_now(payload)
         else:
-            client.enqueue(payload, critical=critical)
+            client.enqueue(payload, critical=critical, priority=priority)
 
     # ------------------------------------------------------- embed helpers
     @staticmethod
@@ -364,7 +499,8 @@ class DiscordReporter:
             ("Last scan per niche", scans, False),
         ]
         self.send_to_system(self._embed("onus4 — System Pulse", fields,
-                                        WARN if tripped else INFO))
+                                        WARN if tripped else INFO),
+                            priority=MessagePriority.LOW)
 
     def niche_scan_complete(self, niche: str, stats: dict) -> None:
         """Niche channel, after every scan. One compact embed."""
@@ -382,7 +518,8 @@ class DiscordReporter:
             ("Niche exposure", f"${stats.get('niche_exposure', 0):.2f}", True),
         ]
         self.send_to_niche(niche, self._embed(
-            f"🔍 {niche} scan complete", fields, INFO, footer_niche=niche))
+            f"🔍 {niche} scan complete", fields, INFO, footer_niche=niche),
+            priority=MessagePriority.LOW)
 
     def prediction_made(self, niche: str, prediction, market, decision) -> None:
         """Niche channel, EVERY prediction (bet or pass) — the main
@@ -390,7 +527,14 @@ class DiscordReporter:
         fee math, AI reasoning paragraph, evidence used, decision."""
         if not cfg_get(self.config, "report_all_predictions", True):
             return
+        # Sprint 5: a market with no executable orderbook can't be traded —
+        # skip its PASS embed silently until liquidity appears (no "no_quotes"
+        # flood). Bets/accepts always post.
         accepted = bool(getattr(decision, "accepted", False))
+        if (not accepted
+                and cfg_get(self.config, "skip_markets_without_quotes", True)
+                and getattr(market, "mid", None) is None):
+            return
         adj = prediction.ai_adjustment
         raw = getattr(market, "raw", {}) or {}
         meta = raw.get("metadata", {}) if isinstance(raw, dict) else {}
@@ -450,9 +594,11 @@ class DiscordReporter:
 
         verb = "🎯" if accepted else "🤔"
         title = f"{verb} {niche} — {market.title}"
+        # A placed bet is CRITICAL; a prediction/PASS is HIGH (rarely dropped).
         self.send_to_niche(niche, self._embed(
             title, fields, GOOD if accepted else EDGE, footer_niche=niche),
-            critical=True)
+            priority=(MessagePriority.CRITICAL if accepted
+                      else MessagePriority.HIGH))
 
     def _decision_fields(self, decision) -> list[tuple[str, str, bool]]:
         fm = (getattr(decision, "detail", {}) or {}).get("fee_math") or {}
@@ -619,7 +765,7 @@ class DiscordReporter:
         ]
         self.send_to_system(self._embed(
             "⚠️ onus4 Suggestion — Human Action Required", fields, WARN,
-            footer_niche=niche), critical=True)
+            footer_niche=niche), priority=MessagePriority.HIGH)
 
     def calibration_update(self, niche: str, report: dict) -> None:
         """Niche channel, after the daily feedback loop — the 'is it
@@ -646,17 +792,22 @@ class DiscordReporter:
         ]
         self.send_to_niche(niche, self._embed(
             f"📊 {niche} calibration update", fields, AI, footer_niche=niche),
-            critical=True)
+            priority=MessagePriority.HIGH)
 
     # ------------------------------------------------------ discovery events
     def discovery_complete(self, niche: str, markets: list,
                            series_matched: list | None = None,
-                           newly_classified: int = 0) -> None:
-        """Niche channel. Posts after each discovery pass: which series matched
-        (with the method that matched them) and the top markets by volume."""
+                           newly_classified: int = 0,
+                           new_count: int = 0) -> None:
+        """Niche channel. ONE summary per discovery pass (Sprint 5 — no
+        per-market embeds): which series matched (with the method that matched
+        them), how many markets are new, and the top markets by volume."""
         n = len(markets)
         n_series = len(series_matched or [])
         fields: list[tuple[str, str, bool]] = []
+        if new_count:
+            fields.append(("🆕 New this pass",
+                           f"{new_count} new markets discovered", True))
 
         if series_matched:
             # Sort series by total volume, richest first.
@@ -695,7 +846,53 @@ class DiscordReporter:
 
         title = f"🔍 {niche} discovery — {n} markets across {n_series} series"
         self.send_to_niche(niche, self._embed(title, fields, INFO,
-                                              footer_niche=niche))
+                                              footer_niche=niche),
+                           priority=MessagePriority.NORMAL)
+
+    def prioritization_complete(self, niche: str, total: int,
+                                prioritized: list) -> None:
+        """Niche channel, after each prioritization pass. ONE embed: how many
+        of the discovered markets made the prediction cut, with the top few
+        listed and their one-line reasoning. Replaces the per-market flood.
+
+        ``prioritized`` is a list of PrioritizedMarket (the top-N that will be
+        predicted on)."""
+        n_pri = len(prioritized)
+        fields = [("Prioritized this cycle",
+                   f"{n_pri}/{total} markets", True)]
+        lines = []
+        for pm in prioritized[:5]:
+            m = pm.market
+            title = (getattr(m, "title", "") or getattr(m, "market_id", ""))[:55]
+            lines.append(f"{pm.rank}. \"{title}\" — score {pm.score:.2f} "
+                         f"({pm.reasoning})")
+        if lines:
+            fields.append(("Top prioritized", "\n".join(lines), False))
+        self.send_to_niche(niche, self._embed(
+            f"📋 {niche}: {n_pri}/{total} markets prioritized this cycle",
+            fields, INFO, footer_niche=niche), priority=MessagePriority.NORMAL)
+
+    def following_status(self, followed: dict, pending: list) -> None:
+        """SYSTEM channel, once per day. What the bot is actively following and
+        any data requests still pending.
+
+        ``followed`` is ``{niche: [market dicts]}``; ``pending`` is a list of
+        pending data-request rows."""
+        parts = []
+        for niche, markets in sorted(followed.items()):
+            if markets:
+                parts.append(f"{niche} ({len(markets)} markets)")
+        following_str = ", ".join(parts) or "nothing yet"
+        fields = [("👁️ Following", following_str, False)]
+        if pending:
+            pend_lines = "\n".join(
+                f"• {p.get('data_source', '?')} — {p.get('description', '')[:80]}"
+                for p in pending[:8])
+            fields.append((f"Pending data requests ({len(pending)})",
+                           pend_lines, False))
+        self.send_to_system(self._embed(
+            "👁️ onus4 — Following status", fields, INFO),
+            priority=MessagePriority.LOW)
 
     def data_wishlist(self, niche: str, item: dict, market_id: str = "",
                       prediction_time: float | None = None) -> None:
@@ -728,7 +925,7 @@ class DiscordReporter:
         ]
         self.send_to_system(self._embed(
             f"⚠️ AI suggests new data source — {niche}", fields, WARN,
-            footer_niche=niche), critical=True)
+            footer_niche=niche), priority=MessagePriority.HIGH)
 
     def niche_hourly_rollup(self, niche: str, rollup: dict) -> None:
         """Niche channel, hourly. Summarizes the last N scans so the per-scan
@@ -753,30 +950,8 @@ class DiscordReporter:
             fields.append(("Bets in flight",
                            "\n".join(f"• {b}" for b in bets[:6]), False))
         self.send_to_niche(niche, self._embed(
-            f"📋 {niche} — hourly rollup", fields, INFO, footer_niche=niche))
-
-    def new_market_found(self, niche: str, market) -> None:
-        """Niche channel. Posts only for genuinely NEW markets (first seen)."""
-        bid, ask = getattr(market, "yes_bid", None), getattr(market, "yes_ask", None)
-        price = (f"{bid:.2f} bid / {ask:.2f} ask"
-                 if bid is not None and ask is not None else "no quotes")
-        implied = f"{market.mid:.3f}" if getattr(market, "mid", None) is not None \
-            else "—"
-        meta = getattr(market, "metadata", {}) or {}
-        meta_str = ", ".join(f"{k}={v}" for k, v in meta.items()
-                             if v and k != "matched_by")[:200] or "—"
-        fields = [
-            ("Market", market.title, False),
-            ("Ticker", market.market_id, True),
-            ("Series", getattr(market, "series_ticker", "") or "—", True),
-            ("Volume", f"{getattr(market, 'volume', 0):,}", True),
-            ("Price", price, True),
-            ("Implied prob", implied, True),
-            ("Closes", market.closes_at or "—", True),
-            ("Extracted", meta_str, False),
-        ]
-        self.send_to_niche(niche, self._embed(
-            f"🆕 {niche}: new market", fields, EDGE, footer_niche=niche))
+            f"📋 {niche} — hourly rollup", fields, INFO, footer_niche=niche),
+            priority=MessagePriority.LOW)
 
     def learning_stored(self, niche: str, learning: dict) -> None:
         """Niche channel. Posts when a new structured learning is extracted."""
@@ -792,7 +967,7 @@ class DiscordReporter:
         ]
         self.send_to_niche(niche, self._embed(
             f"📚 {niche}: new learning — {learning.get('subject', '')}",
-            fields, AI, footer_niche=niche))
+            fields, AI, footer_niche=niche), priority=MessagePriority.NORMAL)
 
     def guardian_event(self, event_type: str, detail: dict) -> None:
         """SYSTEM channel, synchronous — bypasses queue and rate limiter.

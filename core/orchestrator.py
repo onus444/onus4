@@ -23,6 +23,7 @@ from data_sources.odds.kalshi_odds import KalshiOddsSource
 from data_sources.odds.polymarket_odds import PolymarketOddsSource
 from data_sources.pandascore import PandaScoreSource
 from discovery.market_discovery import DiscoveryCoordinator
+from discovery.market_prioritizer import MarketPrioritizer, _hours_to_close
 from discovery.niche_market_matcher import NicheMarketMatcher
 from edge.edge_engine import EdgeEngine
 from engine.ai_orchestrator import AIOrchestrator
@@ -79,9 +80,15 @@ class Orchestrator:
         self.ai.memory = self.memory
         self.ai.budget = self.llm_budget
         # The discovery decision lives in the coordinator, not here (wiring).
+        # Niches are handed in so the coordinator can read each one's
+        # scope_definition for the strict series-classification prompt.
         self.discovery = DiscoveryCoordinator(
             self.catalog, self.discoveries, self.memory, matcher=self.matcher,
-            reporter=self.reporter, config=config, budget=self.llm_budget)
+            reporter=self.reporter, config=config, budget=self.llm_budget,
+            niches=self.niches)
+        # Sprint 5: rank discovered markets so only the top-N per niche get the
+        # full prediction + AI researcher pipeline ("deep, not wide").
+        self.prioritizer = MarketPrioritizer(config, memory=self.memory)
         self.edge = EdgeEngine(config)
         self.guardian = Guardian(config, self.ledger, reporter=self.reporter)
         self.feedback = FeedbackLoop(self.ledger, config)
@@ -121,30 +128,13 @@ class Orchestrator:
         Returns ``{niche_name: list[DiscoveredMarket]}``. The coordinator owns
         the discovery decision (which series belong to each niche, which markets
         to claim), caches classifications in memory, and emits the
-        ``discovery_complete`` / ``new_market_found`` embeds. The orchestrator
-        just records the result so scanning knows what to price.
+        the single ``discovery_complete`` summary embed (Sprint 5 — no
+        per-market embeds). The orchestrator just records the result so scanning
+        knows what to price.
         """
         results = self.discovery.discover()
         self._discovered = {niche: res.markets for niche, res in results.items()}
         return self._discovered
-
-    def _markets_for_niche(self, niche_name: str, niche) -> list[Market]:
-        """The markets to scan for a niche: discovery-claimed Kalshi markets,
-        falling back to the legacy match_market pass only if discovery is empty
-        (catalog outage) and the fallback is enabled."""
-        if not self._discovered:
-            self._discovery_pass()
-        discovered = self._discovered.get(niche_name, [])
-        if discovered:
-            return [self._market_from_discovered(d) for d in discovered]
-        if cfg_get(self.config, "discovery_fallback_to_match", True):
-            try:
-                return [m for m in self.venue.get_markets()
-                        if niche.match_market(m)]
-            except Exception:  # noqa: BLE001
-                log.exception("scan(%s): legacy market listing fallback failed",
-                              niche_name)
-        return []
 
     def _market_from_discovered(self, d) -> Market:
         return Market(
@@ -159,6 +149,81 @@ class Orchestrator:
             raw={"discovered": True, "metadata": d.metadata,
                  "series_ticker": d.series_ticker,
                  "event_ticker": d.event_ticker},
+        )
+
+    # --------------------------------------------------------- prioritize
+    def _prioritized_markets(self, niche_name: str, niche) -> list[Market]:
+        """The markets to actually predict on this cycle: the top-N prioritized
+        discovered markets. The rest are tracked in memory (score + reason) but
+        NOT predicted on — the Sprint 5 "deep, not wide" behavior.
+
+        Falls back to the legacy match_market listing only when discovery is
+        empty (catalog outage); that path is not prioritized (it's a safety net).
+        """
+        if not self._discovered:
+            self._discovery_pass()
+        discovered = self._discovered.get(niche_name, [])
+        if not discovered:
+            return self._legacy_markets(niche_name, niche)
+
+        prioritized = self.prioritizer.prioritize(discovered, niche_name)
+        max_n = cfg_get(self.config, "max_predictions_per_cycle",
+                        {}).get(niche_name, 5)
+        min_score = cfg_get(self.config, "priority_min_score", 0.30)
+
+        top: list = []
+        for pm in prioritized:
+            predict = (len(top) < max_n and pm.score >= min_score
+                       and self._predictable(pm.market))
+            if predict:
+                top.append(pm)
+            # Track every market's priority; only predicted ones are followed.
+            try:
+                self.memory.record_priority(
+                    pm.market.market_id, niche_name, pm.score, pm.rank,
+                    pm.reasoning, predicted=predict)
+            except Exception:  # noqa: BLE001 — tracking is best-effort
+                log.exception("prioritize(%s): record_priority failed for %s",
+                              niche_name, pm.market.market_id)
+        self.reporter.prioritization_complete(niche_name, len(discovered), top)
+        log.info("prioritize(%s): %d/%d markets prioritized this cycle",
+                 niche_name, len(top), len(discovered))
+        return [self._market_from_discovered(pm.market) for pm in top]
+
+    def _predictable(self, dm) -> bool:
+        """Skip markets we can't responsibly trade: no orderbook (can't price an
+        edge) or closing too soon to research."""
+        if (cfg_get(self.config, "skip_markets_without_quotes", True)
+                and getattr(dm, "mid", None) is None):
+            return False
+        skip_hours = cfg_get(self.config, "skip_markets_closing_within_hours", 2)
+        hours = _hours_to_close(getattr(dm, "closes_at", ""), time.time())
+        if hours is not None and hours < skip_hours:
+            return False
+        return True
+
+    def _legacy_markets(self, niche_name: str, niche) -> list[Market]:
+        if cfg_get(self.config, "discovery_fallback_to_match", True):
+            try:
+                return [m for m in self.venue.get_markets()
+                        if niche.match_market(m)]
+            except Exception:  # noqa: BLE001
+                log.exception("scan(%s): legacy market listing fallback failed",
+                              niche_name)
+        return []
+
+    def _market_from_memory_row(self, row: dict) -> Market:
+        """Reconstruct a Market from a stored discovered_markets row (used when
+        re-predicting followed markets on restart)."""
+        return Market(
+            market_id=row.get("market_id", ""),
+            venue=self.venue.name,
+            title=row.get("title", ""),
+            niche_hint=row.get("category", ""),
+            close_time=_parse_close(row.get("closes_at", "")),
+            raw={"discovered": True, "metadata": row.get("metadata", {}),
+                 "series_ticker": row.get("series_ticker", ""),
+                 "event_ticker": row.get("event_ticker", "")},
         )
 
     def _remember_prediction(self, niche_name: str, market: Market,
@@ -177,6 +242,113 @@ class Orchestrator:
             "decision": "BET" if decision.accepted else "PASS",
             "pass_reason": None if decision.accepted else decision.reject_reason,
         })
+
+    # ------------------------------------------------ pause / resume (S5)
+    # Known registered data sources, in priority order, that an AI wishlist item
+    # might be asking for. We map the freeform "what" onto one of these so a
+    # restart can check whether it's now configured.
+    _KNOWN_SOURCE_HINTS = {
+        "pandascore": "pandascore", "hltv": "pandascore", "cs2": "pandascore",
+        "lichess": "lichess", "chess.com": "chesscom", "chesscom": "chesscom",
+        "fide": "lichess",
+    }
+
+    def _record_pending_request(self, market_id: str, niche: str,
+                                item: dict) -> None:
+        """Persist an AI data wishlist item as a pending request, mapping its
+        freeform name to a registered source where we can recognize one."""
+        what = str(item.get("what", "")).strip()
+        if not what:
+            return
+        low = what.lower()
+        source = next((src for hint, src in self._KNOWN_SOURCE_HINTS.items()
+                       if hint in low), what)
+        try:
+            self.memory.record_pending_data_request(
+                market_id, source, item.get("why", what) or what, niche=niche)
+        except Exception:  # noqa: BLE001 — best-effort persistence
+            log.exception("pending request persist failed for %s", market_id)
+
+    def _data_source_available(self, name: str) -> bool:
+        """A data source is 'available' if it's registered and its health check
+        passes (env var present, endpoint reachable)."""
+        from data_sources import get_source
+        source = get_source(name)
+        if source is None:
+            return False
+        try:
+            return bool(source.health_check().healthy)
+        except Exception:  # noqa: BLE001 — a flaky health check ≠ available
+            return False
+
+    def _recheck_pending_data(self) -> None:
+        """Startup flow: for each pending data request, if its source is now
+        configured, announce it and re-run predictions on the followed markets
+        that requested it. The 'bring it back on to make the same decisions'
+        behavior."""
+        if not cfg_get(self.config, "recheck_pending_data_on_startup", True):
+            return
+        pending = self.memory.get_pending_data_requests()
+        if not pending:
+            return
+        # Group by data source, re-checking each source once.
+        by_source: dict[str, list[dict]] = {}
+        for req in pending:
+            by_source.setdefault(req.get("data_source", ""), []).append(req)
+        for source, reqs in by_source.items():
+            if not source or not self._data_source_available(source):
+                continue
+            fulfilled = self.memory.mark_data_request_fulfilled(source)
+            niches = {r.get("niche", "") for r in fulfilled if r.get("niche")}
+            n_markets = len({r.get("market_id") for r in fulfilled})
+            log.info("startup: data source %s now available — re-running %d "
+                     "followed markets", source, n_markets)
+            self.reporter.ai_human_action_required(
+                next(iter(niches), "system") or "system", source,
+                f"✅ Data source [{source}] is now available — re-running "
+                f"predictions on {n_markets} followed market(s) that requested "
+                f"it.")
+            for niche_name in niches:
+                self._repredict_followed(niche_name)
+
+    def _repredict_followed(self, niche_name: str) -> None:
+        """Re-run the prediction pipeline on every currently-followed market in
+        a niche (used when a previously-missing data source becomes available)."""
+        niche = self.niches.get(niche_name)
+        if niche is None:
+            return
+        for row in self.memory.get_followed_markets(niche_name):
+            market = self._market_from_memory_row(row)
+            try:
+                prediction = self.quant.predict(niche, market)
+                if prediction is None:
+                    continue
+                prediction = self.ai.orchestrate(prediction, market,
+                                                 niche=niche, mode="researcher")
+                self.ledger.record_prediction(prediction)
+                balance = self.venue.get_balance()
+                decision = self.edge.evaluate(
+                    prediction, market, bankroll=balance.cash,
+                    remaining_market_capacity=(
+                        self.guardian.remaining_market_capacity(
+                            market.market_id)))
+                self.reporter.prediction_made(niche_name, prediction, market,
+                                              decision)
+                self._remember_prediction(niche_name, market, prediction,
+                                          decision)
+            except Exception:  # noqa: BLE001 — one market must not stop the rest
+                log.exception("re-predict failed for %s", market.market_id)
+
+    def _emit_following_status(self) -> None:
+        """Daily: what the bot is actively following + any pending data
+        requests. Posted to the system channel."""
+        followed = {name: self.memory.get_followed_markets(name)
+                    for name in self.niches}
+        pending = self.memory.get_pending_data_requests()
+        try:
+            self.reporter.following_status(followed, pending)
+        except Exception:  # noqa: BLE001 — reporting must not break the loop
+            log.exception("following_status emit failed")
 
     def _settlement_pass(self) -> None:
         try:
@@ -204,7 +376,7 @@ class Orchestrator:
                                  {"niche": niche_name, "action": "scan skipped"})
             return stats
 
-        markets = self._markets_for_niche(niche_name, niche)
+        markets = self._prioritized_markets(niche_name, niche)
         stats["markets"] = len(markets)
 
         for market in markets:
@@ -217,9 +389,16 @@ class Orchestrator:
             prediction = self.quant.predict(niche, market)
             if prediction is None:
                 continue
-            prediction = self.ai.orchestrate(prediction, market)
+            # Top-N prioritized markets get the full domain-expert researcher
+            # pass (Sprint 5). This is a market we've chosen to go deep on.
+            prediction = self.ai.orchestrate(prediction, market, niche=niche,
+                                             mode="researcher")
             self.ledger.record_prediction(prediction)
             stats["predictions"] += 1
+            # We predicted on this market → we're actively following it.
+            if self.memory.is_known(market.market_id):
+                self.memory.mark_following(
+                    market.market_id, niche_name, "predicted this cycle")
 
             adj = prediction.ai_adjustment
             if adj is not None and not adj.error:
@@ -233,6 +412,11 @@ class Orchestrator:
                             self.reporter.data_wishlist(
                                 niche_name, item, market_id=market.market_id,
                                 prediction_time=prediction.created_at)
+                            # Persist as a pending request so a restart re-checks
+                            # whether the source has since become available.
+                            if item.get("human_action_required", True):
+                                self._record_pending_request(
+                                    market.market_id, niche_name, item)
                     elif adj.human_action_description:
                         self.reporter.ai_human_action_required(
                             niche_name, market.market_id,
@@ -400,9 +584,18 @@ class Orchestrator:
         scheduler.every(3600, self._pulse, name="pulse", run_immediately=False)
         scheduler.every(3600, self._emit_rollups, name="rollup",
                         run_immediately=False)
+        # Daily following-status digest (system channel).
+        scheduler.every(24 * 3600, self._emit_following_status,
+                        name="following_status", run_immediately=False)
         mode = "LIVE" if self.venue.is_live() else "PAPER"
         log.info("onus4 starting: venue=%s mode=%s niches=%s interval=%ss",
                  self.venue.name, mode, list(self.niches), interval)
+        # Pause/resume: on startup, re-check whether any data source a followed
+        # market was waiting on is now configured, and re-predict if so.
+        try:
+            self._recheck_pending_data()
+        except Exception:  # noqa: BLE001 — startup recheck must not block the loop
+            log.exception("startup pending-data recheck failed")
         self.reporter.pulse(self._pulse_payload())
         try:
             scheduler.start(block=True)

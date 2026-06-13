@@ -31,6 +31,9 @@ from venues.base import Market
 
 log = logging.getLogger(__name__)
 
+# Generic fallback prompt. Sprint 5 (Addendum A) moves the real prompt into each
+# niche (``niche.researcher_system_prompt``) so the LLM is addressed as a domain
+# expert; this is used only when no niche prompt is available.
 _SYSTEM_PROMPT = """\
 You are the research orchestrator for a prediction-market system. A
 quantitative model has produced a calibrated probability for a market. Your
@@ -72,6 +75,9 @@ _WISHLIST_ITEM_SCHEMA = {
                             "description": "Rough expected improvement."},
         "how_to_get": {"type": "string",
                        "description": "Concrete steps to obtain it."},
+        "human_action_required": {
+            "type": "boolean",
+            "description": "True if a human must register/sign up to get this."},
     },
     "required": ["what", "why", "estimated_value", "how_to_get"],
 }
@@ -117,8 +123,12 @@ class AIOrchestrator:
         self.config = config
         self._client = None
         # Injected by the orchestrator after construction (None in unit tests).
-        self.memory = None      # MarketMemory — feeds past-market context
+        self.memory = None      # MarketMemory — feeds past-market context + cache
         self.budget = None      # LLMBudget — the credit-burn guard
+        # Optional web-search backend: callable(query:str) -> list[dict]. None
+        # by default — the tool then returns a graceful "not configured" result
+        # (still cached). Injectable so tests/operators can wire a real search.
+        self.web_search_fn = None
 
     # Lazy import/init so the whole system runs without the anthropic package
     # or an API key when ai_enabled is false.
@@ -128,9 +138,19 @@ class AIOrchestrator:
             self._client = anthropic.Anthropic()
         return self._client
 
-    def orchestrate(self, prediction: Prediction, market: Market) -> Prediction:
+    def orchestrate(self, prediction: Prediction, market: Market,
+                    niche=None, mode: str = "researcher") -> Prediction:
         """Possibly adjust/veto a prediction. Always returns the prediction
-        (mutated in place) with an AIAdjustment attached when the AI ran."""
+        (mutated in place) with an AIAdjustment attached when the AI ran.
+
+        ``mode`` is the Sprint 5 researcher gate:
+          * ``"researcher"`` — full domain-expert research pass (top-N markets).
+          * ``"skip"``        — no AI call; the quant number stands.
+
+        ``niche`` (a Niche instance) supplies the niche-specific researcher
+        prompt; when absent the generic fallback prompt is used."""
+        if mode == "skip":
+            return prediction
         if not cfg_get(self.config, "ai_enabled", False):
             return prediction
         # Budget guard: when the daily LLM cap is hit, degrade to quant-only
@@ -140,7 +160,7 @@ class AIOrchestrator:
                      getattr(market, "market_id", "?"))
             return prediction
         try:
-            adjustment = self._run(prediction, market)
+            adjustment = self._run(prediction, market, niche)
         except Exception as exc:  # noqa: BLE001 — degrade to quant-only
             log.warning("ai_orchestrator: failed for %s, using quant prob: %s",
                         getattr(market, "market_id", "?"), exc)
@@ -156,18 +176,23 @@ class AIOrchestrator:
         return prediction
 
     # ------------------------------------------------------------------
-    def _run(self, prediction: Prediction, market: Market) -> AIAdjustment:
+    def _run(self, prediction: Prediction, market: Market,
+             niche=None) -> AIAdjustment:
         client = self._get_client()
         model = cfg_get(self.config, "ai_model", "claude-opus-4-8")
         max_tokens = cfg_get(self.config, "ai_max_tokens", 2000)
         max_requests = cfg_get(self.config, "ai_max_data_requests", 4)
+        system_prompt = self._system_prompt_for(niche)
 
         tools = [self._fetch_tool_definition()]
+        if cfg_get(self.config, "ai_web_search_enabled", True):
+            tools.append(self._web_search_tool_definition())
         messages = [{"role": "user", "content": self._build_prompt(prediction, market)}]
 
         data_requests = 0
         api_calls = 0
         sources_queried: list[str] = []
+        subject = self._subject(prediction, market)
         response = None
         # Manual tool loop with a hard iteration cap — the AI's data budget
         # is part of its bounded authority.
@@ -175,7 +200,7 @@ class AIOrchestrator:
             response = client.messages.create(
                 model=model,
                 max_tokens=max_tokens,
-                system=_SYSTEM_PROMPT,
+                system=system_prompt,
                 tools=tools,
                 messages=messages,
             )
@@ -188,12 +213,18 @@ class AIOrchestrator:
                 if block.type != "tool_use":
                     continue
                 data_requests += 1
-                src = str((block.input or {}).get("source", ""))
-                if src and src not in sources_queried:
-                    sources_queried.append(src)
                 if data_requests > max_requests:
                     payload = {"error": "data request budget exhausted"}
+                elif block.name == "web_search":
+                    q = str((block.input or {}).get("query", ""))
+                    if q and f"web_search:{q}" not in sources_queried:
+                        sources_queried.append(f"web_search:{q}")
+                    payload = self._execute_web_search(
+                        prediction.niche, subject, q)
                 else:
+                    src = str((block.input or {}).get("source", ""))
+                    if src and src not in sources_queried:
+                        sources_queried.append(src)
                     payload = self._execute_fetch(block.input)
                 results.append({
                     "type": "tool_result",
@@ -211,6 +242,64 @@ class AIOrchestrator:
             self.budget.record(per * api_calls)
         return self._apply_bounds(decision, prediction, model, data_requests,
                                   sources_queried=tuple(sources_queried))
+
+    def _system_prompt_for(self, niche) -> str:
+        """The niche's domain-expert researcher prompt, or the generic fallback.
+        Honors ``ai_research_mode_enabled`` (off → generic adjuster prompt)."""
+        if (niche is not None
+                and cfg_get(self.config, "ai_research_mode_enabled", True)):
+            try:
+                prompt = niche.researcher_system_prompt
+                if prompt:
+                    return prompt
+            except Exception:  # noqa: BLE001 — fall back to generic
+                pass
+        return _SYSTEM_PROMPT
+
+    @staticmethod
+    def _web_search_tool_definition() -> dict:
+        return {
+            "name": "web_search",
+            "description": (
+                "Search the web for breaking information the quant model and "
+                "data sources can't see: withdrawals, roster changes, scandals, "
+                "recent form. Results are cached for 24h per (niche, subject, "
+                "query)."),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string",
+                              "description": "The search query."},
+                },
+                "required": ["query"],
+            },
+        }
+
+    def _execute_web_search(self, niche: str, subject: str, query: str) -> dict:
+        """Run (or serve from cache) a web search. Caches results in memory
+        keyed by (niche, subject, query) for ``web_search_cache_hours`` so repeat
+        predictions on the same subject don't re-search."""
+        if not query:
+            return {"results": [], "note": "empty query"}
+        ttl = cfg_get(self.config, "web_search_cache_hours", 24)
+        if self.memory is not None:
+            cached = self.memory.get_cached_search(niche, subject, query)
+            if cached is not None:
+                return {"results": cached, "cached": True}
+        if self.web_search_fn is None:
+            return {"results": [],
+                    "note": "web search not configured in this deployment"}
+        try:
+            results = list(self.web_search_fn(query) or [])
+        except Exception as exc:  # noqa: BLE001 — degrade gracefully
+            return {"results": [], "error": str(exc)}
+        if self.memory is not None:
+            try:
+                self.memory.cache_search(niche, subject, query, results,
+                                         ttl_hours=ttl)
+            except Exception:  # noqa: BLE001 — caching is best-effort
+                pass
+        return {"results": results, "cached": False}
 
     def _build_prompt(self, prediction: Prediction, market: Market) -> str:
         sources = {n: s.description for n, s in all_sources().items()}
@@ -386,6 +475,8 @@ class AIOrchestrator:
                 "why": str(it.get("why", ""))[:500],
                 "estimated_value": str(it.get("estimated_value", ""))[:300],
                 "how_to_get": str(it.get("how_to_get", ""))[:300],
+                "human_action_required": bool(it.get("human_action_required",
+                                                     False)),
             })
             if len(out) >= 6:
                 break

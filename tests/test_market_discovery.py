@@ -78,14 +78,14 @@ def test_chess_extracts_match_metadata(catalog, memory):
     assert match.metadata["player_b"] == "Fabiano Caruana"
 
 
-def test_chess_claims_by_category_without_series(memory):
-    # A chess market whose series ticker isn't seeded, caught by category.
+def test_chess_category_alone_does_not_claim(memory):
+    # Sprint 5 strict design: a non-allowlisted series is NOT claimed on the
+    # category alone (category auto-claim was dropped). It only enters the niche
+    # via the allowlist or LLM scope verification.
     disc = ChessDiscovery(matcher=None, memory=memory)
-    cat_only = [_market("KXMYSTERY-1", "KXMYSTERY", "Some grandmaster event",
+    cat_only = [_market("KXMYSTERY-1", "KXMYSTERY", "Some opaque event",
                         category="Chess Tournaments")]
-    claimed = disc.claim_markets(cat_only)
-    assert len(claimed) == 1
-    assert claimed[0].niche == "chess"
+    assert disc.claim_markets(cat_only) == []
 
 
 def test_chess_dedups_across_passes(catalog, memory):
@@ -102,11 +102,13 @@ def test_discovery_never_raises_on_garbage(memory):
 
 
 # -------------------------------------------------------------- esports
-def test_esports_claims_by_series_ticker(catalog, memory):
+def test_esports_claims_cs2_only(catalog, memory):
+    # Sprint 5: esports v1 is CS2-only. The CS2 series is claimed; LoL (out of
+    # scope) and weather are not.
     disc = EsportsDiscovery(matcher=None, memory=memory)
     claimed = {m.market_id for m in disc.claim_markets(catalog)}
     assert "KXCS2-IEM-NAVI" in claimed
-    assert "KXLOL-WORLDS-T1" in claimed
+    assert "KXLOL-WORLDS-T1" not in claimed   # out of scope for v1
     assert "KXWEATHER-NYC" not in claimed
 
 

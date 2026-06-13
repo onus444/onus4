@@ -26,31 +26,24 @@ log = logging.getLogger(__name__)
 
 
 class ChessDiscovery(NicheDiscovery):
-    # Series tickers known to contain chess markets (seeded from screenshot
-    # evidence; the LLM pass is the safety net if these are wrong/incomplete).
-    KNOWN_CHESS_SERIES = [
-        "KXCHESSTT",          # Titled Tuesday
-        "KXCHESSWCC",         # World Chess Championship
-        "KXCHESSWORLDCHAMPION",
-        "KXCHESSGCT",         # Grand Chess Tour
-        "KXCHESSOLYMPIAD",    # Chess Olympiad
-        "KXFIDERATING",       # FIDE Ratings
-        "KXCHESS",            # Generic chess series (prefix-matches the above)
-    ]
+    # Sprint 5: strict allowlist of chess series tickers (seeded from observed
+    # discovery output). Grows at runtime when the LLM verifies an ambiguous
+    # keyword-candidate series. No denylist — chess has no observed false
+    # positives, and keyword hints + LLM scope verification cover the rest.
+    SERIES_ALLOWLIST = {
+        "KXTITLEDTUESDAY", "KXCHESSWCC", "KXFIDERATING",
+        "KXGCT", "KXCHESSOLYMPIAD", "KXCHESS",
+        # Observed in earlier discovery runs (keep both naming conventions):
+        "KXCHESSTT", "KXCHESSWORLDCHAMPION", "KXCHESSGCT",
+    }
+    SERIES_DENYLIST: set = set()
+    KEYWORD_HINTS = ["chess", "grandmaster", "fide", "checkmate"]
 
-    # Kalshi category strings that imply chess.
-    CHESS_CATEGORIES = ["chess", "chess tournaments", "chess ratings"]
-
-    # Title terms that flag a market (or series) as chess-relevant.
+    # Title terms that flag a market (or series) as chess-relevant in the
+    # offline full-catalog fallback scan.
     _ADJACENT_TERMS = [
         "chess", "grandmaster", "fide", "checkmate", "titled tuesday",
         "candidates", "elo rating", "world champion",
-    ]
-    # Series-title keywords for the cheap series classification pass.
-    SERIES_KEYWORDS = [
-        "chess", "grandmaster", "fide", "titled tuesday", "candidates",
-        "world chess", "grand chess tour", "olympiad", "grand swiss",
-        "carlsen", "nakamura",
     ]
     # Well-known players whose surname in a title is strong chess evidence.
     _KNOWN_PLAYERS = [
@@ -80,30 +73,18 @@ class ChessDiscovery(NicheDiscovery):
     def __init__(self, matcher=None, memory=None) -> None:
         self.matcher = matcher
         self.memory = memory
+        # Instance-local copies so the coordinator can grow the running
+        # allowlist without leaking into the class (or other instances/tests).
+        self.SERIES_ALLOWLIST = set(type(self).SERIES_ALLOWLIST)
+        self.SERIES_DENYLIST = set(type(self).SERIES_DENYLIST)
 
     @property
     def niche_name(self) -> str:
         return "chess"
 
     # ---------------------------------------------------- series-first API
-    def classify_series_cheap(self, series: dict) -> tuple[Optional[str], str, str]:
-        """Cheap (zero-LLM) series classification. Returns
-        ``(classification, method, reasoning)`` where ``classification`` is
-        ``"match"`` when a heuristic fires, else ``None`` (ambiguous → LLM).
-
-        We never assert ``"no_match"`` cheaply — only the LLM does that, so a
-        chess series with an unfamiliar ticker/title isn't silently dropped."""
-        ticker = (series.get("series_ticker") or "").upper()
-        title = (series.get("title") or "").lower()
-        cat = (series.get("category") or "").lower()
-        if ticker and any(ticker.startswith(s) for s in self.KNOWN_CHESS_SERIES):
-            return ("match", "keyword",
-                    f"ticker {ticker} matches a known chess series prefix")
-        if cat in self.CHESS_CATEGORIES:
-            return ("match", "category", f"series category {cat!r} is chess")
-        if any(k in title for k in self.SERIES_KEYWORDS):
-            return ("match", "keyword", "series title contains a chess keyword")
-        return (None, "", "")
+    # ``classify_series_cheap`` is inherited from NicheDiscovery and works off
+    # SERIES_ALLOWLIST / SERIES_DENYLIST / KEYWORD_HINTS declared above.
 
     def claim_series_markets(self, markets: list[dict]) -> list[DiscoveredMarket]:
         """Turn the markets of an already-matched chess series into
@@ -122,41 +103,39 @@ class ChessDiscovery(NicheDiscovery):
 
     # ------------------------------------------------------------- claim
     def claim_markets(self, all_markets: list[dict]) -> list[DiscoveredMarket]:
+        """Full-catalog fallback scan (used only when series-first discovery
+        comes back empty, e.g. a catalog outage). Respects the allow/deny lists:
+        allowlisted series are claimed; denylisted series are skipped; the
+        keyword/regex pass is the offline safety net for the remainder."""
         claimed: dict[str, DiscoveredMarket] = {}
         try:
             self._pass_series(all_markets, claimed)
-            self._pass_category(all_markets, claimed)
             self._pass_keyword(all_markets, claimed)
         except Exception:  # noqa: BLE001 — discovery must never crash a scan
             log.exception("chess discovery: claim_markets failed")
         return list(claimed.values())
 
+    def _series_ok(self, series: str) -> bool:
+        """True if a series ticker is allowlisted and not denylisted."""
+        s = (series or "").upper()
+        return bool(s) and s in self.SERIES_ALLOWLIST and s not in self.SERIES_DENYLIST
+
     def _pass_series(self, markets: list[dict],
                      claimed: dict[str, DiscoveredMarket]) -> None:
         for m in markets:
-            series = (m.get("series_ticker", "") or "").upper()
-            if not series:
-                continue
-            if any(series.startswith(s) for s in self.KNOWN_CHESS_SERIES):
-                self._claim(m, claimed)
-
-    def _pass_category(self, markets: list[dict],
-                       claimed: dict[str, DiscoveredMarket]) -> None:
-        for m in markets:
-            if m.get("ticker") in claimed:
-                continue
-            if (m.get("category", "") or "").lower() in self.CHESS_CATEGORIES:
+            if self._series_ok(m.get("series_ticker", "")):
                 self._claim(m, claimed)
 
     def _pass_keyword(self, markets: list[dict],
                       claimed: dict[str, DiscoveredMarket]) -> None:
         """Zero-LLM keyword/regex pass: a market with a chess-adjacent title or
-        a known player that regex can parse is claimed. The series-first path
-        (``classify_series_cheap`` + LLM) handles fuzzy cases; this is the
-        offline safety net for the full-catalog fallback scan."""
+        a known player that regex can parse is claimed. Denylisted series are
+        never claimed here. This is the offline safety net for the fallback."""
         for m in markets:
             ticker = m.get("ticker", "")
             if not ticker or ticker in claimed:
+                continue
+            if (m.get("series_ticker", "") or "").upper() in self.SERIES_DENYLIST:
                 continue
             text = f"{m.get('title', '')} {m.get('subtitle', '')}".lower()
             if not (any(t in text for t in self._ADJACENT_TERMS)

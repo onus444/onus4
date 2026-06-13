@@ -21,45 +21,25 @@ log = logging.getLogger(__name__)
 
 
 class EsportsDiscovery(NicheDiscovery):
-    KNOWN_ESPORTS_SERIES = [
-        "KXCS2",      # Counter-Strike 2
-        "KXCSGO",
-        "KXLOL",      # League of Legends
-        "KXVAL",      # Valorant
-        "KXVALORANT",
-        "KXCOD",      # Call of Duty
-        "KXOW",       # Overwatch
-        "KXDOTA",     # Dota 2
-        "KXESPORTS",
-    ]
-
-    ESPORTS_CATEGORIES = ["esports", "gaming"]
-
-    # Canonical game titles + the title substrings that map to each.
-    _GAME_ALIASES = {
-        "CS2": ["cs2", "counter-strike", "counter strike", "csgo", "cs:go"],
-        "League of Legends": ["league of legends", "lol ", " lol", "worlds",
-                              "lck", "lpl", "lec"],
-        "Valorant": ["valorant", "vct"],
-        "Call of Duty": ["call of duty", "cod ", "cdl"],
-        "Overwatch": ["overwatch", "owl"],
-        "Dota 2": ["dota", "the international"],
+    # Sprint 5: esports v1 is SCOPED TO CS2 ONLY. The allowlist holds CS2 series
+    # tickers; the denylist confirms the false positives from the live run plus
+    # the other-game series that are out of scope until they get dedicated data
+    # sources. New CS2 series graduate onto the allowlist via LLM verification.
+    SERIES_ALLOWLIST = {
+        "KXCS2GAME", "KXCS2MAP", "KXCS2",
     }
+    SERIES_DENYLIST = {
+        # Confirmed false positives from the last run:
+        "KXCODINGMODEL", "KXTESLASEMI", "KXCODEAI", "KXESPORTSTEST",
+        "KXEWCLEAGUEOFLEGENDS",   # featured at an event, not actual matches
+        # League/Valorant/Dota/CoD/OW series — out of scope for v1:
+        "KXLOLGAME", "KXVALORANT", "KXDOTA2GAME", "KXCODGAME", "KXOVERWATCH",
+    }
+    KEYWORD_HINTS = ["cs2", "counter-strike", "counterstrike"]
 
-    _ADJACENT_TERMS = [
-        "esports", "iem", "blast", "esl", "major", "tournament", "lan",
-    ]
-    # Series-title keywords for the cheap series classification pass.
-    SERIES_KEYWORDS = [
-        "esports", "counter-strike", "counter strike", "cs2", "csgo",
-        "league of legends", "valorant", "call of duty", "overwatch", "dota",
-        "iem", "blast", "esl", "vct", "lck", "lpl", "worlds",
-    ]
-    _KNOWN_TEAMS = [
-        "navi", "natus vincere", "vitality", "faze", "spirit", "mouz", "g2",
-        "heroic", "liquid", "cloud9", "fnatic", "t1", "geng", "sentinels",
-        "loud", "astralis", "nip",
-    ]
+    # Title substrings that identify a CS2 market in the offline fallback scan.
+    _CS2_ALIASES = ["cs2", "counter-strike", "counter strike", "counterstrike",
+                    "csgo", "cs:go"]
 
     # "NaVi vs G2", "G2 to beat FaZe"
     _VS_RE = re.compile(
@@ -70,29 +50,18 @@ class EsportsDiscovery(NicheDiscovery):
     def __init__(self, matcher=None, memory=None) -> None:
         self.matcher = matcher
         self.memory = memory
+        # Instance-local copies so the running allowlist can grow without
+        # leaking across instances/tests.
+        self.SERIES_ALLOWLIST = set(type(self).SERIES_ALLOWLIST)
+        self.SERIES_DENYLIST = set(type(self).SERIES_DENYLIST)
 
     @property
     def niche_name(self) -> str:
         return "esports"
 
     # ---------------------------------------------------- series-first API
-    def classify_series_cheap(self, series: dict) -> tuple[Optional[str], str, str]:
-        """Cheap (zero-LLM) series classification: known ticker prefix →
-        category → title keyword. Returns ``("match", method, reasoning)`` or
-        ``(None, "", "")`` when ambiguous (the LLM decides)."""
-        ticker = (series.get("series_ticker") or "").upper()
-        title = (series.get("title") or "").lower()
-        cat = (series.get("category") or "").lower()
-        if ticker and any(ticker.startswith(s)
-                          for s in self.KNOWN_ESPORTS_SERIES):
-            return ("match", "keyword",
-                    f"ticker {ticker} matches a known esports series prefix")
-        if cat in self.ESPORTS_CATEGORIES:
-            return ("match", "category", f"series category {cat!r} is esports")
-        if any(k in title for k in self.SERIES_KEYWORDS):
-            return ("match", "keyword",
-                    "series title contains an esports keyword")
-        return (None, "", "")
+    # ``classify_series_cheap`` is inherited from NicheDiscovery and works off
+    # SERIES_ALLOWLIST / SERIES_DENYLIST / KEYWORD_HINTS declared above.
 
     def claim_series_markets(self, markets: list[dict]) -> list[DiscoveredMarket]:
         """Turn the markets of an already-matched esports series into
@@ -110,41 +79,38 @@ class EsportsDiscovery(NicheDiscovery):
 
     # ------------------------------------------------------------- claim
     def claim_markets(self, all_markets: list[dict]) -> list[DiscoveredMarket]:
+        """Full-catalog fallback scan (used only when series-first discovery is
+        empty). CS2-only: allowlisted series are claimed, denylisted series are
+        skipped, and the keyword pass only claims markets that look like CS2."""
         claimed: dict[str, DiscoveredMarket] = {}
         try:
             self._pass_series(all_markets, claimed)
-            self._pass_category(all_markets, claimed)
             self._pass_keyword(all_markets, claimed)
         except Exception:  # noqa: BLE001 — discovery must never crash a scan
             log.exception("esports discovery: claim_markets failed")
         return list(claimed.values())
 
+    def _series_ok(self, series: str) -> bool:
+        s = (series or "").upper()
+        return bool(s) and s in self.SERIES_ALLOWLIST and s not in self.SERIES_DENYLIST
+
     def _pass_series(self, markets, claimed) -> None:
         for m in markets:
-            series = (m.get("series_ticker", "") or "").upper()
-            if series and any(series.startswith(s)
-                              for s in self.KNOWN_ESPORTS_SERIES):
-                self._claim(m, claimed)
-
-    def _pass_category(self, markets, claimed) -> None:
-        for m in markets:
-            if m.get("ticker") in claimed:
-                continue
-            if (m.get("category", "") or "").lower() in self.ESPORTS_CATEGORIES:
+            if self._series_ok(m.get("series_ticker", "")):
                 self._claim(m, claimed)
 
     def _pass_keyword(self, markets, claimed) -> None:
-        """Zero-LLM keyword/regex pass for the full-catalog fallback scan."""
+        """Zero-LLM keyword/regex pass for the fallback scan. CS2-only: a market
+        is claimed only if it references CS2 (or a known CS2 team alongside a
+        CS2/LAN context) and isn't under a denylisted series."""
         for m in markets:
             ticker = m.get("ticker", "")
             if not ticker or ticker in claimed:
                 continue
+            if (m.get("series_ticker", "") or "").upper() in self.SERIES_DENYLIST:
+                continue
             text = f"{m.get('title', '')} {m.get('subtitle', '')}".lower()
-            game_hit = any(alias in text
-                           for aliases in self._GAME_ALIASES.values()
-                           for alias in aliases)
-            if not (game_hit or any(t in text for t in self._ADJACENT_TERMS)
-                    or any(t in text for t in self._KNOWN_TEAMS)):
+            if not any(alias in text for alias in self._CS2_ALIASES):
                 continue
             meta = self.extract_metadata(m)
             if meta is not None:
@@ -158,7 +124,8 @@ class EsportsDiscovery(NicheDiscovery):
         if not text:
             return None
 
-        game = self._game_title(text)
+        # v1 is CS2-only: the game is always CS2 for a claimed esports market.
+        game = "CS2"
         m = self._VS_RE.search(text)
         if m:
             a = _clean_team(m.group(1))
@@ -167,17 +134,8 @@ class EsportsDiscovery(NicheDiscovery):
                 return {"match_type": "match_winner", "team_a": a, "team_b": b,
                         "game": game, "tournament": None, "matched_by": "regex"}
 
-        if game:
-            return {"match_type": "other", "team_a": None, "team_b": None,
-                    "game": game, "tournament": None, "matched_by": "regex"}
-        return None
-
-    def _game_title(self, text: str) -> Optional[str]:
-        low = text.lower()
-        for game, aliases in self._GAME_ALIASES.items():
-            if any(alias in low for alias in aliases):
-                return game
-        return None
+        return {"match_type": "other", "team_a": None, "team_b": None,
+                "game": game, "tournament": None, "matched_by": "regex"}
 
     # ----------------------------------------------------------- helpers
     def _claim(self, m: dict, claimed: dict[str, DiscoveredMarket],

@@ -75,22 +75,53 @@ def test_disabled_reporter_sends_nothing(config, posts):
 
 
 # ----------------------------------------------------------- queue policy
-def test_overflow_drops_oldest_noncritical_never_a_bet(posts):
+def test_overflow_drops_lowest_priority_never_a_bet(posts):
+    # Sprint 5: under saturation the LOWEST-priority message is shed; a CRITICAL
+    # bet bumps a NORMAL message rather than the reverse.
     client = _WebhookClient("u", max_queue=3, autostart=False)
-    client.enqueue({"id": "pulse1"}, critical=False)
-    client.enqueue({"id": "bet1"}, critical=True)
-    client.enqueue({"id": "pulse2"}, critical=False)
-    client.enqueue({"id": "bet2"}, critical=True)       # drops pulse1
-    client.enqueue({"id": "settlement"}, critical=True)  # drops pulse2
-    ids = [p["id"] for p, _ in client._queue]
+    client.enqueue({"id": "pulse1"}, critical=False)     # NORMAL
+    client.enqueue({"id": "bet1"}, critical=True)        # CRITICAL
+    client.enqueue({"id": "pulse2"}, critical=False)     # NORMAL
+    client.enqueue({"id": "bet2"}, critical=True)        # drops pulse1 (NORMAL)
+    client.enqueue({"id": "settlement"}, critical=True)  # drops pulse2 (NORMAL)
+    # Drain order is priority-first: the three criticals, no pulses left.
+    ids = [p["id"] for p in client._queue]
     assert ids == ["bet1", "bet2", "settlement"]
 
 
+def test_critical_bumps_low_under_saturation(posts):
+    from reporting.discord_reporter import MessagePriority
+    client = _WebhookClient("u", max_queue=2, autostart=False, block_timeout=0.0)
+    client.enqueue({"id": "low1"}, priority=MessagePriority.LOW)
+    client.enqueue({"id": "low2"}, priority=MessagePriority.LOW)
+    # Queue is saturated with LOW; a CRITICAL must bump the oldest LOW.
+    client.enqueue({"id": "bet1"}, critical=True)
+    ids = [p["id"] for p in client._queue]
+    assert "bet1" in ids
+    assert "low1" not in ids            # the LOW was dropped first
+    assert ids[0] == "bet1"             # critical drains first
+
+
 def test_overflow_with_only_critical_keeps_all(posts):
-    client = _WebhookClient("u", max_queue=2, autostart=False)
+    # No less-important message to shed: a CRITICAL is never dropped, the bound
+    # is exceeded instead (block_timeout=0 keeps the test instant).
+    client = _WebhookClient("u", max_queue=2, autostart=False, block_timeout=0.0)
     for i in range(4):
         client.enqueue({"id": f"bet{i}"}, critical=True)
-    assert len(client._queue) == 4      # bound exceeded rather than drop a bet
+    assert len(client._queue) == 4
+
+
+def test_burst_warning_throttled_to_once_per_minute(posts, caplog):
+    import logging
+    from reporting.discord_reporter import MessagePriority
+    client = _WebhookClient("u", max_queue=2, autostart=False, block_timeout=0.0)
+    client.enqueue({"id": "n1"}, priority=MessagePriority.NORMAL)
+    client.enqueue({"id": "n2"}, priority=MessagePriority.NORMAL)
+    with caplog.at_level(logging.WARNING, logger="reporting.discord_reporter"):
+        for i in range(20):            # a burst of dropped NORMAL messages
+            client.enqueue({"id": f"drop{i}"}, priority=MessagePriority.NORMAL)
+    drops = [r for r in caplog.records if "dropped" in r.getMessage()]
+    assert len(drops) == 1             # at most one warning per minute
 
 
 # ----------------------------------------------------------- rate limiting

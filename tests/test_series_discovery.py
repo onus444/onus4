@@ -49,46 +49,58 @@ def test_get_classified_series_filters_by_verdict(memory):
 
 
 # -------------------------------------------------- cheap classification
-def test_chess_cheap_classify_known_prefix():
+# Sprint 5: classify_series_cheap returns "match" (allowlist), "no_match"
+# (denylist), "hint" (keyword candidate → LLM), or None (skip silently).
+def test_chess_cheap_classify_allowlist():
     disc = ChessDiscovery()
     cls, method, _ = disc.classify_series_cheap(
         {"series_ticker": "KXCHESSTT", "title": "Titled Tuesday"})
     assert cls == "match"
+    assert method == "allowlist"
+
+
+def test_chess_cheap_classify_keyword_is_hint_not_match():
+    # A chess keyword no longer claims directly — it queues the series for LLM
+    # scope verification.
+    disc = ChessDiscovery()
+    cls, method, _ = disc.classify_series_cheap(
+        {"series_ticker": "KXZZZ", "title": "Some Grandmaster Showdown"})
+    assert cls == "hint"
     assert method == "keyword"
 
 
-def test_chess_cheap_classify_category():
-    disc = ChessDiscovery()
-    cls, method, _ = disc.classify_series_cheap(
-        {"series_ticker": "KXMYSTERY", "title": "Some Event",
-         "category": "Chess"})
-    assert cls == "match"
-    assert method == "category"
-
-
-def test_chess_cheap_classify_keyword_title():
-    disc = ChessDiscovery()
-    cls, method, _ = disc.classify_series_cheap(
-        {"series_ticker": "KXZZZ", "title": "Grand Chess Tour 2026"})
-    assert cls == "match"
-    assert method == "keyword"
-
-
-def test_chess_cheap_classify_ambiguous_is_none():
+def test_chess_cheap_classify_unrelated_is_none():
     disc = ChessDiscovery()
     cls, _, _ = disc.classify_series_cheap(
         {"series_ticker": "KXNBA", "title": "NBA Finals", "category": "Sports"})
     assert cls is None
 
 
-def test_esports_cheap_classify():
+def test_esports_cheap_classify_cs2_only():
     disc = EsportsDiscovery()
+    # CS2 allowlist → match.
     assert disc.classify_series_cheap(
         {"series_ticker": "KXCS2", "title": "CS2 Major"})[0] == "match"
+    # CS2 keyword on an unknown ticker → hint (LLM verifies scope).
     assert disc.classify_series_cheap(
-        {"series_ticker": "KXVCT", "title": "Valorant Champions"})[0] == "match"
+        {"series_ticker": "KXZZZ", "title": "Counter-Strike showdown"})[0] == "hint"
+    # Out-of-scope game series → denylist → no_match.
+    assert disc.classify_series_cheap(
+        {"series_ticker": "KXVALORANT", "title": "Valorant Champions"})[0] == "no_match"
+    # Unrelated → None.
     assert disc.classify_series_cheap(
         {"series_ticker": "KXWEATHER", "title": "Rain in NYC"})[0] is None
+
+
+def test_esports_denylist_blocks_false_positives():
+    # The confirmed false positives are skipped even though a keyword could
+    # otherwise pull them in.
+    disc = EsportsDiscovery()
+    for tk in ("KXCODINGMODEL", "KXTESLASEMI", "KXESPORTSTEST"):
+        cls, method, _ = disc.classify_series_cheap(
+            {"series_ticker": tk, "title": "CS2 best coding counter-strike model"})
+        assert cls == "no_match"
+        assert method == "denylist"
 
 
 # ----------------------------------------------------- the coordinator
@@ -119,8 +131,10 @@ class FakeMatcher:
     def enabled(self):
         return self._enabled
 
-    def classify_series(self, niche_name, series, budget=None):
+    def classify_series(self, niche_name, series, budget=None,
+                        scope_definition=None):
         self.calls += 1
+        self.scope_seen = scope_definition
         self.seen.append([s["series_ticker"] for s in series])
         out = []
         for s in series:
@@ -136,11 +150,8 @@ class FakeReporter:
         self.new_markets = []
 
     def discovery_complete(self, niche, markets, series_matched=None,
-                           newly_classified=0):
+                           newly_classified=0, new_count=0):
         self.discoveries.append((niche, markets, series_matched, newly_classified))
-
-    def new_market_found(self, niche, market):
-        self.new_markets.append((niche, market.market_id))
 
 
 def _mkt(ticker, series, title, volume=1000):
@@ -153,13 +164,13 @@ def _mkt(ticker, series, title, volume=1000):
 def _coord(config, memory, matcher, reporter):
     series = [
         {"series_ticker": "KXCHESSTT", "title": "Titled Tuesday",
-         "category": "Chess"},                          # cheap match (prefix)
+         "category": "Chess"},                          # allowlist match
         {"series_ticker": "KXGCT", "title": "Grand Chess Tour",
-         "category": ""},                               # cheap match (keyword)
-        {"series_ticker": "KXMYSTERY", "title": "Mystery Cup",
-         "category": ""},                               # ambiguous → LLM
+         "category": ""},                               # allowlist match
+        {"series_ticker": "KXMYSTERY", "title": "Mystery Chess Cup",
+         "category": ""},                               # keyword hint → LLM
         {"series_ticker": "KXNBA", "title": "NBA Finals",
-         "category": "Sports"},                         # ambiguous → LLM no_match
+         "category": "Sports"},                         # no keyword → skipped
     ]
     markets = {
         "KXCHESSTT": [_mkt("KXCHESSTT-1", "KXCHESSTT",
@@ -180,8 +191,6 @@ def test_coordinator_series_first_flow(config):
     matcher = FakeMatcher({
         "KXMYSTERY": {"is_match": True, "confidence": 0.94,
                       "reasoning": "Carlsen vs Firouzja is chess"},
-        "KXNBA": {"is_match": False, "confidence": 0.99,
-                  "reasoning": "basketball"},
     })
     reporter = FakeReporter()
     coord, catalog = _coord(config, memory, matcher, reporter)
@@ -189,36 +198,38 @@ def test_coordinator_series_first_flow(config):
     results = coord.discover()
     chess = results["chess"]
 
-    # Two cheap matches + one LLM match = 3 matched series, 3 markets.
+    # Two allowlist matches + one LLM-verified hint = 3 matched series.
     assert {sm.series_ticker for sm in chess.series_matched} == {
         "KXCHESSTT", "KXGCT", "KXMYSTERY"}
     assert {m.market_id for m in chess.markets} == {
         "KXCHESSTT-1", "KXGCT-1", "KXMYSTERY-1"}
-    # Only ONE LLM batch call (the ambiguous remainder), not one per series.
+    # Only the keyword hint reached the LLM — NOT the unrelated KXNBA series.
     assert matcher.calls == 1
-    assert sorted(matcher.seen[0]) == ["KXMYSTERY", "KXNBA"]
-    # Both LLM verdicts cached (match AND no_match).
+    assert matcher.seen[0] == ["KXMYSTERY"]
     assert memory.get_series_classification("KXMYSTERY", "chess")["classification"] == "match"
-    assert memory.get_series_classification("KXNBA", "chess")["classification"] == "no_match"
-    assert chess.newly_classified == 2
+    # KXNBA was skipped silently — never sent to the LLM, not cached.
+    assert memory.get_series_classification("KXNBA", "chess") is None
+    assert chess.newly_classified == 1
     memory.close()
 
 
-def test_coordinator_second_run_makes_zero_llm_calls(config):
+def test_coordinator_verified_hint_joins_allowlist(config):
+    """An LLM-verified hint is added to the running allowlist so the next cycle
+    claims it for free (zero LLM calls)."""
     config.ai_enabled = True
     memory = MarketMemory(":memory:")
     matcher = FakeMatcher({
         "KXMYSTERY": {"is_match": True, "confidence": 0.94, "reasoning": "x"},
-        "KXNBA": {"is_match": False, "confidence": 0.99, "reasoning": "y"},
     })
     reporter = FakeReporter()
-    coord, catalog = _coord(config, memory, matcher, reporter)
+    coord, _ = _coord(config, memory, matcher, reporter)
 
     coord.discover()
     assert matcher.calls == 1
-    # Second run: every series is cached → ZERO LLM calls.
+    # Second run: KXMYSTERY is cached AND on the running allowlist → ZERO calls.
     coord.discover()
-    assert matcher.calls == 1   # unchanged
+    assert matcher.calls == 1
+    assert "KXMYSTERY" in coord.discoveries["chess"].SERIES_ALLOWLIST
     memory.close()
 
 
@@ -230,7 +241,7 @@ def test_coordinator_degrades_without_llm(config):
     coord, _ = _coord(config, memory, matcher, reporter)
 
     chess = coord.discover()["chess"]
-    # Cheap matches still work; ambiguous series simply aren't classified.
+    # Allowlist matches still work; the keyword hint simply isn't classified.
     assert {sm.series_ticker for sm in chess.series_matched} == {
         "KXCHESSTT", "KXGCT"}
     assert matcher.calls == 0

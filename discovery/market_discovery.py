@@ -57,7 +57,24 @@ class NicheDiscovery(ABC):
     Each niche implements this to claim markets from the catalog. Single
     responsibility: given a list of raw Kalshi market dicts, return the ones
     this niche can predict, with metadata extracted.
+
+    Sprint 5 — strict allowlists (the false-positive fix). The old "any keyword
+    hit claims the market" pass was too generous: it let KXCODINGMODEL and
+    KXTESLASEMI into esports. The niche now grows ONLY through verified
+    classification:
+
+      * ``SERIES_ALLOWLIST`` — series tickers that ARE this niche. Claimed
+        immediately, no LLM. Seeded from observed data; grown at runtime when
+        the LLM verifies an ambiguous series.
+      * ``SERIES_DENYLIST`` — series that look related but aren't. Skipped
+        outright, even if a keyword matches.
+      * ``KEYWORD_HINTS`` — terms that make a series a *candidate* for LLM
+        verification. They never claim a market directly.
     """
+
+    SERIES_ALLOWLIST: set[str] = set()
+    SERIES_DENYLIST: set[str] = set()
+    KEYWORD_HINTS: list[str] = []
 
     @property
     @abstractmethod
@@ -91,14 +108,33 @@ class NicheDiscovery(ABC):
     # Concrete defaults are provided so a minimal niche still works; the
     # bundled niches override both with sharper heuristics.
     def classify_series_cheap(self, series: dict) -> tuple[Optional[str], str, str]:
-        """Cheap, zero-LLM series classification.
+        """Cheap, zero-LLM series triage against the allow/deny/hint lists.
 
-        Returns ``(classification, method, reasoning)``. ``classification`` is
-        ``"match"`` when a heuristic is confident, otherwise ``None`` (the
-        series is ambiguous and goes to the LLM batch). Never returns
-        ``"no_match"`` cheaply — only the LLM rules a series out, so an
-        unfamiliar-but-relevant series isn't silently dropped. Default: all
-        series ambiguous."""
+        Returns ``(verdict, method, reasoning)`` where ``verdict`` is one of:
+
+          * ``"match"``    — on the allowlist; claim immediately.
+          * ``"no_match"`` — on the denylist; skip and cache the rejection.
+          * ``"hint"``     — a keyword candidate; queue for LLM verification.
+          * ``None``       — unrelated; skip silently (NOT sent to the LLM).
+
+        Denylist beats allowlist beats keyword, so a denylisted ticker is
+        skipped even when its title contains a hint. This is the core
+        false-positive fix: only allowlisted series claim without the LLM, and
+        only keyword candidates ever reach the LLM."""
+        ticker = (series.get("series_ticker") or "").strip().upper()
+        text = (f"{series.get('title', '')} {series.get('category', '')}"
+                ).lower()
+        if ticker and ticker in self.SERIES_DENYLIST:
+            return ("no_match", "denylist",
+                    f"{ticker} is on the {self.niche_name} denylist")
+        if ticker and ticker in self.SERIES_ALLOWLIST:
+            return ("match", "allowlist",
+                    f"{ticker} is on the {self.niche_name} allowlist")
+        hint = next((k for k in self.KEYWORD_HINTS
+                     if k in text or k in ticker.lower()), None)
+        if hint:
+            return ("hint", "keyword",
+                    f"contains hint {hint!r} — needs LLM scope verification")
         return (None, "", "")
 
     def claim_series_markets(self, markets: list[dict]) -> list[DiscoveredMarket]:
@@ -177,7 +213,7 @@ class DiscoveryCoordinator:
     """
 
     def __init__(self, catalog, discoveries: dict, memory, matcher=None,
-                 reporter=None, config=None, budget=None) -> None:
+                 reporter=None, config=None, budget=None, niches=None) -> None:
         self.catalog = catalog
         self.discoveries = discoveries
         self.memory = memory
@@ -185,6 +221,9 @@ class DiscoveryCoordinator:
         self.reporter = reporter
         self.config = config
         self.budget = budget
+        # Niche instances (optional) — used only to read each niche's
+        # ``scope_definition`` for the strict series-classification prompt.
+        self.niches = niches or {}
 
     def discover(self) -> dict[str, "DiscoveryResult"]:
         """Run discovery for every niche. Returns ``{niche: DiscoveryResult}``.
@@ -214,9 +253,30 @@ class DiscoveryCoordinator:
         ambiguous: list[dict] = []
         threshold = cfg_get(self.config, "llm_match_confidence_threshold", 0.85)
 
+        # Strict allow/deny/hint flow (Sprint 5):
+        #   denylist → skip   ·   allowlist → claim   ·   memory → use cached
+        #   keyword hint → LLM queue   ·   everything else → skip silently
         for s in series:
             ticker = (s.get("series_ticker") or "").strip()
             if not ticker:
+                continue
+            cls, method, reasoning = disc.classify_series_cheap(s)
+            # Code-level allow/deny lists OVERRIDE memory (they're the source of
+            # truth; memory is only consulted for the keyword-discovered grey
+            # zone).
+            if cls == "no_match":
+                self.memory.set_series_classification(
+                    ticker, niche_name, "no_match", 1.0, method, reasoning,
+                    s.get("title", ""), s.get("category", ""))
+                continue
+            if cls == "match":
+                self.memory.set_series_classification(
+                    ticker, niche_name, "match", 1.0, method, reasoning,
+                    s.get("title", ""), s.get("category", ""))
+                matched.append(SeriesMatch(
+                    series_ticker=ticker, title=s.get("title", ""),
+                    category=s.get("category", ""), method=method,
+                    confidence=1.0, reasoning=reasoning))
                 continue
             cached = self.memory.get_series_classification(ticker, niche_name)
             if cached is not None:
@@ -228,20 +288,12 @@ class DiscoveryCoordinator:
                         confidence=cached.get("confidence"),
                         reasoning=cached.get("reasoning", "")))
                 continue
-            cls, method, reasoning = disc.classify_series_cheap(s)
-            if cls == "match":
-                self.memory.set_series_classification(
-                    ticker, niche_name, "match", 1.0, method, reasoning,
-                    s.get("title", ""), s.get("category", ""))
-                matched.append(SeriesMatch(
-                    series_ticker=ticker, title=s.get("title", ""),
-                    category=s.get("category", ""), method=method,
-                    confidence=1.0, reasoning=reasoning))
-            else:
+            if cls == "hint":
                 ambiguous.append(s)
+            # cls is None → unrelated, skip silently (never reaches the LLM).
 
         newly = self._classify_ambiguous(niche_name, ambiguous, matched,
-                                         threshold)
+                                         threshold, disc)
 
         # Fetch markets for every matched series (the only catalog enumeration).
         all_markets: list = []
@@ -263,17 +315,24 @@ class DiscoveryCoordinator:
                                series_matched=matched, newly_classified=newly)
 
     def _classify_ambiguous(self, niche_name: str, ambiguous: list[dict],
-                            matched: list[SeriesMatch], threshold: float) -> int:
-        """One LLM batch over the ambiguous series; cache every verdict."""
+                            matched: list[SeriesMatch], threshold: float,
+                            disc=None) -> int:
+        """One LLM batch over the keyword-candidate series; cache every verdict.
+
+        The matcher is handed this niche's ``scope_definition`` so it asks the
+        strict, scope-aware question (CS2-only, etc.). A verified match is added
+        to the running ``SERIES_ALLOWLIST`` so future cycles claim it for free."""
         if not ambiguous or self.matcher is None or not self.matcher.enabled:
             return 0
         compact = [{"series_ticker": s.get("series_ticker"),
                     "title": s.get("title", ""),
                     "category": s.get("category", "")} for s in ambiguous]
         by_ticker = {s.get("series_ticker"): s for s in ambiguous}
+        scope = self._scope_for(niche_name)
         newly = 0
         for r in self.matcher.classify_series(niche_name, compact,
-                                              budget=self.budget):
+                                              budget=self.budget,
+                                              scope_definition=scope):
             tk = r.get("series_ticker")
             s = by_ticker.get(tk)
             if s is None:
@@ -286,20 +345,37 @@ class DiscoveryCoordinator:
                 s.get("title", ""), s.get("category", ""))
             newly += 1
             if is_match:
+                # Grow the running allowlist so we never re-LLM this series.
+                if disc is not None and tk:
+                    disc.SERIES_ALLOWLIST.add(tk.strip().upper())
                 matched.append(SeriesMatch(
                     series_ticker=tk, title=s.get("title", ""),
                     category=s.get("category", ""), method="llm",
                     confidence=conf, reasoning=r.get("reasoning", "")))
         return newly
 
+    def _scope_for(self, niche_name: str) -> Optional[str]:
+        """The niche's scope statement for the strict classification prompt."""
+        niche = self.niches.get(niche_name)
+        if niche is None:
+            return None
+        try:
+            return niche.scope_definition
+        except Exception:  # noqa: BLE001 — scope is best-effort enrichment
+            return None
+
     def _persist_and_report(self, niche_name: str, markets: list,
                             matched: list[SeriesMatch], newly: int) -> None:
+        # Sprint 5: NO per-market "new market" embeds — they fired hundreds of
+        # times and saturated the Discord queue. One discovery summary per
+        # niche per pass carries the count and the richest markets.
+        new_count = 0
         for m in markets:
-            is_new = not self.memory.is_known(m.market_id)
+            if not self.memory.is_known(m.market_id):
+                new_count += 1
             self.memory.upsert_market(m)
-            if is_new and self.reporter is not None:
-                self.reporter.new_market_found(niche_name, m)
         if self.reporter is not None:
             self.reporter.discovery_complete(niche_name, markets,
                                              series_matched=matched,
-                                             newly_classified=newly)
+                                             newly_classified=newly,
+                                             new_count=new_count)

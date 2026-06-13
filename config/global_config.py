@@ -207,6 +207,40 @@ class GlobalConfig:
         self.settlement_poll_interval_seconds = 900  # 15 min
 
         # ------------------------------------------------------------------
+        # Scope & prioritization (Sprint 5) — "deep, not wide"
+        # ------------------------------------------------------------------
+        # Only the top-N prioritized markets per niche per cycle get the full
+        # prediction + AI researcher pipeline. The rest are tracked in memory
+        # (with their score and reason) but not predicted on.
+        self.max_predictions_per_cycle = {"chess": 10, "esports": 5}
+        # Markets scoring below this don't get predicted on at all.
+        self.priority_min_score = 0.30
+        # A market with no orderbook can't be traded — skip it silently until
+        # liquidity appears (no "no_quotes" PASS embeds).
+        self.skip_markets_without_quotes = True
+        # Too close to close = no time to research; skip.
+        self.skip_markets_closing_within_hours = 2
+
+        # ------------------------------------------------------------------
+        # AI researcher mode (Sprint 5)
+        # ------------------------------------------------------------------
+        self.ai_research_mode_enabled = True
+        self.ai_web_search_enabled = True
+        self.web_search_cache_hours = 24
+
+        # ------------------------------------------------------------------
+        # Pause / resume (Sprint 5) — the bot remembers what it was doing
+        # ------------------------------------------------------------------
+        self.recheck_pending_data_on_startup = True
+
+        # ------------------------------------------------------------------
+        # Esports scope (Sprint 5) — explicit v1 narrowing to CS2 only.
+        # Add games here once data sources for them are configured; each new
+        # game graduates to its own niche directory + Discord channel.
+        # ------------------------------------------------------------------
+        self.esports_v1_games = ["CS2"]
+
+        # ------------------------------------------------------------------
         # Niches
         # ------------------------------------------------------------------
         self.enabled_niches = ["chess", "esports"]
@@ -214,12 +248,23 @@ class GlobalConfig:
     @staticmethod
     def _load_niche_webhooks() -> dict:
         """Load per-niche webhooks from env: DISCORD_WEBHOOK_{NICHE_UPPER}.
-        Adding a niche later = one entry in this list + the env var."""
+        Adding a niche later = one entry in this list + the env var.
+
+        Sprint 5: the esports niche's v1 scope is CS2-only, and the operator
+        renamed the Discord channel ``onus4-esports`` → ``onus4-cs2``. We accept
+        both the old (DISCORD_WEBHOOK_ESPORTS) and new (DISCORD_WEBHOOK_CS2)
+        env var names. When only the CS2 webhook is set, esports output routes
+        to the cs2 channel: the niche still *calls* itself "esports" (the
+        framework names a niche by the discipline it studies), but its v1 output
+        belongs in the cs2 channel. LoL/Valorant become their own niches later.
+        """
         result = {}
-        for niche in ["chess", "esports"]:
+        for niche in ["chess", "esports", "cs2"]:
             url = os.environ.get(f"DISCORD_WEBHOOK_{niche.upper()}", "")
             if url:
                 result[niche] = url
+        if "esports" not in result and "cs2" in result:
+            result["esports"] = result["cs2"]
         return result
 
     # The env var is read at call time (not cached) so an operator can flip

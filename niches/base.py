@@ -49,6 +49,26 @@ class Niche(abc.ABC):
         honesty check on the model before any money — paper or real — is
         routed through it."""
 
+    # ------------------------------------------------------------- prompts
+    # Sprint 5 (Addendum A): each niche is its own analytical discipline. The
+    # AI researcher is addressed as a DOMAIN EXPERT for the niche, not a generic
+    # prediction-market analyst — CS2 analysis (map veto, HLTV ratings, LAN vs
+    # online) and chess analysis (time control, RD, opening prep) are not
+    # interchangeable. There is no central prompt registry: a new niche ships
+    # its own prompt as part of its module.
+    @property
+    @abc.abstractmethod
+    def researcher_system_prompt(self) -> str:
+        """Niche-specific system prompt for the AI researcher. Defines the
+        LLM's domain expertise, the features that predict outcomes in this
+        niche, and the data sources it should look for."""
+
+    @property
+    @abc.abstractmethod
+    def scope_definition(self) -> str:
+        """Niche-specific in/out-of-scope statement used in the series
+        classification prompt."""
+
     def data_freshness(self) -> float:
         """Unix timestamp of the freshest data this niche is operating on.
         Guardian halts the niche when this is too old. Default: now, which
