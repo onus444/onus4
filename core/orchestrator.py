@@ -100,6 +100,10 @@ class Orchestrator:
         self._scan_count = 0
         # Hourly-rollup accumulator: niche -> list of recent scan stats.
         self._rollup_acc: dict[str, list[dict]] = {}
+        # Sprint 8: soft pause + per-niche disable, both driven by dashboard
+        # commands. Graceful — the scheduler keeps running; scans just no-op.
+        self._paused = False
+        self._disabled_niches: set[str] = set()
 
         if venue is not None:
             self.venue = venue
@@ -628,6 +632,12 @@ class Orchestrator:
         self._rollup_acc.clear()
 
     def scan_all(self) -> None:
+        # Sprint 8: a soft pause (dashboard command) skips scanning entirely but
+        # leaves the scheduler — and the command poller — running, so a Resume
+        # command can be picked up. Not a process kill; that stays terminal-only.
+        if self._paused:
+            log.info("scan_all: orchestrator paused — skipping scan cycle")
+            return
         self._scan_count += 1
         # Reset the per-cycle LLM budget counter: one scan cycle = one batch of
         # the per-cycle safety net (discovery batches + a few AI predictions),
@@ -638,7 +648,87 @@ class Orchestrator:
         if not self._discovered or (self._scan_count - 1) % interval == 0:
             self._discovery_pass()
         for name in self.niches:
+            # A niche toggled off from the dashboard is skipped (still tracked,
+            # never scanned) until it's toggled back on.
+            if name in self._disabled_niches:
+                continue
             self.scan_niche(name)
+
+    # -------------------------------------------------- dashboard commands (S8)
+    def _poll_dashboard_commands(self) -> None:
+        """Apply pending dashboard commands. Runs every 10s (wiring only).
+
+        Each command is fetched, dispatched to its handler, and marked
+        applied/rejected/failed — a single command's failure can never crash the
+        loop or affect the others. Afterward a small liveness snapshot is written
+        for the dashboard's home hero (last pulse, bankroll, mode, guardian,
+        budget, paused state)."""
+        from core.dashboard_commands import (DashboardCommandError,
+                                             apply_dashboard_command)
+        try:
+            pending = self.memory.get_pending_dashboard_commands()
+        except Exception:  # noqa: BLE001 — a DB hiccup must not kill the loop
+            log.exception("dashboard: failed to read pending commands")
+            pending = []
+        for cmd in pending:
+            cmd_id = cmd.get("id")
+            ctype = cmd.get("command_type", "")
+            try:
+                msg = apply_dashboard_command(self, ctype, cmd.get("params", {}))
+                self.memory.mark_dashboard_command(cmd_id, "applied", msg)
+                log.info("dashboard command %s applied: %s", ctype, msg)
+            except DashboardCommandError as exc:
+                log.warning("dashboard command %s rejected: %s", ctype, exc)
+                self.memory.mark_dashboard_command(cmd_id, "rejected", str(exc))
+            except Exception as exc:  # noqa: BLE001 — one bad command ≠ stop
+                log.exception("dashboard command %s failed", ctype)
+                self.memory.mark_dashboard_command(cmd_id, "failed", str(exc))
+        self._write_dashboard_snapshot()
+
+    def _write_dashboard_snapshot(self) -> None:
+        """Persist the orchestrator's live runtime state the dashboard can't
+        recompute from the databases alone (paper cash, mode/venue, guardian
+        status, LLM budget, pause/disabled state) plus a heartbeat timestamp.
+        Best-effort: a snapshot failure must never affect trading."""
+        try:
+            payload = self._pulse_payload()
+            payload["paused"] = self._paused
+            payload["disabled_niches"] = sorted(self._disabled_niches)
+            payload["llm_budget"] = self.llm_budget.status()
+            payload["pulse_at"] = time.time()
+            self.memory.set_system_state("dashboard_pulse", payload)
+        except Exception:  # noqa: BLE001 — liveness snapshot is best-effort
+            log.exception("dashboard: snapshot write failed")
+
+    def _repredict_market(self, market_id: str) -> None:
+        """Re-run the full prediction pipeline on a single known market (the
+        dashboard's 'reevaluate this market' command). Mirrors one iteration of
+        ``_repredict_followed``."""
+        row = self.memory.get_market(market_id)
+        if row is None:
+            return
+        niche_name = row.get("niche", "")
+        niche = self.niches.get(niche_name)
+        if niche is None:
+            return
+        market = self._market_from_memory_row(row)
+        try:
+            prediction = self.quant.predict(niche, market)
+            if prediction is None:
+                return
+            prediction = self.ai.orchestrate(prediction, market, niche=niche,
+                                             mode="researcher")
+            self.ledger.record_prediction(prediction)
+            balance = self.venue.get_balance()
+            decision = self.edge.evaluate(
+                prediction, market, bankroll=balance.cash,
+                remaining_market_capacity=(
+                    self.guardian.remaining_market_capacity(market.market_id)))
+            self.reporter.prediction_made(niche_name, prediction, market,
+                                          decision)
+            self._remember_prediction(niche_name, market, prediction, decision)
+        except Exception:  # noqa: BLE001 — one market must not stop the rest
+            log.exception("re-predict failed for %s", market_id)
 
     # ----------------------------------------------------------- settle
     def settle_market(self, market_id: str, outcome_yes: bool) -> None:
@@ -689,6 +779,11 @@ class Orchestrator:
         scheduler.every(3600, self._pulse, name="pulse", run_immediately=False)
         scheduler.every(3600, self._emit_rollups, name="rollup",
                         run_immediately=False)
+        # Sprint 8: apply pending dashboard commands + refresh the liveness
+        # snapshot every 10s. run_immediately writes a first snapshot at startup
+        # so the dashboard shows live state before the first command/scan.
+        scheduler.every(10, self._poll_dashboard_commands,
+                        name="dashboard_commands", run_immediately=True)
         # Daily following-status digest (system channel).
         scheduler.every(24 * 3600, self._emit_following_status,
                         name="following_status", run_immediately=False)

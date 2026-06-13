@@ -1,0 +1,48 @@
+{# One niche overview card on the home grid. `card` is the dict from
+   _common.build_niche_card. #}
+<a href="/niche/{{ card.niche }}" class="card card-hover" style="display:block;">
+  <div style="display:flex; align-items:center; justify-content:space-between;">
+    <div style="font-weight:600; font-size:1rem;">
+      {{ card.niche }}
+      {% if card.disabled %}<span class="badge badge-paused" style="margin-left:.4rem;">off</span>{% endif %}
+    </div>
+    <div class="muted-note mono">→ {{ card.channel }}</div>
+  </div>
+
+  {% if card.models %}
+    <div class="muted-note" style="margin-top:.35rem;">{{ card.models | join(', ') }}</div>
+  {% else %}
+    <div class="muted-note" style="margin-top:.35rem;">no models run yet</div>
+  {% endif %}
+
+  <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:.6rem; margin-top:.8rem;">
+    <div><div class="kv-label">Watching</div><div class="kv-value">{{ card.watching | num }}</div></div>
+    <div><div class="kv-label">Followed</div><div class="kv-value">{{ card.followed | num }}</div></div>
+    <div><div class="kv-label">Settled today</div><div class="kv-value">{{ card.settled_today | num }}</div></div>
+    <div><div class="kv-label">Preds 24h</div><div class="kv-value">{{ card.predictions_24h | num }}</div></div>
+    <div><div class="kv-label">Bets 24h</div><div class="kv-value">{{ card.bets_24h | num }}</div></div>
+    <div>
+      <div class="kv-label">Brier</div>
+      <div class="kv-value">
+        {% if card.brier.brier is not none %}{{ card.brier.brier | prob }}
+          <span class="muted-note">
+            {% if card.brier.trend == 'improving' %}↓{% elif card.brier.trend == 'worsening' %}↑{% endif %}
+          </span>
+        {% else %}—{% endif %}
+      </div>
+    </div>
+  </div>
+
+  {% if card.sparkline and card.sparkline|length > 1 %}
+    {% set mx = card.sparkline | max %}
+    <div class="sparkline" style="margin-top:.7rem;" title="rolling Brier, last 7d">
+      {% for v in card.sparkline %}
+        <span style="height: {{ (6 + (v / (mx if mx > 0 else 1)) * 16) }}px;"></span>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+  <div class="muted-note" style="margin-top:.7rem;">
+    {% if card.last_scan %}last scan {{ card.last_scan | relative }}{% else %}not scanned yet{% endif %}
+  </div>
+</a>

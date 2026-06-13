@@ -787,6 +787,64 @@ class MarketMemory:
             "UPDATE capability_pending SET resolved=1 WHERE name=? AND niche=?",
             (name, niche))
 
+    # ------------------------------------------------- single-market lookup
+    def get_market(self, market_id: str) -> Optional[dict]:
+        """One discovered-market row by id (with parsed metadata), or None.
+        Used by the dashboard-command handlers to re-evaluate a specific
+        market."""
+        rows = self._query(
+            "SELECT * FROM discovered_markets WHERE market_id=? LIMIT 1",
+            (market_id,))
+        return self._market_row(rows[0]) if rows else None
+
+    # =========================================================== Sprint 8
+    # Dashboard write-back surface. The dashboard inserts into dashboard_commands
+    # (see dashboard/data/commands.py); the orchestrator polls here, applies, and
+    # marks each row. ``system_state`` is the orchestrator's liveness snapshot the
+    # dashboard reads for the home hero. These are the ONLY mutable-from-outside
+    # tables; everything else the dashboard touches is read-only.
+    def get_pending_dashboard_commands(self, limit: int = 50) -> list[dict]:
+        """Pending commands oldest-first — the orchestrator's work list."""
+        rows = self._query(
+            "SELECT * FROM dashboard_commands WHERE status='pending' "
+            "ORDER BY issued_at, id LIMIT ?", (int(max(1, limit)),))
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["params"] = json.loads(d.get("params_json") or "{}")
+            except (json.JSONDecodeError, ValueError):
+                d["params"] = {}
+            out.append(d)
+        return out
+
+    def mark_dashboard_command(self, command_id: int, status: str,
+                               result_message: str = "") -> None:
+        """Mark a command 'applied' | 'failed' | 'rejected' with a message and
+        the time it was processed."""
+        self._execute(
+            "UPDATE dashboard_commands SET status=?, applied_at=?, "
+            "result_message=? WHERE id=?",
+            (status, _now_iso(), str(result_message)[:500], int(command_id)))
+
+    def set_system_state(self, key: str, value: dict) -> None:
+        """Upsert a key→JSON system-state snapshot (e.g. the dashboard pulse)."""
+        self._execute(
+            "INSERT INTO system_state (key, value_json, updated_at) "
+            "VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET "
+            "value_json=excluded.value_json, updated_at=excluded.updated_at",
+            (key, json.dumps(value, default=str), _now_iso()))
+
+    def get_system_state(self, key: str) -> Optional[dict]:
+        rows = self._query(
+            "SELECT value_json FROM system_state WHERE key=? LIMIT 1", (key,))
+        if not rows:
+            return None
+        try:
+            return json.loads(rows[0]["value_json"] or "{}")
+        except (json.JSONDecodeError, ValueError):
+            return None
+
     # ------------------------------------------------- learning extraction
     def extract_and_store_learnings(self, niche: str,
                                     min_sample: int = 5,

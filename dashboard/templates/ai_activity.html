@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+{% block title %}AI activity{% endblock %}
+{% block content %}
+
+<h1 style="font-size:1.4rem; font-weight:700;">AI activity</h1>
+
+{# ---- Cost readout ---- #}
+<div class="card" style="margin-top:.7rem; display:flex; gap:2rem; flex-wrap:wrap;">
+  <div class="hero-item">
+    <span class="kv-label">Spend today</span>
+    <span class="v">${{ '%.2f'|format(budget.cost_today_usd or 0) }}
+      <span class="muted-note">/ ${{ '%.2f'|format(budget.daily_budget_usd or 0) }}</span></span>
+  </div>
+  <div class="hero-item">
+    <span class="kv-label">Calls today</span>
+    <span class="v">{{ budget.calls_today or 0 }}</span>
+  </div>
+  <div class="hero-item">
+    <span class="kv-label">Est. spend (7d)</span>
+    <span class="v">${{ '%.2f'|format(weekly.est_cost_usd or 0) }}
+      <span class="muted-note">{{ weekly.calls }} calls</span></span>
+  </div>
+</div>
+
+{# ---- Filters ---- #}
+<form class="card" method="get" style="margin-top:1rem; display:flex; gap:.6rem; flex-wrap:wrap; align-items:center;">
+  <select class="inp" name="niche">
+    <option value="">All niches</option>
+    {% for n in niches %}<option value="{{ n }}" {{ 'selected' if filters.niche == n }}>{{ n }}</option>{% endfor %}
+  </select>
+  <select class="inp" name="helped">
+    <option value="">Any effect</option>
+    <option value="helped" {{ 'selected' if filters.helped == 'helped' }}>Helped</option>
+    <option value="hurt" {{ 'selected' if filters.helped == 'hurt' }}>Hurt</option>
+    <option value="none" {{ 'selected' if filters.helped == 'none' }}>No effect</option>
+  </select>
+  <input class="inp" name="conf_min" placeholder="conf min" value="{{ filters.conf_min if filters.conf_min is not none else '' }}" style="width:90px;">
+  <input class="inp" name="conf_max" placeholder="conf max" value="{{ filters.conf_max if filters.conf_max is not none else '' }}" style="width:90px;">
+  <button class="btn" type="submit">Filter</button>
+</form>
+
+{# ---- AI call log ---- #}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">AI calls ({{ calls|length }})</div>
+  {% if calls %}
+  <table class="data">
+    <thead><tr>
+      <th>When</th><th>Market</th><th>Niche</th><th>Model</th>
+      <th data-num>Quant</th><th data-num>AI</th><th data-num>Δ</th>
+      <th data-num>Conf</th><th>Effect</th><th>Right?</th>
+    </tr></thead>
+    <tbody>
+      {% for a in calls %}
+      <tr onclick="location.href='/predictions/{{ a.market_id }}'">
+        <td class="text-muted">{{ a.created_at | relative }}</td>
+        <td class="mono truncate-200">{{ a.market_id }}</td>
+        <td>{{ a.niche }}</td>
+        <td class="mono text-muted">{{ a.ai_model or a.model_name or '—' }}</td>
+        <td class="mono">{{ a.quant_prob | prob }}</td>
+        <td class="mono">{{ a.final_prob | prob }}</td>
+        <td class="mono {{ 'pos' if a.delta and a.delta > 0 else 'neg' if a.delta and a.delta < 0 else '' }}">
+          {{ '%+.3f'|format(a.delta) if a.delta is not none else '—' }}</td>
+        <td class="mono">{{ a.ai_confidence | prob }}</td>
+        <td>
+          {% if a.helped == 'helped' %}<span class="text-good">helped</span>
+          {% elif a.helped == 'hurt' %}<span class="text-bad">hurt</span>
+          {% elif a.helped == 'none' %}<span class="text-muted">none</span>
+          {% else %}<span class="text-muted">open</span>{% endif %}
+        </td>
+        <td>{% if a.settled %}{% if a.was_right %}<span class="text-good">✓</span>{% else %}<span class="text-bad">✗</span>{% endif %}{% else %}—{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+    <div class="empty"><div class="big">No AI calls match</div>
+      <div>Either the AI layer is disabled, or nothing matches the current filters.</div></div>
+  {% endif %}
+</div>
+
+{# ---- Data wishlist ---- #}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">Data wishlist</div>
+  {% if wishlist %}
+  <table class="data">
+    <thead><tr><th>Source</th><th>Why</th><th>Niche</th><th>Status</th><th data-num>Requests</th><th>Triggered by</th></tr></thead>
+    <tbody>
+      {% for w in wishlist %}
+      <tr>
+        <td class="mono">{{ w.data_source }}</td>
+        <td class="truncate-200" title="{{ w.description }}">{{ w.description }}</td>
+        <td>{{ w.niche }}</td>
+        <td>
+          <span class="dot dot-{{ 'green' if w.status in ('fulfilled','bot-fulfilled','human-fulfilled') else 'amber' if w.status=='pending' else 'red' }}"></span>
+          {{ w.status }}
+        </td>
+        <td class="mono">{{ w.times_requested }}</td>
+        <td class="mono truncate-200">{{ w.market_id or '—' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+    <div class="muted-note">No data-source requests yet.</div>
+  {% endif %}
+</div>
+
+{# ---- Capabilities ---- #}
+{% if capabilities %}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">Capabilities</div>
+  <table class="data">
+    <thead><tr><th>Capability</th><th>Niche</th><th>Status</th><th>Since</th></tr></thead>
+    <tbody>
+      {% for cap in capabilities %}
+      <tr>
+        <td class="mono">{{ cap.name }}</td>
+        <td>{{ cap.niche }}</td>
+        <td><span class="dot dot-{{ 'green' if cap.status=='online' else 'amber' }}"></span> {{ cap.status }}
+            {% if cap.pending_markets %}<span class="muted-note">({{ cap.pending_markets }} waiting)</span>{% endif %}</td>
+        <td class="text-muted">{{ cap.added_at | relative if cap.added_at else '—' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{% endblock %}

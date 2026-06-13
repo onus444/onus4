@@ -1,0 +1,167 @@
+{% extends "base.html" %}
+{% from "components/confidence_breakdown.html" import confidence_breakdown %}
+{% from "components/fee_math.html" import fee_math %}
+{% block title %}{{ market.title if market else market_id }}{% endblock %}
+{% block content %}
+
+{% if not market %}
+  <div class="empty">
+    <div class="big">Market not found</div>
+    <div>No memory of <span class="mono">{{ market_id }}</span>. It may not have been discovered yet.</div>
+    <div style="margin-top:.6rem;"><a class="link" href="/">← home</a></div>
+  </div>
+{% else %}
+
+{# ---- Header ---- #}
+<div class="card">
+  <div style="display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap;">
+    <div>
+      <div style="font-size:1.25rem; font-weight:700;">{{ market.title or market.market_id }}</div>
+      <div class="muted-note mono" style="margin-top:.25rem;">
+        {{ market.market_id }}{% if market.series_ticker %} · {{ market.series_ticker }}{% endif %}
+        {% if market.event_ticker %} · {{ market.event_ticker }}{% endif %}
+      </div>
+    </div>
+    <div style="text-align:right;">
+      {% if market.settled %}
+        <span class="badge {{ 'badge-paper' if market.outcome_yes else 'badge-live' }}">SETTLED · {{ 'YES' if market.outcome_yes else 'NO' }}</span>
+      {% elif market.following %}
+        <span class="badge badge-paper">followed</span>
+      {% else %}
+        <span class="badge" style="background:var(--surface-2); color:var(--muted);">watching</span>
+      {% endif %}
+      <div class="muted-note" style="margin-top:.35rem;">Closes {{ market.closes_at | relative }}</div>
+      <div class="muted-note">Volume {{ market.volume | money(0) }}</div>
+    </div>
+  </div>
+  <a class="link muted-note" href="/niche/{{ market.niche }}">← {{ market.niche }}</a>
+</div>
+
+{# ---- Probability panel ---- #}
+<div style="display:grid; grid-template-columns:1fr 1.4fr; gap:1rem; margin-top:1rem;" class="grid-collapse">
+  {{ confidence_breakdown(ledger_pred.get('confidence_components') if ledger_pred else none,
+                          ledger_pred.confidence if ledger_pred else none) }}
+  <div class="card">
+    <div class="section-title">Model &amp; AI</div>
+    <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:.8rem;">
+      <div><div class="kv-label">Quant prob</div>
+        <div class="kv-value">{{ (ledger_pred.quant_prob if ledger_pred else (history[-1].model_prob if history else none)) | prob }}</div></div>
+      <div><div class="kv-label">AI adjusted</div>
+        <div class="kv-value">{{ (ledger_pred.final_prob if ledger_pred else (history[-1].ai_adjusted_prob if history else none)) | prob }}</div></div>
+      <div><div class="kv-label">Implied</div>
+        <div class="kv-value">{{ (detail.latest.implied_prob if detail.latest else none) | prob }}</div></div>
+    </div>
+    {% if ledger_pred and ledger_pred.ai_rationale %}
+      <div style="margin-top:.8rem;">
+        <div class="kv-label">Latest AI reasoning</div>
+        <div style="margin-top:.3rem;">{{ ledger_pred.ai_rationale }}</div>
+      </div>
+    {% endif %}
+  </div>
+</div>
+
+{# ---- Probability over time ---- #}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">Probability over time</div>
+  {% if history|length > 1 %}
+    <div id="prob-chart" style="height:300px;"></div>
+  {% else %}
+    <div class="muted-note">Only one scan so far — the curve appears as the bot revises across cycles.</div>
+  {% endif %}
+</div>
+
+{# ---- Fee math ---- #}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">Fee &amp; edge</div>
+  {{ fee_math(detail.latest, ledger_pred, intent) }}
+</div>
+
+{# ---- AI reasoning history ---- #}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">AI reasoning history ({{ ai_history|length }})</div>
+  {% if ai_history %}
+    {% for a in ai_history %}
+      <details style="border-bottom:1px solid var(--border); padding:.5rem 0;">
+        <summary style="cursor:pointer; display:flex; gap:.8rem; align-items:baseline;">
+          <span class="activity-time">{{ a.created_at | central }}</span>
+          <span class="mono">{{ a.quant_prob | prob }} → {{ a.applied_prob | prob }}</span>
+          {% if a.confidence is not none %}<span class="muted-note">conf {{ a.confidence | prob }}</span>{% endif %}
+          {% if a.model %}<span class="muted-note">{{ a.model }}</span>{% endif %}
+          {% if a.vetoed %}<span class="chip" style="color:var(--bad);">veto</span>{% endif %}
+          {% if a.clamped %}<span class="chip">clamped</span>{% endif %}
+        </summary>
+        <div style="margin-top:.5rem;">{{ a.rationale or 'no rationale recorded' }}
+          {% if a.error %}<div class="text-bad muted-note">error: {{ a.error }}</div>{% endif %}
+        </div>
+      </details>
+    {% endfor %}
+  {% else %}
+    <div class="muted-note">No AI calls recorded for this market (quant-only, or AI disabled).</div>
+  {% endif %}
+</div>
+
+{# ---- Subject context ---- #}
+{% if subjects %}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">Subject context</div>
+  <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:1rem;">
+    {% for s in subjects %}
+      <div>
+        <div style="font-weight:600;">{{ s.name }}</div>
+        {% if s.handle %}
+          <div class="muted-note mono">
+            {{ s.handle.handle or '—' }}{% if s.handle.platform %} · {{ s.handle.platform }}{% endif %}
+            {% if s.handle.blitz_rating %} · blitz {{ s.handle.blitz_rating }}{% endif %}
+            {% if s.handle.rapid_rating %} · rapid {{ s.handle.rapid_rating }}{% endif %}
+          </div>
+        {% endif %}
+        <div class="muted-note" style="margin-top:.3rem;">
+          {{ s.history|length }} settled markets
+          {% if s.win_rate is not none %} · YES rate {{ s.win_rate | pct }}{% endif %}
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+{# ---- Settlement ---- #}
+{% if settlement %}
+<div class="card" style="margin-top:1rem; border-color: var(--{{ 'good' if settlement.pnl and settlement.pnl >= 0 else 'bad' }});">
+  <div class="section-title">Settlement</div>
+  <div style="display:grid; grid-template-columns:repeat(2,1fr); gap:.8rem;">
+    <div><div class="kv-label">Outcome</div><div class="kv-value">{{ 'YES' if settlement.outcome_yes else 'NO' }}</div></div>
+    <div><div class="kv-label">Realized P&amp;L</div>
+      <div class="kv-value {{ 'pos' if settlement.pnl and settlement.pnl >= 0 else 'neg' }}">{{ settlement.pnl | signed_money }}</div></div>
+  </div>
+</div>
+{% endif %}
+
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if market and history|length > 1 %}
+<script>
+  const onusHistory = {{ history | tojson }};
+  const dark = document.documentElement.classList.contains("dark");
+  const grid = dark ? "#27272a" : "#e4e4e7";
+  const txt = dark ? "#a1a1aa" : "#52525b";
+  const x = onusHistory.map(h => h.predicted_at);
+  Plotly.newPlot("prob-chart", [
+    { x: x, y: onusHistory.map(h => h.model_prob), name: "quant",
+      mode: "lines+markers", line: { color: "#3b82f6", width: 2 } },
+    { x: x, y: onusHistory.map(h => h.ai_adjusted_prob), name: "AI adjusted",
+      mode: "lines+markers", line: { color: "#a855f7", width: 2 } },
+  ], {
+    margin: { l: 40, r: 12, t: 8, b: 36 },
+    paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)",
+    font: { color: txt, family: "JetBrains Mono, monospace", size: 11 },
+    yaxis: { range: [0, 1], gridcolor: grid, zeroline: false },
+    xaxis: { gridcolor: grid },
+    legend: { orientation: "h", y: 1.12 },
+    showlegend: true,
+  }, { displayModeBar: false, responsive: true });
+</script>
+{% endif %}
+{% endblock %}

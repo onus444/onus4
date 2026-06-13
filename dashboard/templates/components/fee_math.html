@@ -1,0 +1,30 @@
+{# Edge / fee summary from what's persisted. The full gross/maker/taker/spread
+   decomposition is computed by the edge engine at decision time and shown in
+   Discord; the ledger stores the resulting edge + per-contract fee, which is
+   what we render here (mono, exact values). #}
+{% macro fee_math(latest, ledger_pred, intent) %}
+<pre class="feemath">{% if ledger_pred -%}
+Model P(win):  {{ ledger_pred.quant_prob | prob }}   (quant)
+Final P(win):  {{ ledger_pred.final_prob | prob }}   (after AI)
+{% endif -%}
+{% if latest and latest.implied_prob is not none -%}
+Implied:       {{ latest.implied_prob | prob }}   (market YES)
+{% endif -%}
+{% if latest and latest.net_edge is not none -%}
+Net edge:      {{ '%+.4f'|format(latest.net_edge) }}
+{% endif -%}
+{% if intent -%}
+─────────────────────────────
+Side:          {{ intent.side | upper }}   ({{ intent.order_type | upper }})
+Stake:         ${{ '%.2f'|format(intent.stake_usd or 0) }}   ({{ intent.contracts }} contracts)
+{% if intent.limit_price is not none %}Limit price:   {{ '%.2f'|format(intent.limit_price) }} YES (maker, resting)
+{% endif -%}
+Fee/contract:  {{ '%.4f'|format(intent.fee_per_contract or 0) }}
+Expected edge: {{ '%+.4f'|format(intent.expected_edge or 0) }}
+✅ BET — Guardian {{ 'approved' if intent.guardian_approved else 'pending' }}
+{% elif latest and latest.decision == 'PASS' -%}
+─────────────────────────────
+⛔ PASS — {{ latest.pass_reason or 'no executable edge' }}
+{% endif -%}
+</pre>
+{% endmacro %}

@@ -15,6 +15,9 @@ setup(
         "ai": ["anthropic>=0.40"],
         "live": ["cryptography>=42.0"],
         "dev": ["pytest>=8.0"],
+        # Local dashboard process (`python -m dashboard`). HTMX/Plotly/Tailwind
+        # are CDN-loaded — no JS build, no node_modules.
+        "dashboard": ["fastapi>=0.115", "uvicorn[standard]>=0.32", "jinja2>=3.1"],
     },
     entry_points={"console_scripts": ["onus4=cli:main"]},
 )

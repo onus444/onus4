@@ -1,0 +1,15 @@
+{# HTMX target after submitting a control command. #}
+<div class="card" style="border-color: var(--{{ 'good' if result.ok else 'bad' }});">
+  {% if result.ok %}
+    <span class="text-good">✓</span> <strong>{{ result.command_type }}</strong>
+    queued (#{{ result.id }}) — {{ result.message }}
+  {% else %}
+    <span class="text-bad">✗</span> <strong>{{ result.command_type }}</strong>
+    — {{ result.message }}
+  {% endif %}
+  {% if result.params %}
+    <span class="muted-note mono">{{ result.params }}</span>
+  {% endif %}
+  <div hx-get="/api/commands" hx-trigger="load delay:1s, every 5s"
+       hx-target="#command-log" hx-swap="innerHTML" style="display:none;"></div>
+</div>

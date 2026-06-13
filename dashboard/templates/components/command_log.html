@@ -1,0 +1,23 @@
+{# Recent dashboard commands with their applied/failed/rejected status. #}
+{% if recent %}
+<table class="data">
+  <thead><tr><th>Command</th><th>Params</th><th>Status</th><th>Result</th><th>Issued</th></tr></thead>
+  <tbody>
+    {% for r in recent %}
+    <tr>
+      <td class="mono">{{ r.command_type }}</td>
+      <td class="mono text-muted truncate-200">{{ r.params if r.params else '—' }}</td>
+      <td>
+        {% set s = r.status %}
+        <span class="dot dot-{{ 'green' if s=='applied' else 'red' if s=='failed' else 'amber' if s=='rejected' else 'amber' }}"></span>
+        {{ s }}
+      </td>
+      <td class="muted-note truncate-200" title="{{ r.result_message }}">{{ r.result_message or '—' }}</td>
+      <td class="text-muted" data-sort="{{ r.issued_at }}">{{ r.issued_at | relative }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+  <div class="muted-note">No commands issued yet.</div>
+{% endif %}
