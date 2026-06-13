@@ -186,6 +186,9 @@ class _WebhookClient:
             p: deque() for p in MessagePriority}
         self._sent_at: list[float] = []             # monotonic send times
         self._cv = threading.Condition()
+        # Set on clean shutdown so the drain thread exits instead of running
+        # forever (a daemon thread otherwise survives any non-exiting parent).
+        self.stop_event = threading.Event()
         # Burst-warning throttle: at most one WARN per 60s regardless of volume.
         self._dropped_in_window = 0
         self._last_drop_warning = 0.0
@@ -303,15 +306,21 @@ class _WebhookClient:
             sent += 1
 
     def _drain_loop(self) -> None:
-        while True:
+        while not self.stop_event.is_set():
             with self._cv:
-                while self._total_locked() == 0:
-                    self._cv.wait()
+                while self._total_locked() == 0 and not self.stop_event.is_set():
+                    self._cv.wait(timeout=1.0)
+                if self.stop_event.is_set() and self._total_locked() == 0:
+                    return
                 delay = self._seconds_until_slot()
                 payload = None if delay > 0 else self._next_payload_locked()
                 if payload is not None:
                     self._cv.notify()
             if payload is None:
+                # On shutdown, don't wait out a rate-limit window — drop what we
+                # can't send now and exit so the worker can't outlive the parent.
+                if self.stop_event.is_set():
+                    return
                 time.sleep(min(delay, 1.0))
                 continue
             self._post(payload)
@@ -351,6 +360,38 @@ class DiscordReporter:
         self._last_prioritization: dict[str, tuple[int, int]] = {}
         if self.enabled and not (self.system_webhook or self.niche_webhooks):
             self.enabled = False
+
+    def shutdown(self, timeout: float = 10.0) -> None:
+        """Signal all webhook workers to drain their queues and exit.
+        Safe to call multiple times. Returns when all workers have stopped or
+        after `timeout` seconds, whichever is first."""
+        if getattr(self, "_shutdown_called", False):
+            return
+        self._shutdown_called = True
+
+        # Signal every per-webhook client to stop, waking its drain thread.
+        with self._clients_lock:
+            clients = list(self._clients.values())
+        for client in clients:
+            if hasattr(client, "stop_event"):
+                client.stop_event.set()
+            cv = getattr(client, "_cv", None)
+            if cv is not None:
+                with cv:
+                    cv.notify_all()
+
+        # Wait for each worker thread to actually exit.
+        deadline = time.time() + timeout
+        for client in clients:
+            worker = getattr(client, "_thread", None)
+            if worker and worker.is_alive():
+                remaining = max(0.1, deadline - time.time())
+                worker.join(timeout=remaining)
+                if worker.is_alive():
+                    log.warning("discord: webhook worker did not exit within "
+                                "timeout")
+        log.info("discord reporter shutdown complete (%d webhook workers)",
+                 len(clients))
 
     # ------------------------------------------------------------ routing
     def _client(self, url: str) -> _WebhookClient:

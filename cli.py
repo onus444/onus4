@@ -217,6 +217,17 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_health)
 
     args = parser.parse_args(argv)
+
+    # Only the long-running 'run' command needs the lock. One-shot commands
+    # (scan, backtest, report, settle, health, etc.) can run alongside it.
+    needs_lock = getattr(args, "fn", None) is cmd_run
+    if needs_lock:
+        from core.process_lock import acquire, release
+        acquire()
+        try:
+            return args.fn(args)
+        finally:
+            release()
     return args.fn(args)
 
 

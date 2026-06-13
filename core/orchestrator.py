@@ -712,8 +712,20 @@ class Orchestrator:
         try:
             scheduler.start(block=True)
         except KeyboardInterrupt:
-            log.info("shutting down")
-            scheduler.stop()
+            log.info("KeyboardInterrupt — shutting down cleanly")
+        finally:
+            # Stop the scheduler first so no new work enters the queue.
+            try:
+                scheduler.stop()
+            except Exception:  # noqa: BLE001
+                log.exception("scheduler.stop() failed")
+            # Then drain and stop the Discord reporter's background threads so
+            # zombie threads can't post messages hours after we think we exited.
+            try:
+                self.reporter.shutdown(timeout=10)
+            except Exception:  # noqa: BLE001
+                log.exception("reporter.shutdown() failed")
+            log.info("onus4 shutdown complete")
 
     def _run_feedback(self) -> None:
         self.feedback.run(self.quant, self.niches)
