@@ -68,6 +68,43 @@ def _lookup(fragment: str, roster: dict) -> Optional[str]:
     return None
 
 
+def extract_matchup_fragments(title: str) -> Optional[tuple[str, str]]:
+    """Lenient extraction: the raw display-name fragments either side of the
+    vs-pattern, with NO roster verification. Used by the niche to attempt a
+    live username lookup for players not in the roster; failures there fall
+    back to the market-implied prior, so junk fragments are safe."""
+    m = _VS_RE.search(title)
+    if not m:
+        return None
+    a, b = m.group(1).strip(), m.group(2).strip()
+    if a and b and a.lower() != b.lower():
+        return a, b
+    return None
+
+
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+# Market-title filler that is never part of a player's name.
+_NAME_STOPWORDS = {"chess", "match", "game", "blitz", "rapid", "bullet",
+                   "classical", "to", "win", "wins", "the", "a", "round"}
+
+
+def candidate_usernames(fragment: str) -> list[str]:
+    """Plausible site usernames for a display-name fragment: the fragment
+    itself if it's already username-shaped, else the last name and the
+    collapsed full name ('Magnus Carlsen' → ['Carlsen', 'MagnusCarlsen'])."""
+    words = [w for w in fragment.strip().split()
+             if w.lower() not in _NAME_STOPWORDS]
+    if not words:
+        return []
+    candidates = [words[0]] if len(words) == 1 else [words[-1], "".join(words)]
+    out = []
+    for c in candidates:
+        if _USERNAME_RE.match(c) and c.lower() not in [o.lower() for o in out]:
+            out.append(c)
+    return out
+
+
 def infer_time_control(title: str, chess_cfg) -> str:
     t = title.lower()
     for tc in ("bullet", "blitz", "rapid", "classical"):
@@ -80,7 +117,8 @@ def infer_time_control(title: str, chess_cfg) -> str:
 
 def build_player_features(username: str, time_control: str,
                           rating_records: list[dict],
-                          game_records: list[dict]) -> Optional[PlayerFeatures]:
+                          game_records: list[dict],
+                          min_games: int = 0) -> Optional[PlayerFeatures]:
     rating_rec = next(
         (r for r in rating_records
          if r.get("player") == username.lower()
@@ -102,5 +140,8 @@ def build_player_features(username: str, time_control: str,
         rd=float(rating_rec.get("rd") or 60.0),
         recent_score=score,
         recent_games=len(recent),
-        provisional=bool(rating_rec.get("prov", False)),
+        # Below the configured game count a rating is treated as provisional
+        # even if the site doesn't flag it — confidence shrinks accordingly.
+        provisional=bool(rating_rec.get("prov", False))
+                    or int(rating_rec.get("games", 0) or 0) < min_games,
     )

@@ -1,4 +1,12 @@
-"""Chess niche: the reference Niche implementation."""
+"""Chess niche: the reference Niche implementation.
+
+Data chain per player: roster-verified Lichess username first; for players
+not in the roster, plausible usernames derived from the market title are
+tried on Lichess, then Chess.com. If neither site knows the player, the
+niche prices the market at its own implied probability — an explicit
+"no model edge claimed" prediction that the edge engine will pass on
+(and report, with the fee math showing why).
+"""
 
 from __future__ import annotations
 
@@ -14,13 +22,18 @@ from niches.chess import model as chess_model
 from niches.chess.config import ChessConfig
 from niches.chess.features import (
     MatchupFeatures,
+    PlayerFeatures,
     build_player_features,
+    candidate_usernames,
+    extract_matchup_fragments,
     infer_time_control,
     parse_matchup,
 )
 from venues.base import Market
 
 log = logging.getLogger(__name__)
+
+MARKET_PRIOR_MODEL = "chess_market_prior_v1"
 
 
 class ChessNiche(Niche):
@@ -38,35 +51,30 @@ class ChessNiche(Niche):
         return any(k in text for k in keywords)
 
     def predict(self, market: Market) -> Optional[Prediction]:
-        matchup = parse_matchup(market.title, self.chess_cfg)
-        if matchup is None:
-            log.debug("chess: cannot parse matchup from %r", market.title)
-            return None
-        user_a, user_b = matchup
         tc = infer_time_control(market.title, self.chess_cfg)
 
-        lichess = get_source("lichess")
-        if lichess is None:
-            log.warning("chess: lichess source not registered")
-            return None
-        try:
-            ratings = (lichess.get({"kind": "player", "username": user_a})
-                       + lichess.get({"kind": "player", "username": user_b}))
-            games = (lichess.get({"kind": "recent_games", "username": user_a})
-                     + lichess.get({"kind": "recent_games", "username": user_b}))
-        except Exception as exc:  # noqa: BLE001 — a dead feed must not kill the scan
-            log.warning("chess: data fetch failed for %s/%s: %s", user_a, user_b, exc)
-            return None
+        # Roster-verified usernames first; raw title fragments as fallback.
+        matchup = parse_matchup(market.title, self.chess_cfg)
+        if matchup is not None:
+            cands_a, cands_b = [matchup[0]], [matchup[1]]
+        else:
+            frags = extract_matchup_fragments(market.title)
+            if frags is None:
+                log.debug("chess: cannot parse matchup from %r", market.title)
+                return None
+            cands_a = candidate_usernames(frags[0])
+            cands_b = candidate_usernames(frags[1])
 
-        feats_a = build_player_features(user_a, tc, ratings, games)
-        feats_b = build_player_features(user_b, tc, ratings, games)
+        feats_a = self._player_features(cands_a, tc)
+        feats_b = self._player_features(cands_b, tc)
         if feats_a is None or feats_b is None:
-            log.info("chess: missing %s rating for %s or %s", tc, user_a, user_b)
-            return None
+            missing = [str(c) for c, f in ((cands_a, feats_a), (cands_b, feats_b))
+                       if f is None]
+            log.warning("chess: no rating on lichess or chess.com for %s "
+                        "(market %r) — using market implied prior",
+                        ", ".join(missing), market.title)
+            return self._market_prior(market)
 
-        self._last_data_at = max(
-            (r.get("fetched_at", 0.0) for r in ratings), default=time.time()
-        )
         features = MatchupFeatures(feats_a, feats_b, tc, self._last_data_at)
         prob, confidence, rationale = chess_model.win_probability(
             features, self.chess_cfg
@@ -82,6 +90,77 @@ class ChessNiche(Niche):
             rationale=rationale,
             data_as_of=self._last_data_at,
         )
+
+    # ------------------------------------------------------------ data
+    def _player_features(self, candidates: list[str],
+                         time_control: str) -> Optional[PlayerFeatures]:
+        """Try each candidate username on Lichess, then Chess.com. Returns
+        the first resolvable PlayerFeatures, else None."""
+        min_games = cfg_get(self.config, "chess_min_player_games", 10)
+        for source_name in ("lichess", "chesscom"):
+            source = get_source(source_name)
+            if source is None:
+                continue
+            for username in candidates:
+                try:
+                    ratings = source.get({"kind": "player",
+                                          "username": username})
+                except Exception as exc:  # noqa: BLE001 — dead feed must not kill the scan
+                    log.info("chess: %s lookup of %r failed: %s",
+                             source_name, username, exc)
+                    continue
+                if not any(r.get("player") == username.lower()
+                           and r.get("time_control") == time_control
+                           and r.get("rating") is not None for r in ratings):
+                    continue
+                try:
+                    games = source.get({"kind": "recent_games",
+                                        "username": username})
+                except Exception as exc:  # noqa: BLE001 — form degrades to 0.5
+                    log.info("chess: %s games for %r failed: %s",
+                             source_name, username, exc)
+                    games = []
+                feats = build_player_features(username, time_control,
+                                              ratings, games,
+                                              min_games=min_games)
+                if feats is not None:
+                    self._last_data_at = max(
+                        self._last_data_at,
+                        max((r.get("fetched_at", 0.0) for r in ratings),
+                            default=time.time()),
+                    )
+                    return feats
+        return None
+
+    def _market_prior(self, market: Market) -> Optional[Prediction]:
+        """No rating data anywhere: the market's own implied probability is
+        the prior, no model edge claimed — the edge engine will pass."""
+        mid = market.mid
+        if mid is None:
+            return None
+        self._last_data_at = time.time()
+        return Prediction(
+            niche=self.name,
+            market_id=market.market_id,
+            venue=market.venue,
+            quant_prob=mid,
+            model_name=MARKET_PRIOR_MODEL,
+            confidence=0.1,
+            features={"market_mid": mid},
+            rationale=("players not found on lichess or chess.com — "
+                       "market implied probability used as prior, "
+                       "no model edge claimed"),
+            data_as_of=self._last_data_at,
+        )
+
+    def upcoming_tournaments(self) -> list[dict]:
+        """Lichess arena tournaments inside the configured lookahead window
+        (surface area for a tournament-market scanner)."""
+        lichess = get_source("lichess")
+        hours = cfg_get(self.config, "chess_scan_lookahead_hours", 48)
+        if lichess is None or not hasattr(lichess, "get_upcoming_tournaments"):
+            return []
+        return lichess.get_upcoming_tournaments(max_hours_ahead=hours)
 
     def backtest(self, limit: int = 200) -> dict:
         return chess_model.backtest(self.chess_cfg, limit)

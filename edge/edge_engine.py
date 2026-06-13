@@ -115,45 +115,73 @@ class EdgeEngine:
         # Maker buy NO joining the ask (i.e. offering YES) — costs (1 - ask)
         candidates.append((Side.NO, True, 1.0 - ask, 1.0 - p, ask))
 
-        evaluated = []
+        evaluated: list[dict] = []
         for side, is_maker, cost, win_prob, yes_price in candidates:
             if not (0.0 < cost < 1.0):
                 continue
             fee = fees.per_contract(cost, is_maker=is_maker)
             ev = win_prob - cost - fee
 
-            required = cushion
             in_band = band_lo <= yes_price <= band_hi
-            if in_band:
+            required = cushion
+            ok = False
+            if in_band and not is_maker:
+                # Hard rule 3b: never take liquidity in the contested
+                # near-50c zone — fees peak there and the market is
+                # sharpest there.
+                reason = "coinflip_taker_trap"
+                required = None
+            else:
+                if in_band:
+                    required += extra_coinflip
                 if not is_maker:
-                    # Hard rule 3b: never take liquidity in the contested
-                    # near-50c zone — fees peak there and the market is
-                    # sharpest there.
-                    evaluated.append((side, is_maker, ev, fee, cost, yes_price,
-                                      "coinflip_taker_trap", False))
-                    continue
-                required += extra_coinflip
-            if not is_maker:
-                required += taker_extra
+                    required += taker_extra
+                ok = ev >= required
+                reason = "" if ok else "edge_below_cushion"
+            evaluated.append({
+                "side": side, "is_maker": is_maker, "cost": cost,
+                "win_prob": win_prob, "yes_price": yes_price,
+                "gross_edge": win_prob - cost, "fee": fee, "net_edge": ev,
+                "required": required, "in_band": in_band,
+                "viable": ok, "reason": reason,
+            })
 
-            ok = ev >= required
-            evaluated.append((side, is_maker, ev, fee, cost, yes_price,
-                              "" if ok else "edge_below_cushion", ok))
+        def fee_math(chosen: dict | None) -> dict:
+            # Full breakdown of the actual EV math, attached to every
+            # decision so the reporter renders exact values (never
+            # recomputed approximations) in the prediction embed.
+            return {
+                "venue": market.venue,
+                "model_prob": p,
+                "yes_bid": bid, "yes_ask": ask, "spread": spread,
+                "cushion": cushion,
+                "coinflip_extra": extra_coinflip,
+                "taker_extra": taker_extra,
+                "band": [band_lo, band_hi],
+                "prefer_maker": prefer_maker,
+                "chosen": self._export_candidate(chosen),
+                "candidates": [self._export_candidate(c) for c in evaluated],
+            }
 
-        viable = [e for e in evaluated if e[7]]
+        viable = [c for c in evaluated if c["viable"]]
         if not viable:
-            best = max(evaluated, key=lambda e: e[2], default=None)
+            best = max(evaluated, key=lambda c: c["net_edge"], default=None)
             return self._reject(
                 market, prediction,
-                best[6] if best and best[6] else "edge_below_cushion",
-                {"best_ev": round(best[2], 4) if best else None,
-                 "model_prob": p},
+                best["reason"] if best and best["reason"] else "edge_below_cushion",
+                {"best_ev": round(best["net_edge"], 4) if best else None,
+                 "model_prob": p,
+                 "fee_math": fee_math(best)},
             )
 
         # Among viable executions prefer maker (cheaper fees, earns the
         # spread), unless config says otherwise; break ties on EV.
-        viable.sort(key=lambda e: (e[1] == prefer_maker, e[2]), reverse=True)
-        side, is_maker, ev, fee, cost, yes_price, _, _ = viable[0]
+        viable.sort(key=lambda c: (c["is_maker"] == prefer_maker, c["net_edge"]),
+                    reverse=True)
+        chosen = viable[0]
+        side, is_maker = chosen["side"], chosen["is_maker"]
+        ev, fee = chosen["net_edge"], chosen["fee"]
+        cost, yes_price = chosen["cost"], chosen["yes_price"]
 
         sizing = size_bet(
             p=p if side == Side.YES else 1.0 - p,
@@ -165,7 +193,8 @@ class EdgeEngine:
         )
         if sizing.contracts <= 0:
             return self._reject(market, prediction, "sized_to_zero",
-                                {"capped_by": sizing.capped_by, "ev": ev})
+                                {"capped_by": sizing.capped_by, "ev": ev,
+                                 "fee_math": fee_math(chosen)})
 
         intent = BetIntent(
             intent_id=uuid.uuid4().hex,
@@ -186,7 +215,17 @@ class EdgeEngine:
             sizing=sizing,
         )
         return EdgeDecision(market.market_id, prediction.prediction_id,
-                            accepted=True, intent=intent)
+                            accepted=True, intent=intent,
+                            detail={"fee_math": fee_math(chosen)})
+
+    @staticmethod
+    def _export_candidate(c: dict | None) -> dict | None:
+        """JSON-safe copy of one evaluated execution candidate."""
+        if c is None:
+            return None
+        out = dict(c)
+        out["side"] = c["side"].value
+        return out
 
     @staticmethod
     def _reject(market: Market, prediction: Prediction, reason: str,

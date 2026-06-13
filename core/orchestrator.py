@@ -49,9 +49,11 @@ class Orchestrator:
         self.quant = QuantEngine()
         self.ai = AIOrchestrator(config)
         self.edge = EdgeEngine(config)
-        self.guardian = Guardian(config, self.ledger)
-        self.feedback = FeedbackLoop(self.ledger, config)
         self.reporter = DiscordReporter(config)
+        self.guardian = Guardian(config, self.ledger, reporter=self.reporter)
+        self.feedback = FeedbackLoop(self.ledger, config)
+        self._last_scan_at: dict[str, float] = {}
+        self._last_final_brier: dict[str, float] = {}
 
         if venue is not None:
             self.venue = venue
@@ -84,6 +86,8 @@ class Orchestrator:
             log.warning("scan(%s): kill switch active — skipping", niche_name)
             self.ledger.record_guardian_event("scan_skipped_kill_switch",
                                               {"niche": niche_name})
+            self.guardian.notify("kill_switch_active",
+                                 {"niche": niche_name, "action": "scan skipped"})
             return stats
 
         try:
@@ -98,7 +102,7 @@ class Orchestrator:
             if isinstance(self.venue, PaperVenue):
                 for fill in self.venue.tick(market.market_id):
                     self.ledger.record_fill(fill)
-                    self.reporter.fill(fill)
+                    self.reporter.fill(niche_name, fill)
 
             prediction = self.quant.predict(niche, market)
             if prediction is None:
@@ -107,6 +111,15 @@ class Orchestrator:
             self.ledger.record_prediction(prediction)
             stats["predictions"] += 1
 
+            adj = prediction.ai_adjustment
+            if adj is not None and not adj.error:
+                if adj.human_action_required and adj.human_action_description:
+                    self.reporter.ai_human_action_required(
+                        niche_name, market.market_id,
+                        adj.human_action_description)
+                if abs(prediction.final_prob - prediction.quant_prob) > 1e-9:
+                    self.reporter.ai_adjustment(niche_name, prediction, market)
+
             balance = self.venue.get_balance()
             decision = self.edge.evaluate(
                 prediction, market,
@@ -114,6 +127,8 @@ class Orchestrator:
                 remaining_market_capacity=self.guardian.remaining_market_capacity(
                     market.market_id),
             )
+            self.reporter.prediction_made(niche_name, prediction, market,
+                                          decision)
             if not decision.accepted:
                 stats["rejections"][decision.reject_reason] = \
                     stats["rejections"].get(decision.reject_reason, 0) + 1
@@ -144,11 +159,18 @@ class Orchestrator:
             self.ledger.record_order(order)
             if order.status not in (OrderStatus.REJECTED, OrderStatus.PENDING):
                 stats["orders"] += 1
-                self.reporter.bet_placed(intent, order, prediction)
+                self.reporter.bet_placed(niche_name, intent, order, prediction)
             for fill in self.venue.get_fills(since=order.created_at):
                 if fill.order_id == order.order_id:
                     self.ledger.record_fill(fill)
 
+        try:
+            stats["balance"] = self.venue.get_balance().cash
+        except Exception:  # noqa: BLE001 — summary stats are best-effort
+            stats["balance"] = 0.0
+        stats["niche_exposure"] = self.ledger.open_exposure(niche=niche_name)
+        self._last_scan_at[niche_name] = time.time()
+        self.reporter.niche_scan_complete(niche_name, stats)
         log.info("scan(%s): %s", niche_name, stats)
         return stats
 
@@ -165,7 +187,12 @@ class Orchestrator:
             pnl = self.venue.settle(market_id, outcome_yes)
             log.info("settled %s YES=%s paper pnl %+.2f",
                      market_id, outcome_yes, pnl)
-        self.reporter.settlement(market_id, outcome_yes)
+        else:
+            pnl = self.ledger.realized_pnl(market_id=market_id)
+        last = self.ledger.latest_prediction(market_id) or {}
+        self.reporter.settlement(
+            last.get("niche", ""), market_id, outcome_yes,
+            pnl=pnl, prediction_prob=last.get("final_prob", 0.5))
 
     # ------------------------------------------------------------- loop
     def run_forever(self) -> None:
@@ -189,6 +216,34 @@ class Orchestrator:
 
     def _run_feedback(self) -> None:
         self.feedback.run(self.quant, self.niches)
+        # Per-niche calibration report → niche Discord channel, with a
+        # trend vs the previous report (the "is it improving?" signal).
+        from store.calibration import build_report
+        for name in self.niches:
+            cal = build_report(self.ledger, niche=name)
+            report = {
+                "n": cal.n,
+                "quant_brier": cal.quant_brier,
+                "quant_log_loss": cal.quant_log_loss,
+                "final_brier": cal.final_brier,
+                "final_log_loss": cal.final_log_loss,
+                "ai_adjusted_count": cal.ai_adjusted_count,
+                "ai_helped_count": cal.ai_helped_count,
+                "ai_hurt_count": cal.ai_hurt_count,
+                "realized_pnl": cal.realized_pnl,
+                **self.ledger.niche_performance(name),
+            }
+            prev = self._last_final_brier.get(name)
+            if prev is not None and cal.final_brier is not None:
+                if cal.final_brier < prev - 1e-6:
+                    report["brier_trend"] = "improving"
+                elif cal.final_brier > prev + 1e-6:
+                    report["brier_trend"] = "worsening"
+                else:
+                    report["brier_trend"] = "flat"
+            if cal.final_brier is not None:
+                self._last_final_brier[name] = cal.final_brier
+            self.reporter.calibration_update(name, report)
 
     def _pulse_payload(self) -> dict:
         balance = self.venue.get_balance()
@@ -198,6 +253,8 @@ class Orchestrator:
             "cash": balance.cash,
             "exposure": self.ledger.open_exposure(),
             "guardian": self.guardian.status(),
+            "niches": list(self.niches),
+            "last_scans": dict(self._last_scan_at),
         }
 
     def _pulse(self) -> None:

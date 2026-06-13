@@ -64,6 +64,11 @@ class DataSource(abc.ABC):
     def normalize(self, raw: Any) -> list[dict]:
         """Turn a raw payload into a list of flat, JSON-safe records."""
 
+    def cache_ttl_for(self, query: dict) -> float:
+        """Per-query cache TTL; sources with endpoints of very different
+        volatility (ratings vs live pairings) override this."""
+        return self.cache_ttl
+
     def get(self, query: dict | None = None) -> list[dict]:
         """Cached, rate-limited fetch+normalize. The only entry point callers
         should use."""
@@ -72,7 +77,7 @@ class DataSource(abc.ABC):
         now = time.time()
         with self._lock:
             hit = self._cache.get(key)
-            if hit and now - hit[0] < self.cache_ttl:
+            if hit and now - hit[0] < self.cache_ttl_for(query):
                 return hit[1]
         self._throttle()
         raw = self.fetch(query)

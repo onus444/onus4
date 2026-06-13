@@ -121,13 +121,53 @@ class GlobalConfig:
         self.ledger_path = os.environ.get("ONUS4_LEDGER", "onus4_ledger.sqlite")
         self.scan_interval_seconds = 300
         self.feedback_interval_seconds = 24 * 3600
-        self.discord_enabled = bool(os.environ.get("DISCORD_WEBHOOK_URL"))
-        self.discord_webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "")
+
+        # ------------------------------------------------------------------
+        # Discord — per-niche channels
+        # ------------------------------------------------------------------
+        # System channel: Guardian alerts, hourly pulse, errors, AI
+        # human-action suggestions. Legacy DISCORD_WEBHOOK_URL still works as
+        # the system webhook when the new var is unset.
+        self.discord_system_webhook = (
+            os.environ.get("DISCORD_SYSTEM_WEBHOOK", "")
+            or os.environ.get("DISCORD_WEBHOOK_URL", "")
+        )
+        # Per-niche webhooks from DISCORD_WEBHOOK_{NICHE_UPPER}; a niche
+        # without its own webhook falls back to the system channel with a
+        # niche label (the reporter never silently drops a message).
+        self.discord_niche_webhooks = self._load_niche_webhooks()
+        self.discord_enabled = bool(self.discord_system_webhook
+                                    or self.discord_niche_webhooks)
+        self.discord_queue_max_size = 50    # per-webhook message queue bound
+
+        # ------------------------------------------------------------------
+        # Reporting behavior
+        # ------------------------------------------------------------------
+        self.report_all_predictions = True  # embed for EVERY prediction, not just bets
+        self.report_scan_summary = True     # niche_scan_complete after every scan
+
+        # ------------------------------------------------------------------
+        # Chess data
+        # ------------------------------------------------------------------
+        self.lichess_api_token = os.environ.get("LICHESS_API_TOKEN", "")
+        self.chess_scan_lookahead_hours = 48   # how far ahead to look for matches
+        self.chess_min_player_games = 10       # minimum games to trust a rating
 
         # ------------------------------------------------------------------
         # Niches
         # ------------------------------------------------------------------
         self.enabled_niches = ["chess", "esports"]
+
+    @staticmethod
+    def _load_niche_webhooks() -> dict:
+        """Load per-niche webhooks from env: DISCORD_WEBHOOK_{NICHE_UPPER}.
+        Adding a niche later = one entry in this list + the env var."""
+        result = {}
+        for niche in ["chess", "esports"]:
+            url = os.environ.get(f"DISCORD_WEBHOOK_{niche.upper()}", "")
+            if url:
+                result[niche] = url
+        return result
 
     # The env var is read at call time (not cached) so an operator can flip
     # LIVE_TRADING off in the environment and have it take effect on the next

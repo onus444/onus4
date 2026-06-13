@@ -45,7 +45,13 @@ and then either:
     participant withdrew, the market resolves on something other than what the
     model predicts).
 Never adjust on vibes, general reasoning about who "should" win, or to round
-numbers. The quant model already priced the matchup."""
+numbers. The quant model already priced the matchup.
+
+Separately: if during research you identify that a BETTER data source exists
+but using it requires a human act (API registration, account signup, key
+acquisition, paid subscription), report it via human_action_required /
+human_action_description. This never affects the current prediction — it is
+routed to the operators as a suggestion."""
 
 _DECISION_SCHEMA = {
     "type": "object",
@@ -66,8 +72,17 @@ _DECISION_SCHEMA = {
             "type": "string",
             "description": "Concrete, evidence-based reason for the decision. Cite which data you checked.",
         },
+        "human_action_required": {
+            "type": "boolean",
+            "description": "True if you identified a data-source improvement that needs a human act (API registration, signup, key acquisition).",
+        },
+        "human_action_description": {
+            "type": "string",
+            "description": "What the human should do and why it would improve predictions. Empty when human_action_required is false.",
+        },
     },
-    "required": ["adjusted_probability", "veto", "confidence", "rationale"],
+    "required": ["adjusted_probability", "veto", "confidence", "rationale",
+                 "human_action_required", "human_action_description"],
     "additionalProperties": False,
 }
 
@@ -117,6 +132,7 @@ class AIOrchestrator:
         messages = [{"role": "user", "content": self._build_prompt(prediction, market)}]
 
         data_requests = 0
+        sources_queried: list[str] = []
         response = None
         # Manual tool loop with a hard iteration cap — the AI's data budget
         # is part of its bounded authority.
@@ -136,6 +152,9 @@ class AIOrchestrator:
                 if block.type != "tool_use":
                     continue
                 data_requests += 1
+                src = str((block.input or {}).get("source", ""))
+                if src and src not in sources_queried:
+                    sources_queried.append(src)
                 if data_requests > max_requests:
                     payload = {"error": "data request budget exhausted"}
                 else:
@@ -148,7 +167,8 @@ class AIOrchestrator:
             messages.append({"role": "user", "content": results})
 
         decision = self._extract_decision(response, client, model)
-        return self._apply_bounds(decision, prediction, model, data_requests)
+        return self._apply_bounds(decision, prediction, model, data_requests,
+                                  sources_queried=tuple(sources_queried))
 
     def _build_prompt(self, prediction: Prediction, market: Market) -> str:
         sources = {n: s.description for n, s in all_sources().items()}
@@ -222,7 +242,8 @@ class AIOrchestrator:
         return json.loads(decision_text)
 
     def _apply_bounds(self, decision: dict, prediction: Prediction,
-                      model: str, data_requests: int) -> AIAdjustment:
+                      model: str, data_requests: int,
+                      sources_queried: tuple = ()) -> AIAdjustment:
         max_adj = cfg_get(self.config, "ai_max_abs_adjustment", 0.08)
         allow_veto = cfg_get(self.config, "ai_allow_veto", True)
         quant = prediction.quant_prob
@@ -248,4 +269,8 @@ class AIOrchestrator:
             data_requests_made=data_requests,
             model=model,
             clamped=clamped,
+            sources_queried=sources_queried,
+            human_action_required=bool(decision.get("human_action_required", False)),
+            human_action_description=str(
+                decision.get("human_action_description", ""))[:2000],
         )

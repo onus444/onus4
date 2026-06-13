@@ -40,11 +40,29 @@ class GuardianDecision:
 
 
 class Guardian:
-    def __init__(self, config, ledger: Ledger) -> None:
+    def __init__(self, config, ledger: Ledger, reporter=None) -> None:
         self.config = config
         self.ledger = ledger
+        self.reporter = reporter        # optional DiscordReporter (system channel)
         self._tripped = False           # circuit breaker latch (manual reset)
         self._tripped_reason = ""
+        self._last_notified: dict[str, float] = {}
+
+    def notify(self, event_type: str, detail: dict,
+               dedup_seconds: float = 600.0) -> None:
+        """Push a guardian event to the system Discord channel (synchronous,
+        bypasses the reporter queue). Deduplicated per event type so a
+        latched condition doesn't spam every scan."""
+        if self.reporter is None:
+            return
+        now = time.time()
+        if now - self._last_notified.get(event_type, 0.0) < dedup_seconds:
+            return
+        self._last_notified[event_type] = now
+        try:
+            self.reporter.guardian_event(event_type, detail)
+        except Exception:  # noqa: BLE001 — reporting must never break trading
+            log.exception("guardian: reporter notification failed")
 
     # ------------------------------------------------------------ checks
     def kill_switch_active(self) -> bool:
@@ -121,6 +139,15 @@ class Guardian:
                 "market_id": intent.market_id,
                 "reasons": reasons,
             })
+            # System-level halts (not per-bet exposure caps) go to Discord.
+            for reason in reasons:
+                if reason.startswith(("kill_switch", "stale_data",
+                                      "daily_loss_cap", "weekly_loss_cap",
+                                      "circuit_breaker")):
+                    self.notify(reason.split(":")[0], {
+                        "market_id": intent.market_id,
+                        "detail": reason,
+                    })
         return decision
 
     def _check_exposure(self, intent: BetIntent) -> list[str]:
@@ -149,6 +176,8 @@ class Guardian:
             log.critical("guardian: CIRCUIT BREAKER TRIPPED — %s", reason)
             self.ledger.record_guardian_event("circuit_breaker_trip",
                                               {"reason": reason})
+            self.notify("circuit_breaker_trip", {"reason": reason},
+                        dedup_seconds=0.0)
 
     def reset_breaker(self) -> None:
         """Manual, deliberate reset (CLI). Logged."""

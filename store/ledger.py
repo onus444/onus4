@@ -213,7 +213,8 @@ class Ledger:
         return [dict(r) for r in self._query(sql, tuple(params))]
 
     def realized_pnl(self, since: float = 0.0,
-                     niche: str | None = None) -> float:
+                     niche: str | None = None,
+                     market_id: str | None = None) -> float:
         """P&L of settled fills since a timestamp (USD). A YES fill at price
         c pays (1−c) per contract on YES settlement, −c otherwise; mirrored
         for NO. Fees subtracted."""
@@ -228,6 +229,9 @@ class Ledger:
             sql += (" AND f.order_id IN (SELECT order_id FROM orders WHERE "
                     "intent_id IN (SELECT intent_id FROM bet_intents WHERE niche = ?))")
             params.append(niche)
+        if market_id:
+            sql += " AND f.market_id = ?"
+            params.append(market_id)
         pnl = 0.0
         for r in self._query(sql, tuple(params)):
             yes_cost = r["price"]
@@ -260,6 +264,51 @@ class Ledger:
             cost = r["price"] if r["side"] == "yes" else 1.0 - r["price"]
             exposure += cost * r["quantity"]
         return round(exposure, 2)
+
+    def latest_prediction(self, market_id: str) -> Optional[dict]:
+        """Most recent prediction recorded for a market (settlement embeds
+        need the niche and the probability we went in with)."""
+        rows = self._query(
+            "SELECT * FROM predictions WHERE market_id = ? "
+            "ORDER BY created_at DESC LIMIT 1", (market_id,))
+        return dict(rows[0]) if rows else None
+
+    def niche_performance(self, niche: str, since: float = 0.0) -> dict:
+        """Bet-level performance for the calibration report: total bets,
+        win rate over settled markets, ROI on settled stake."""
+        bets = self._query(
+            "SELECT COUNT(*) AS n FROM bet_intents "
+            "WHERE guardian_approved = 1 AND niche = ? AND created_at >= ?",
+            (niche, since))[0]["n"]
+        rows = self._query(
+            "SELECT f.market_id, f.side, f.quantity, f.price, f.fee, "
+            "o2.outcome_yes FROM fills f "
+            "JOIN outcomes o2 ON o2.market_id = f.market_id "
+            "JOIN orders o ON o.order_id = f.order_id "
+            "JOIN bet_intents b ON b.intent_id = o.intent_id "
+            "WHERE b.niche = ? AND f.filled_at >= ?", (niche, since))
+        by_market: dict[str, float] = {}
+        staked = 0.0
+        for r in rows:
+            cost = r["price"] if r["side"] == "yes" else 1.0 - r["price"]
+            if r["side"] == "yes":
+                payoff = (1.0 - cost) if r["outcome_yes"] else -cost
+            else:
+                payoff = (1.0 - cost) if not r["outcome_yes"] else -cost
+            pnl = payoff * r["quantity"] - r["fee"]
+            by_market[r["market_id"]] = by_market.get(r["market_id"], 0.0) + pnl
+            staked += cost * r["quantity"] + r["fee"]
+        wins = sum(1 for v in by_market.values() if v > 0)
+        settled = len(by_market)
+        pnl_total = sum(by_market.values())
+        return {
+            "total_bets": bets,
+            "settled_markets": settled,
+            "wins": wins,
+            "win_rate": (wins / settled) if settled else None,
+            "staked": round(staked, 2),
+            "roi": (pnl_total / staked) if staked > 0 else None,
+        }
 
     def unsettled_markets(self) -> list[str]:
         rows = self._query(

@@ -1,0 +1,176 @@
+"""Discord reporter: per-niche routing, rate limiting, queue overflow policy,
+and the never-break-trading posture."""
+
+import pytest
+
+import reporting.discord_reporter as dr
+from reporting.discord_reporter import DiscordReporter, _WebhookClient
+
+SYSTEM_URL = "https://discord.test/system"
+CHESS_URL = "https://discord.test/chess"
+
+
+class _FakeResponse:
+    status_code = 204
+
+
+@pytest.fixture
+def posts(monkeypatch):
+    """Capture every webhook POST as (url, payload)."""
+    sent = []
+
+    def fake_post(url, json=None, timeout=None):
+        sent.append((url, json))
+        return _FakeResponse()
+
+    monkeypatch.setattr(dr.requests, "post", fake_post)
+    return sent
+
+
+@pytest.fixture
+def reporter(config, posts):
+    config.discord_enabled = True
+    config.discord_system_webhook = SYSTEM_URL
+    config.discord_niche_webhooks = {"chess": CHESS_URL}
+    rep = DiscordReporter(config)
+    rep._autostart = False      # tests drain deterministically
+    return rep
+
+
+def _drain_all(reporter):
+    for client in reporter._clients.values():
+        client.drain_pending()
+
+
+# --------------------------------------------------------------- routing
+def test_niche_event_routes_to_niche_webhook(reporter, posts):
+    reporter.niche_scan_complete("chess", {"markets": 3, "predictions": 1,
+                                           "orders": 0, "rejections": {}})
+    _drain_all(reporter)
+    assert len(posts) == 1
+    assert posts[0][0] == CHESS_URL
+
+
+def test_system_event_routes_to_system_webhook(reporter, posts):
+    reporter.pulse({"mode": "PAPER", "venue": "paper", "cash": 1000,
+                    "exposure": 0, "guardian": {}})
+    _drain_all(reporter)
+    assert posts[0][0] == SYSTEM_URL
+
+
+def test_unconfigured_niche_falls_back_to_system_with_label(reporter, posts):
+    reporter.niche_scan_complete("esports", {"markets": 1, "rejections": {}})
+    _drain_all(reporter)
+    assert posts[0][0] == SYSTEM_URL
+    title = posts[0][1]["embeds"][0]["title"]
+    assert title.startswith("[esports]")
+
+
+def test_disabled_reporter_sends_nothing(config, posts):
+    config.discord_enabled = False
+    rep = DiscordReporter(config)
+    rep.pulse({"guardian": {}})
+    rep.guardian_event("kill_switch", {})
+    assert posts == []
+
+
+# ----------------------------------------------------------- queue policy
+def test_overflow_drops_oldest_noncritical_never_a_bet(posts):
+    client = _WebhookClient("u", max_queue=3, autostart=False)
+    client.enqueue({"id": "pulse1"}, critical=False)
+    client.enqueue({"id": "bet1"}, critical=True)
+    client.enqueue({"id": "pulse2"}, critical=False)
+    client.enqueue({"id": "bet2"}, critical=True)       # drops pulse1
+    client.enqueue({"id": "settlement"}, critical=True)  # drops pulse2
+    ids = [p["id"] for p, _ in client._queue]
+    assert ids == ["bet1", "bet2", "settlement"]
+
+
+def test_overflow_with_only_critical_keeps_all(posts):
+    client = _WebhookClient("u", max_queue=2, autostart=False)
+    for i in range(4):
+        client.enqueue({"id": f"bet{i}"}, critical=True)
+    assert len(client._queue) == 4      # bound exceeded rather than drop a bet
+
+
+# ----------------------------------------------------------- rate limiting
+def test_rate_limiter_caps_sends_per_window(posts):
+    client = _WebhookClient("u", max_queue=50, rate_limit=2,
+                            window_seconds=60.0, autostart=False)
+    for i in range(3):
+        client.enqueue({"id": i})
+    assert client.drain_pending() == 2          # window full after 2
+    assert len(posts) == 2
+    assert len(client._queue) == 1              # third queued, not dropped
+    assert client._seconds_until_slot() > 0
+
+
+def test_window_expiry_frees_slots(posts):
+    client = _WebhookClient("u", rate_limit=2, window_seconds=60.0,
+                            autostart=False)
+    client._sent_at = [0.0, 0.0]                # ancient sends
+    assert client._seconds_until_slot() == 0.0  # expired entries pruned
+
+
+# ------------------------------------------------------------- guardian
+def test_guardian_event_bypasses_queue(reporter, posts):
+    reporter.guardian_event("circuit_breaker_trip", {"reason": "daily_loss"})
+    # No drain: must have posted synchronously, straight to system channel.
+    assert len(posts) == 1
+    assert posts[0][0] == SYSTEM_URL
+    embed = posts[0][1]["embeds"][0]
+    assert "circuit_breaker_trip" in embed["title"]
+    assert embed["color"] == dr.BAD
+
+
+def test_send_failure_never_raises(reporter, monkeypatch):
+    def boom(*a, **k):
+        raise OSError("discord down")
+
+    monkeypatch.setattr(dr.requests, "post", boom)
+    reporter.guardian_event("kill_switch", {})          # synchronous path
+    client = reporter._clients[SYSTEM_URL]
+    client.enqueue({"x": 1})
+    client.drain_pending()                              # queued path
+
+
+# ---------------------------------------------------------------- embeds
+def test_embed_footer_has_niche_and_utc(reporter, posts):
+    reporter.niche_scan_complete("chess", {"rejections": {}})
+    _drain_all(reporter)
+    footer = posts[0][1]["embeds"][0]["footer"]["text"]
+    assert footer.startswith("onus4 • chess • ")
+    assert footer.endswith("UTC")
+
+
+def test_scan_summary_shows_top_pass_reason(reporter, posts):
+    reporter.niche_scan_complete("chess", {
+        "markets": 5, "predictions": 4, "orders": 1,
+        "rejections": {"edge_below_cushion": 2, "spread_too_wide": 1},
+    })
+    _drain_all(reporter)
+    fields = {f["name"]: f["value"] for f in posts[0][1]["embeds"][0]["fields"]}
+    assert fields["Passes"] == "3 (top: edge_below_cushion)"
+
+
+def test_ai_human_action_goes_to_system_channel(reporter, posts):
+    reporter.ai_human_action_required(
+        "chess", "MKT-1", "FIDE live ratings API requires registration")
+    _drain_all(reporter)
+    assert posts[0][0] == SYSTEM_URL    # never the niche channel
+    embed = posts[0][1]["embeds"][0]
+    assert "Human Action Required" in embed["title"]
+    fields = {f["name"]: f["value"] for f in embed["fields"]}
+    assert fields["Niche"] == "chess"
+    assert "registration" in fields["What to do"]
+
+
+def test_settlement_colors_by_pnl(reporter, posts):
+    reporter.settlement("chess", "M1", True, pnl=4.2, prediction_prob=0.71)
+    reporter.settlement("chess", "M2", False, pnl=-3.0, prediction_prob=0.71)
+    _drain_all(reporter)
+    win, loss = posts[0][1]["embeds"][0], posts[1][1]["embeds"][0]
+    assert win["color"] == dr.GOOD
+    assert loss["color"] == dr.BAD
+    note = next(f["value"] for f in win["fields"] if f["name"] == "Calibration")
+    assert note == "model predicted 0.71, outcome YES — correct"

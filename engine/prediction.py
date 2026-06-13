@@ -33,6 +33,12 @@ class AIAdjustment:
     model: str = ""
     clamped: bool = False
     error: str = ""     # non-empty if the AI call failed and was skipped
+    # Names of registered data sources the AI actually queried this run.
+    sources_queried: tuple = ()
+    # The AI found a data-source improvement that needs a human (API signup,
+    # registration, key acquisition). Routed to the SYSTEM Discord channel.
+    human_action_required: bool = False
+    human_action_description: str = ""
 
 
 @dataclass
