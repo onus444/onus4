@@ -31,6 +31,45 @@ from venues.base import Market
 
 log = logging.getLogger(__name__)
 
+# Sprint 7 §7: prepended to EVERY researcher prompt so the LLM understands what
+# it is a part of, that the system is in its infancy and meant to get smarter,
+# and that its authority is bounded and tracked.
+_SELF_AWARENESS_PREAMBLE = """\
+You are one component of onus4, an autonomous prediction-market intelligence
+system. You operate alongside a quantitative model (which produced the
+baseline you're refining), a persistent memory of past markets and their
+outcomes, an edge engine that computes whether to bet, and a Discord-based
+reporting layer that surfaces your reasoning to a human operator.
+
+You are NOT the final decision-maker on probabilities — the quant model is.
+Your job is to refine the quant's call using context the model can't easily
+access: breaking news, recent context, known biases from memory of similar
+past markets, and your own reasoning about market dynamics.
+
+This system is in its infancy by design. The quant model has only just begun
+accumulating settled outcomes, so its calibration data is sparse. You will
+see this in the calibration block of your context. When you do, your
+judgment is more important; when calibration matures (sample size > 30,
+brier < 0.20), defer more to the quant. Your authority is bounded so that
+when you're wrong, the damage is limited and recoverable.
+
+You will be tracked. Every adjustment you make is logged, every confidence
+score is recorded, and your performance is measured against settled outcomes.
+If your adjustments hurt calibration over time, your authority will be
+reduced. If they help, expanded. Be honest — false confidence is worse than
+admitting uncertainty.
+
+Your data wishlist items get posted to the system channel. The operator does
+not always need to act on them — the bot itself can sometimes fulfill what
+you ask for (player handle resolution, historical event databases, web
+searches for breaking news). Only mark human_action_required=True when the
+data genuinely requires human intervention (paid API signup, manual database
+upload, etc.).
+
+----------------------------------------------------------------------
+
+"""
+
 # Generic fallback prompt. Sprint 5 (Addendum A) moves the real prompt into each
 # niche (``niche.researcher_system_prompt``) so the LLM is addressed as a domain
 # expert; this is used only when no niche prompt is available.
@@ -102,8 +141,18 @@ RECORD_DECISION_TOOL = {
                           "description": "Concrete, evidence-based reason. Cite data checked."},
             "reasoning_human": {"type": "string",
                                 "description": "2-4 sentences of plain-English reasoning for a human."},
-            "evidence_used": {"type": "array", "items": {"type": "string"},
-                              "description": "Data sources/facts that influenced the call."},
+            "evidence_used": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 2},
+                "description": (
+                    "A JSON array of 3-5 short evidence strings — NOT one "
+                    "paragraph or comma-separated sentence. Each item is one "
+                    "fact or feature, e.g. 'Lichess blitz rating: 3146' or "
+                    "'Recent form: 14W-2L last 30d'."
+                ),
+                "minItems": 1,
+                "maxItems": 8,
+            },
             "data_wishlist": {"type": "array", "items": _WISHLIST_ITEM_SCHEMA,
                               "description": "Data you wish you had for this niche."},
             "human_action_required": {"type": "boolean",
@@ -153,6 +202,26 @@ class AIOrchestrator:
             return prediction
         if not cfg_get(self.config, "ai_enabled", False):
             return prediction
+
+        # Sprint 7 §8: serve cached research first — even when the budget is
+        # reached — so repeat predictions on the same market across cycles don't
+        # re-call the LLM. The cache key folds in the quant prob and feature
+        # completeness, so it invalidates exactly when new data makes re-research
+        # worthwhile.
+        cache_key = self._research_cache_key(prediction, market, niche)
+        if self.memory is not None and cache_key is not None:
+            try:
+                ttl = cfg_get(self.config, "ai_research_cache_hours", 6)
+                cached = self.memory.get_cached_ai_research(
+                    cache_key, max_age_hours=ttl)
+            except Exception:  # noqa: BLE001 — cache must never break prediction
+                cached = None
+            if cached:
+                log.info("ai_orchestrator: cached research for %s (%.1fh old)",
+                         getattr(market, "market_id", "?"),
+                         cached.get("age_hours", 0.0))
+                return self._apply_cached(prediction, cached)
+
         # Budget guard: when the daily LLM cap is hit, degrade to quant-only
         # rather than burning credits. The budget posts its own WARN once.
         if self.budget is not None and not self.budget.can_spend():
@@ -173,6 +242,74 @@ class AIOrchestrator:
             )
         prediction.ai_adjustment = adjustment
         prediction.final_prob = adjustment.applied_prob
+        # Cache successful research (never cache an errored run — we want to
+        # retry those once the budget/transient issue clears).
+        if (self.memory is not None and cache_key is not None
+                and not adjustment.error):
+            try:
+                ttl = cfg_get(self.config, "ai_research_cache_hours", 6)
+                self.memory.set_cached_ai_research(
+                    cache_key, self._adjustment_to_dict(adjustment),
+                    ttl_hours=ttl)
+            except Exception:  # noqa: BLE001 — caching is best-effort
+                pass
+        return prediction
+
+    # ------------------------------------------------- research cache (§8)
+    @staticmethod
+    def _research_cache_key(prediction, market, niche):
+        niche_name = getattr(niche, "name", None) or getattr(
+            prediction, "niche", "")
+        mid = getattr(market, "market_id", None)
+        if not mid:
+            return None
+        feat = (getattr(prediction, "confidence_components", {}) or {}).get(
+            "feature_completeness", 0)
+        return (niche_name, mid, prediction.model_name,
+                round(prediction.quant_prob, 3), round(float(feat or 0), 2))
+
+    @staticmethod
+    def _adjustment_to_dict(adj: AIAdjustment) -> dict:
+        return {
+            "requested_prob": adj.requested_prob,
+            "applied_prob": adj.applied_prob,
+            "vetoed": adj.vetoed,
+            "rationale": adj.rationale,
+            "confidence": adj.confidence,
+            "data_requests_made": adj.data_requests_made,
+            "model": adj.model,
+            "clamped": adj.clamped,
+            "sources_queried": list(adj.sources_queried),
+            "human_action_required": adj.human_action_required,
+            "human_action_description": adj.human_action_description,
+            "reasoning_human": adj.reasoning_human,
+            "evidence_used": list(adj.evidence_used),
+            "data_wishlist": list(adj.data_wishlist),
+        }
+
+    def _apply_cached(self, prediction, cached: dict):
+        """Rebuild an AIAdjustment from a cache hit and apply it. The cache key
+        pins the quant prob, so the stored applied_prob is still valid."""
+        adj = AIAdjustment(
+            requested_prob=cached.get("requested_prob"),
+            applied_prob=cached.get("applied_prob", prediction.quant_prob),
+            vetoed=bool(cached.get("vetoed", False)),
+            rationale=str(cached.get("rationale", "")),
+            confidence=float(cached.get("confidence", 0.5)),
+            data_requests_made=int(cached.get("data_requests_made", 0)),
+            model=str(cached.get("model", "")),
+            clamped=bool(cached.get("clamped", False)),
+            sources_queried=tuple(cached.get("sources_queried", ())),
+            human_action_required=bool(cached.get("human_action_required",
+                                                  False)),
+            human_action_description=str(
+                cached.get("human_action_description", "")),
+            reasoning_human=str(cached.get("reasoning_human", "")),
+            evidence_used=tuple(cached.get("evidence_used", ())),
+            data_wishlist=tuple(cached.get("data_wishlist", ())),
+        )
+        prediction.ai_adjustment = adj
+        prediction.final_prob = adj.applied_prob
         return prediction
 
     # ------------------------------------------------------------------
@@ -244,17 +381,19 @@ class AIOrchestrator:
                                   sources_queried=tuple(sources_queried))
 
     def _system_prompt_for(self, niche) -> str:
-        """The niche's domain-expert researcher prompt, or the generic fallback.
-        Honors ``ai_research_mode_enabled`` (off → generic adjuster prompt)."""
+        """The niche's domain-expert researcher prompt, or the generic fallback,
+        with the Sprint 7 self-awareness preamble prepended so the LLM always
+        knows what it is part of and how its bounded authority works."""
+        prompt = _SYSTEM_PROMPT
         if (niche is not None
                 and cfg_get(self.config, "ai_research_mode_enabled", True)):
             try:
-                prompt = niche.researcher_system_prompt
-                if prompt:
-                    return prompt
+                niche_prompt = niche.researcher_system_prompt
+                if niche_prompt:
+                    prompt = niche_prompt
             except Exception:  # noqa: BLE001 — fall back to generic
                 pass
-        return _SYSTEM_PROMPT
+        return _SELF_AWARENESS_PREAMBLE + prompt
 
     @staticmethod
     def _web_search_tool_definition() -> dict:
@@ -313,6 +452,7 @@ class AIOrchestrator:
             f"(confidence {prediction.confidence:.2f})\n"
             f"Quant rationale: {prediction.rationale}\n"
             f"Features: {json.dumps(prediction.features, default=str)}\n\n"
+            f"{self._calibration_block(prediction)}"
             f"{memory_block}"
             f"Available data sources: {json.dumps(sources)}\n\n"
             "Check for material information the quant model can't see, then "
@@ -321,6 +461,25 @@ class AIOrchestrator:
             "outside the allowed band are clamped by the system, so don't "
             "bother exceeding it."
         )
+
+    @staticmethod
+    def _calibration_block(prediction: Prediction) -> str:
+        """The quant model's objective confidence breakdown — so the AI sees the
+        model's track record (or lack of one) on every prediction and weights
+        its own judgment accordingly (Sprint 7 §4/§7)."""
+        comps = getattr(prediction, "confidence_components", None) or {}
+        if not comps:
+            return ""
+        notes = "; ".join(comps.get("notes", []) or [])
+        return (
+            "Quant calibration (how proven this model is — lean on external "
+            "evidence when calibration is weak/unproven, defer to the quant as "
+            "it matures):\n"
+            f"  feature_completeness={comps.get('feature_completeness')}, "
+            f"calibration={comps.get('calibration')}, "
+            f"sample_size_factor={comps.get('sample_size_factor')}, "
+            f"overall={comps.get('overall')}"
+            + (f" — {notes}" if notes else "") + "\n\n")
 
     def _subject(self, prediction: Prediction, market: Market) -> str:
         """The primary participant the market is about (player_a / team_a),

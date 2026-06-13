@@ -9,6 +9,7 @@ Commands:
     settle MARKET --outcome yes|no
     guardian                  print Guardian status
     reset-breaker             manually re-arm the circuit breaker
+    bootstrap-chess           build the titled-player crosswalk + TT history
     health                    health-check every data source
 """
 
@@ -124,6 +125,29 @@ def cmd_reset_breaker(args) -> int:
     return 0
 
 
+def cmd_bootstrap_chess(args) -> int:
+    """Build the chess data sources the bot keeps asking for: the titled-player
+    name→handle crosswalk and the Titled Tuesday history backfill. Free,
+    unauthenticated Chess.com API; run once (the orchestrator also runs this
+    automatically on first startup)."""
+    orch = _build_orchestrator()
+    niche = orch.niches.get("chess")
+    if niche is None:
+        print("chess niche not enabled")
+        return 1
+    print("bootstrapping titled-player handle table (one-time, ~5 minutes)...")
+    n_handles = niche.bootstrap_player_handles()
+    orch.memory.mark_capability_added("chess_player_resolver", "chess")
+    print(f"  resolved {n_handles} titled-player handles")
+    weeks = args.weeks
+    print(f"backfilling the last {weeks} Titled Tuesday events...")
+    n_events = niche.backfill_titled_tuesday(weeks=weeks)
+    if n_events:
+        orch.memory.mark_capability_added("chess_titled_tuesday", "chess")
+    print(f"  stored {n_events} Titled Tuesday events")
+    return 0
+
+
 def cmd_health(args) -> int:
     from data_sources import all_sources, register_source
     from data_sources.chesscom import ChessComSource
@@ -183,6 +207,11 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("reset-breaker", help="re-arm the circuit breaker")
     p.set_defaults(fn=cmd_reset_breaker)
+
+    p = sub.add_parser("bootstrap-chess",
+                       help="build the titled-player crosswalk + TT history")
+    p.add_argument("--weeks", type=int, default=52)
+    p.set_defaults(fn=cmd_bootstrap_chess)
 
     p = sub.add_parser("health", help="data source health checks")
     p.set_defaults(fn=cmd_health)

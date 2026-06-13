@@ -62,6 +62,15 @@ class Cs2Discovery(NicheDiscovery):
         re.IGNORECASE,
     )
 
+    # Generic "{TEAM_A} vs {TEAM_B}[ at/in ...]" — the plain headline form Kalshi
+    # uses for many CS2 series (e.g. "NaVi vs G2 at IEM Cologne"). Tried last, so
+    # the structured Will-X-win forms above win when they apply.
+    _PLAIN_VS_RE = re.compile(
+        r"^(?P<team_a>.+?)\s+(?:vs\.?|versus)\s+(?P<team_b>.+?)"
+        r"(?:\s+(?:at|in|@)\s+.+)?\??\s*$",
+        re.IGNORECASE,
+    )
+
     def __init__(self, matcher=None, memory=None) -> None:
         self.matcher = matcher
         self.memory = memory
@@ -171,6 +180,17 @@ class Cs2Discovery(NicheDiscovery):
                 "game": "CS2",
                 "tournament": None,
                 "matched_by": "regex_match_winner",
+            }
+
+        m = self._PLAIN_VS_RE.match(title)
+        if m:
+            return {
+                "match_type": "match_winner",
+                "team_a": m.group("team_a").strip(),
+                "team_b": m.group("team_b").strip(),
+                "game": "CS2",
+                "tournament": None,
+                "matched_by": "regex_plain_vs",
             }
 
         return {

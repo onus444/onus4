@@ -17,23 +17,19 @@ from typing import Optional
 from config import cfg_get
 from data_sources import get_source
 from engine.prediction import Prediction
-from niches.base import Niche
+from niches.base import Niche, QuantModel
 from niches.chess import model as chess_model
 from niches.chess.config import ChessConfig
-from niches.chess.features import (
-    MatchupFeatures,
-    PlayerFeatures,
-    build_player_features,
-    candidate_usernames,
-    extract_matchup_fragments,
-    infer_time_control,
-    parse_matchup,
+from niches.chess.models.match_winner import (
+    MARKET_PRIOR_MODEL,
+    ChessMatchWinnerModel,
 )
+from niches.chess.models.tournament_winner import ChessTournamentWinnerModel
+from niches.chess.player_resolver import PlayerResolver
+from niches.chess.titled_tuesday_history import TitledTuesdayHistory
 from venues.base import Market
 
 log = logging.getLogger(__name__)
-
-MARKET_PRIOR_MODEL = "chess_market_prior_v1"
 
 # Sprint 5 (Addendum A1): the chess researcher prompt. The LLM is addressed as
 # a chess domain expert — the features and data sources it reasons about are
@@ -79,6 +75,18 @@ Your output is structured via the record_decision tool. You will:
   ChessBase opening databases, individual coach commentary feeds), list them in
   data_wishlist with concrete acquisition paths.
 
+For Titled Tuesday markets specifically: chess.com does not expose a public
+registration API ahead of time, but the live event lobby at chess.com IS
+search-indexed. When you need to confirm whether a specific player is
+registered/participating in a near-term Titled Tuesday event, use web_search
+with a query like:
+    "Titled Tuesday {date} chess.com {player_name}"
+or for live event status:
+    "chess.com Titled Tuesday live {date}"
+Use this tool selectively — only when participation is genuinely
+load-bearing for the call (e.g. obscure entrants where confidence in
+participation would swing your call by >10%).
+
 If the quant prediction is already solid, return delta=0 and say so. Honesty about
 "nothing to add" is more valuable than fake adjustments.
 """
@@ -101,6 +109,16 @@ class ChessNiche(Niche):
         super().__init__(config)
         self.chess_cfg = ChessConfig()
         self._last_data_at = 0.0
+        # Sprint 7: per-market-type QuantModel registry. Each model is built
+        # once; the niche owns shared helpers (the player resolver, the TT
+        # history) and passes them via context.
+        self.models: dict[str, QuantModel] = {
+            "match_winner": ChessMatchWinnerModel(config),
+            "tournament_winner": ChessTournamentWinnerModel(config),
+        }
+        # Built lazily in _build_context once ``memory`` has been injected.
+        self._player_resolver: PlayerResolver | None = None
+        self._tt_history: TitledTuesdayHistory | None = None
 
     @property
     def researcher_system_prompt(self) -> str:
@@ -116,240 +134,97 @@ class ChessNiche(Niche):
         return any(k in text for k in keywords)
 
     def predict(self, market: Market) -> Optional[Prediction]:
-        # Tournament-winner branch — single player vs field.
+        """Dispatch to the QuantModel registered for the market's type. The
+        per-market-type logic lives in ``niches/chess/models/`` now — this is
+        pure routing (Sprint 7)."""
         meta = self._market_metadata(market)
-        mtype = meta.get("market_type")
-        if mtype == "tournament_winner" or (meta.get("player_a") and not meta.get("player_b")):
-            player_name = meta.get("player_a")
-            if not player_name:
-                return None
-            field_median, field_size = chess_model._field_for_tournament(
-                meta.get("tournament"))
-            rating = self._fetch_player_blitz_rating(player_name)
-            prob = chess_model._tournament_winner_prob(
-                rating, field_median, field_size)
-            confidence = 0.45 if rating is not None else 0.20
-            rationale = (
-                f"{player_name} tournament winner: rating={rating}, "
-                f"field median {field_median:.0f} (n≈{field_size}) "
-                f"→ P(win)={prob:.3f}"
-            )
-            return Prediction(
-                niche=self.name,
-                market_id=market.market_id,
-                venue=market.venue,
-                quant_prob=prob,
-                model_name=chess_model.TOURNAMENT_WINNER_MODEL_NAME,
-                confidence=confidence,
-                features={
-                    "player_rating": rating,
-                    "field_median": field_median,
-                    "field_size": field_size,
-                    "tournament": meta.get("tournament"),
-                    "player_a": player_name,
-                    "market_type": "tournament_winner",
-                },
-                rationale=rationale,
-                data_as_of=self._last_data_at or time.time(),
-            )
-
-        tc = infer_time_control(market.title, self.chess_cfg)
-
-        # Roster-verified usernames first; raw title fragments as fallback.
-        matchup = parse_matchup(market.title, self.chess_cfg)
-        if matchup is not None:
-            cands_a, cands_b = [matchup[0]], [matchup[1]]
-        else:
-            frags = extract_matchup_fragments(market.title)
-            if frags is None:
-                log.debug("chess: cannot parse matchup from %r", market.title)
-                return None
-            cands_a = candidate_usernames(frags[0])
-            cands_b = candidate_usernames(frags[1])
-
-        feats_a = self._player_features(cands_a, tc)
-        feats_b = self._player_features(cands_b, tc)
-        if feats_a is None or feats_b is None:
-            missing = [str(c) for c, f in ((cands_a, feats_a), (cands_b, feats_b))
-                       if f is None]
-            log.warning("chess: no rating on lichess or chess.com for %s "
-                        "(market %r) — using market implied prior",
-                        ", ".join(missing), market.title)
-            return self._market_prior(market)
-
-        features = MatchupFeatures(feats_a, feats_b, tc, self._last_data_at)
-
-        # Memory-driven soft prior: apply learnings from past settled markets
-        # (player strength vs market, per-tournament model bias) as a bounded
-        # calibration shift BEFORE the model emits its number, so the AI layer
-        # works from an already-better prior. No-op when memory is absent.
-        meta = market.raw.get("metadata", {}) if isinstance(market.raw, dict) else {}
-        shift, learn_feats = self._memory_calibration(meta)
-
-        prob, confidence, rationale = chess_model.win_probability(
-            features, self.chess_cfg, calibration_shift=shift
-        )
-        feat_dict = features.to_dict()
-        feat_dict.update(learn_feats)
-        return Prediction(
-            niche=self.name,
-            market_id=market.market_id,
-            venue=market.venue,
-            quant_prob=prob,
-            model_name=chess_model.MODEL_NAME,
-            confidence=confidence,
-            features=feat_dict,
-            rationale=rationale,
-            data_as_of=self._last_data_at,
-        )
-
-    def _memory_calibration(self, meta: dict) -> tuple[float, dict]:
-        """Compute a bounded calibration shift (probability points for player A)
-        from MarketMemory learnings, plus extra features for provenance.
-
-        Sources, all grounded in realized outcomes:
-          * ``model_calibration`` for the tournament — correct systematic model
-            bias (we shift opposite the measured bias).
-          * ``player_strength`` for each player — markets that historically
-            under/overprice a player pull the prior toward the realized rate.
-          * historical win rate for player A — surfaced as a feature.
-        """
-        memory = getattr(self, "memory", None)
-        if memory is None:
-            return 0.0, {}
-        cap = cfg_get(self.config, "ai_max_abs_adjustment", 0.08)
-        shift = 0.0
-        feats: dict = {}
-
-        tournament = meta.get("tournament")
-        if tournament:
-            for ln in memory.get_learnings("chess", subject=str(tournament)):
-                if ln.get("learning_type") == "model_calibration":
-                    bias = (ln.get("value", {}) or {}).get("avg_model_bias", 0.0)
-                    # We run `bias` too high → shift down by that much.
-                    shift -= bias * float(ln.get("confidence", 0.5))
-                    feats["learn_model_bias"] = bias
-
-        def player_pull(subject, sign):
-            nonlocal shift
-            if not subject:
-                return
-            for ln in memory.get_learnings("chess", subject=str(subject)):
-                if ln.get("learning_type") != "player_strength":
-                    continue
-                val = ln.get("value", {}) or {}
-                delta = val.get("delta", 0.0)  # true_rate − implied
-                shift += sign * delta * float(ln.get("confidence", 0.5))
-                feats[f"learn_{'a' if sign > 0 else 'b'}_delta"] = delta
-
-        player_pull(meta.get("player_a"), +1.0)
-        player_pull(meta.get("player_b"), -1.0)
-
-        # Historical win rate for player A as a feature (cross-market signal).
-        subj_a = meta.get("player_a")
-        if subj_a:
-            hist = memory.get_market_history_for_subject("chess", str(subj_a))
-            settled = [h for h in hist if h.get("settled")]
-            if settled:
-                wins = sum(1 for h in settled if h.get("outcome_yes"))
-                feats["hist_win_rate_a"] = round(wins / len(settled), 3)
-                feats["hist_n_a"] = len(settled)
-
-        shift = max(-cap, min(cap, shift))
-        return shift, feats
-
-    def _fetch_player_blitz_rating(self, player_name: str) -> float | None:
-        """Look up a player's Lichess blitz rating; None on any failure."""
-        lichess = get_source("lichess")
-        if lichess is None:
-            return None
-        roster = cfg_get(self.chess_cfg, "player_roster", {})
-        candidates: list[str] = []
-        frag = player_name.strip().lower()
-        for key, username in roster.items():
-            if key in frag:
-                candidates.append(username)
-                break
-        if not candidates:
-            candidates = candidate_usernames(player_name)
-        for username in candidates:
-            try:
-                ratings = lichess.get({"kind": "player", "username": username})
-            except Exception as exc:  # noqa: BLE001
-                log.info("chess: lichess lookup of %r failed: %s", username, exc)
-                continue
-            for r in ratings:
-                if (r.get("player") == username.lower()
-                        and r.get("time_control") == "blitz"
-                        and r.get("rating") is not None):
-                    self._last_data_at = max(
-                        self._last_data_at,
-                        r.get("fetched_at", time.time()),
-                    )
-                    return float(r["rating"])
-        return None
-
-    # ------------------------------------------------------------ data
-    def _player_features(self, candidates: list[str],
-                         time_control: str) -> Optional[PlayerFeatures]:
-        """Try each candidate username on Lichess, then Chess.com. Returns
-        the first resolvable PlayerFeatures, else None."""
-        min_games = cfg_get(self.config, "chess_min_player_games", 10)
-        for source_name in ("lichess", "chesscom"):
-            source = get_source(source_name)
-            if source is None:
-                continue
-            for username in candidates:
-                try:
-                    ratings = source.get({"kind": "player",
-                                          "username": username})
-                except Exception as exc:  # noqa: BLE001 — dead feed must not kill the scan
-                    log.info("chess: %s lookup of %r failed: %s",
-                             source_name, username, exc)
-                    continue
-                if not any(r.get("player") == username.lower()
-                           and r.get("time_control") == time_control
-                           and r.get("rating") is not None for r in ratings):
-                    continue
-                try:
-                    games = source.get({"kind": "recent_games",
-                                        "username": username})
-                except Exception as exc:  # noqa: BLE001 — form degrades to 0.5
-                    log.info("chess: %s games for %r failed: %s",
-                             source_name, username, exc)
-                    games = []
-                feats = build_player_features(username, time_control,
-                                              ratings, games,
-                                              min_games=min_games)
-                if feats is not None:
-                    self._last_data_at = max(
-                        self._last_data_at,
-                        max((r.get("fetched_at", 0.0) for r in ratings),
-                            default=time.time()),
-                    )
-                    return feats
-        return None
-
-    def _market_prior(self, market: Market) -> Optional[Prediction]:
-        """No rating data anywhere: the market's own implied probability is
-        the prior, no model edge claimed — the edge engine will pass."""
-        mid = market.mid
-        if mid is None:
+        market_type = meta.get("market_type") or "unknown"
+        model = self.models.get(market_type)
+        if model is None:
+            # A single named player with no opponent is a tournament-winner
+            # market; otherwise default to the match-winner model, which itself
+            # falls back to a market-implied prior when it can't parse a matchup.
+            model = (self.models["tournament_winner"]
+                     if (meta.get("player_a") and not meta.get("player_b"))
+                     else self.models["match_winner"])
+        try:
+            prediction = model.predict(market, meta, self._build_context())
+        except Exception:  # noqa: BLE001 — one bad market ≠ stop the scan
+            log.exception("chess: model %s crashed on %s",
+                          model.model_name, market.market_id)
             return None
         self._last_data_at = time.time()
+        return prediction
+
+    def _build_context(self) -> dict:
+        """Shared handles the models predict against. The niche owns the player
+        resolver and TT history and hands them down here — core/ never sees
+        them (SRP: chess data stays inside the chess niche)."""
+        if self._player_resolver is None:
+            self._player_resolver = PlayerResolver(
+                memory=self.memory, lichess=get_source("lichess"),
+                chesscom=get_source("chesscom"), config=self.config,
+                roster=cfg_get(self.chess_cfg, "player_roster", {}))
+        return {
+            "memory": self.memory,
+            "player_resolver": self._player_resolver,
+            "lichess": get_source("lichess"),
+            "chesscom": get_source("chesscom"),
+            "niche_name": "chess",
+        }
+
+    def _uninformed_prior(self, market: Market) -> Optional[Prediction]:
+        """No model could price this market type at all — emit a floor-confidence
+        implied prior so the market is still tracked, never bet (edge passes)."""
+        mid = getattr(market, "mid", None)
         return Prediction(
-            niche=self.name,
-            market_id=market.market_id,
-            venue=market.venue,
-            quant_prob=mid,
-            model_name=MARKET_PRIOR_MODEL,
-            confidence=0.1,
-            features={"market_mid": mid},
-            rationale=("players not found on lichess or chess.com — "
-                       "market implied probability used as prior, "
-                       "no model edge claimed"),
-            data_as_of=self._last_data_at,
-        )
+            niche=self.name, market_id=market.market_id, venue=market.venue,
+            quant_prob=mid if mid is not None else 0.5,
+            model_name=MARKET_PRIOR_MODEL, confidence=0.05,
+            features={"market_mid": mid}, rationale="no model for market type",
+            data_as_of=time.time())
+
+    # --------------------------------------------------- one-time data builds
+    def player_resolver(self) -> PlayerResolver:
+        """The niche's player resolver, building it on first use."""
+        self._build_context()
+        return self._player_resolver
+
+    def titled_tuesday_history(self) -> TitledTuesdayHistory:
+        if self._tt_history is None:
+            self._tt_history = TitledTuesdayHistory(
+                memory=self.memory, chesscom=get_source("chesscom"),
+                config=self.config)
+        return self._tt_history
+
+    def bootstrap_player_handles(self,
+                                 titles: tuple = ("GM", "IM", "FM")) -> int:
+        """Populate the name→handle crosswalk from Chess.com's free titled-player
+        lists, pulling each handle's ratings. ~thousands of unauthenticated
+        calls; run once. Returns the number of handles stored."""
+        chesscom = get_source("chesscom")
+        if chesscom is None or self.memory is None:
+            return 0
+        stored = 0
+        for title in titles:
+            for handle in chesscom.get_titled_players(title):
+                try:
+                    stats = chesscom.get_player_stats(handle)
+                except Exception:  # noqa: BLE001 — one dead handle ≠ stop
+                    stats = []
+                ratings = {r.get("time_control"): r.get("rating")
+                           for r in stats if r.get("rating") is not None}
+                self.memory.set_player_handle(
+                    handle, handle=handle, platform="chesscom",
+                    blitz_rating=ratings.get("blitz"),
+                    rapid_rating=ratings.get("rapid"),
+                    classical_rating=ratings.get("classical"))
+                stored += 1
+        log.info("chess: bootstrapped %d titled-player handles", stored)
+        return stored
+
+    def backfill_titled_tuesday(self, weeks: int = 52) -> int:
+        return self.titled_tuesday_history().backfill(weeks=weeks)
 
     def upcoming_tournaments(self) -> list[dict]:
         """Lichess arena tournaments inside the configured lookahead window

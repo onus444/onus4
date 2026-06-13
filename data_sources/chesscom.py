@@ -38,6 +38,8 @@ _DRAW_RESULTS = {"agreed", "repetition", "stalemate", "insufficient",
 _KIND_TTL = {
     "player": 7200.0,        # ratings: 2h
     "recent_games": 1800.0,  # games: 30min
+    "titled": 86400.0,       # titled-player lists barely change: 24h
+    "tournament": 86400.0,   # finalized tournaments are immutable: 24h
 }
 
 
@@ -57,10 +59,25 @@ class ChessComSource(DataSource):
 
     # ------------------------------------------------------------- fetch
     def fetch(self, query: dict) -> Any:
+        kind = query.get("kind", "player")
+        # Title rosters and tournaments are keyed by their own id, not a
+        # username — handle them before the username guard below.
+        if kind == "titled":
+            title = query.get("title", "GM")
+            return {"kind": kind, "title": title,
+                    "data": self._get_json(f"{self.base_url}/titled/{title}")}
+        if kind == "tournament":
+            tid = query.get("tournament_id", "")
+            if not tid:
+                raise ValueError("chesscom tournament query requires "
+                                 "'tournament_id'")
+            detail = self._get_json(f"{self.base_url}/tournament/{tid}")
+            return {"kind": kind, "id": tid, "detail": detail,
+                    "players": self._collect_tournament_players(detail)}
+
         username = query.get("username", "")
         if not username:
             raise ValueError("chesscom query requires 'username'")
-        kind = query.get("kind", "player")
         if kind == "player":
             return {
                 "kind": kind,
@@ -83,9 +100,59 @@ class ChessComSource(DataSource):
             return {"kind": kind, "username": username, "data": games}
         raise ValueError(f"unknown chesscom query kind: {kind}")
 
+    def _collect_tournament_players(self, detail: dict) -> list[dict]:
+        """Walk a tournament's final round/groups to a flat player-standings
+        list. Tolerant of the API's nesting (rounds → groups → players) and of
+        endpoints that expose ``players`` directly."""
+        if not isinstance(detail, dict):
+            return []
+        if detail.get("players"):
+            return detail["players"]
+        rounds = detail.get("rounds", []) or []
+        if not rounds:
+            return []
+        try:
+            self._throttle()
+            round_data = self._get_json(rounds[-1])
+        except Exception as exc:  # noqa: BLE001 — degrade to no standings
+            log.info("chesscom: tournament round fetch failed: %s", exc)
+            return []
+        if round_data.get("players"):
+            return round_data["players"]
+        players: list[dict] = []
+        for group_url in (round_data.get("groups", []) or []):
+            try:
+                self._throttle()
+                players.extend(self._get_json(group_url).get("players", []) or [])
+            except Exception as exc:  # noqa: BLE001
+                log.info("chesscom: tournament group fetch failed: %s", exc)
+        return players
+
     # --------------------------------------------------------- normalize
     def normalize(self, raw: Any) -> list[dict]:
         kind = raw.get("kind", "player")
+        if kind == "titled":
+            title = raw.get("title", "")
+            players = (raw.get("data", {}) or {}).get("players", []) or []
+            return [{"source": self.name, "record_type": "titled_player",
+                     "player": str(u).lower(), "title": title,
+                     "fetched_at": time.time()} for u in players]
+        if kind == "tournament":
+            ranked = sorted(raw.get("players", []) or [],
+                            key=lambda p: p.get("points", 0) or 0, reverse=True)
+            out = []
+            for place, p in enumerate(ranked, 1):
+                out.append({
+                    "source": self.name,
+                    "record_type": "tt_result",
+                    "tournament_id": raw.get("id", ""),
+                    "handle": str(p.get("username", "")).lower(),
+                    "rating_at_event": p.get("rating") or p.get("old_rating"),
+                    "final_place": p.get("placement") or place,
+                    "score": p.get("points"),
+                    "fetched_at": time.time(),
+                })
+            return out
         username = raw.get("username", "").lower()
         if kind == "player":
             out = []
@@ -169,6 +236,24 @@ class ChessComSource(DataSource):
             return records[:max]
         except Exception as exc:  # noqa: BLE001
             log.info("chesscom: recent games for %r failed: %s", username, exc)
+            return []
+
+    def get_titled_players(self, title: str = "GM") -> list[str]:
+        """Usernames holding a given title (GM/IM/FM/...). [] on failure."""
+        try:
+            return [r["player"] for r in self.get({"kind": "titled",
+                                                    "title": title})]
+        except Exception as exc:  # noqa: BLE001
+            log.info("chesscom: titled list %r failed: %s", title, exc)
+            return []
+
+    def get_tournament_results(self, tournament_id: str) -> list[dict]:
+        """Final standings for a tournament id, ranked, or [] on failure."""
+        try:
+            return self.get({"kind": "tournament",
+                             "tournament_id": tournament_id})
+        except Exception as exc:  # noqa: BLE001
+            log.info("chesscom: tournament %r failed: %s", tournament_id, exc)
             return []
 
     def health_query(self) -> dict:

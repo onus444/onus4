@@ -317,6 +317,61 @@ class Orchestrator:
             for niche_name in niches:
                 self._repredict_followed(niche_name)
 
+    # --------------------------------------------- capability re-evaluation
+    # Sprint 7 §6: when a capability the bot can BUILD ITSELF comes online
+    # (player resolver bootstrapped, TT history backfilled), re-evaluate the
+    # markets that were waiting on it. The mechanism is generic: a capability
+    # name maps to a build step; markets register as pending; coming online
+    # re-predicts them.
+    def mark_capability_added(self, name: str, niche: str) -> None:
+        """Record a capability as online and re-predict any followed/pending
+        markets that were waiting on it, announcing the re-evaluation."""
+        self.memory.mark_capability_added(name, niche)
+        pending = self.memory.get_pending_capability_markets(name, niche)
+        followed = [m["market_id"]
+                    for m in self.memory.get_followed_markets(niche)]
+        market_ids = set(pending) | set(followed)
+        try:
+            self.reporter.capability_online(niche, name, len(market_ids))
+        except Exception:  # noqa: BLE001 — reporting must not block re-eval
+            log.exception("capability_online emit failed")
+        self._repredict_followed(niche)
+        self.memory.resolve_capability_pending(name, niche)
+
+    def mark_capability_pending(self, name: str, niche: str,
+                                market_id: str) -> None:
+        self.memory.mark_capability_pending(name, niche, market_id)
+
+    def _bootstrap_chess(self) -> None:
+        """First-run, one-time: build the titled-player handle crosswalk and
+        backfill Titled Tuesday history, then re-evaluate followed chess markets
+        so placeholder ratings get replaced with real ones. Idempotent via the
+        capability ledger — never runs twice. Best-effort: a failure here must
+        not block the trading loop."""
+        niche = self.niches.get("chess")
+        if niche is None:
+            return
+        if (cfg_get(self.config, "chess_bootstrap_on_startup", True)
+                and not self.memory.has_capability("chess_player_resolver",
+                                                   "chess")
+                and self.memory.player_handle_count() == 0):
+            log.info("chess: bootstrapping titled-player handle table "
+                     "(one-time, ~5 minutes)...")
+            try:
+                niche.bootstrap_player_handles()
+                self.mark_capability_added("chess_player_resolver", "chess")
+            except Exception:  # noqa: BLE001
+                log.exception("chess: player-handle bootstrap failed")
+        if (cfg_get(self.config, "chess_tt_backfill_on_startup", True)
+                and not self.memory.has_capability("chess_titled_tuesday",
+                                                   "chess")):
+            try:
+                weeks = cfg_get(self.config, "chess_tt_backfill_weeks", 52)
+                if niche.backfill_titled_tuesday(weeks=weeks):
+                    self.mark_capability_added("chess_titled_tuesday", "chess")
+            except Exception:  # noqa: BLE001
+                log.exception("chess: titled-tuesday backfill failed")
+
     def _repredict_followed(self, niche_name: str) -> None:
         """Re-run the prediction pipeline on every currently-followed market in
         a niche (used when a previously-missing data source becomes available)."""
@@ -363,7 +418,8 @@ class Orchestrator:
                 venue=self.venue,
                 min_sample=cfg_get(self.config, "learning_min_sample_size", 5),
                 min_confidence=cfg_get(self.config, "learning_min_confidence",
-                                       0.65))
+                                       0.65),
+                niches=self.niches)
         except Exception:  # noqa: BLE001
             log.exception("settlement pass failed")
 
@@ -639,6 +695,13 @@ class Orchestrator:
         mode = "LIVE" if self.venue.is_live() else "PAPER"
         log.info("onus4 starting: venue=%s mode=%s niches=%s interval=%ss",
                  self.venue.name, mode, list(self.niches), interval)
+        # Sprint 7 §5/§6: build the data sources the bot keeps asking for
+        # (titled-player crosswalk, Titled Tuesday history) on first run, then
+        # re-evaluate affected markets. One-time, idempotent, best-effort.
+        try:
+            self._bootstrap_chess()
+        except Exception:  # noqa: BLE001 — bootstrap must not block the loop
+            log.exception("startup chess bootstrap failed")
         # Pause/resume: on startup, re-check whether any data source a followed
         # market was waiting on is now configured, and re-predict if so.
         try:

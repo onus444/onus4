@@ -63,6 +63,12 @@ class Prediction:
     confidence: float = 0.5             # quant model's own confidence in [0,1]
     features: dict = field(default_factory=dict)
     rationale: str = ""                 # quant model's human-readable reasoning
+    # Sprint 7: the objective, named breakdown behind ``confidence`` — produced
+    # by engine.confidence.compute_confidence. Empty for legacy models that
+    # haven't migrated to the QuantModel ABC. Shape: the ConfidenceComponents
+    # dict (feature_completeness, calibration, sample_size_factor, overall,
+    # notes). ``confidence`` mirrors ``overall`` when this is set.
+    confidence_components: dict = field(default_factory=dict)
     ai_adjustment: Optional[AIAdjustment] = None
     data_as_of: float = field(default_factory=time.time)  # freshest input timestamp
     created_at: float = field(default_factory=time.time)

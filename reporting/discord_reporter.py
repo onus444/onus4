@@ -106,6 +106,24 @@ data source is expensive or complex, say so honestly.
 Respond ONLY through the compose_data_request tool."""
 
 
+def _render_evidence(evidence) -> list[str]:
+    """Defend against the AI returning a string when the schema asks for a list.
+    Splits on common delimiters if it's a single string."""
+    if evidence is None:
+        return []
+    if isinstance(evidence, (list, tuple)):
+        return [str(s).strip() for s in evidence if str(s).strip()]
+    if isinstance(evidence, str):
+        s = evidence.strip()
+        if not s:
+            return []
+        for sep in ["\n", "; ", " • ", " · ", "; "]:
+            if sep in s:
+                return [p.strip() for p in s.split(sep) if p.strip()]
+        return [s]
+    return [str(evidence)]
+
+
 def _ts(t: float | None = None) -> str:
     """Full Central-time stamp for human display (UTC stays internal-only)."""
     return fmt_central(from_epoch(t) if t else now_utc())
@@ -399,6 +417,36 @@ class DiscordReporter:
             embed["description"] = str(description)[:4000]
         return embed
 
+    @staticmethod
+    def _confidence_block(prediction) -> str | None:
+        """Render the objective confidence breakdown (Sprint 7) as a monospace
+        block. Returns None for legacy predictions with no components, so the
+        embed simply omits the row rather than showing an empty box."""
+        comps = getattr(prediction, "confidence_components", None) or {}
+        if not comps:
+            return None
+        notes = comps.get("notes") or []
+        feat_note = next((n for n in notes if n.startswith("missing required")
+                          or n.startswith("no required")), "")
+        cal_note = next((n for n in notes if "calibrat" in n
+                         or "unproven" in n), "")
+
+        def line(label: str, key: str, note: str) -> str:
+            val = comps.get(key)
+            val_s = f"{val:.2f}" if isinstance(val, (int, float)) else "—"
+            return f"  {label:<13}{val_s}" + (f"  ({note})" if note else "")
+
+        overall = comps.get("overall")
+        head = (f"{overall:.2f} overall" if isinstance(overall, (int, float))
+                else "—")
+        lines = [
+            f"Confidence:  {head}",
+            line("features:", "feature_completeness", feat_note),
+            line("calibration:", "calibration", cal_note),
+            line("samples:", "sample_size_factor", ""),
+        ]
+        return "```\n" + "\n".join(lines) + "\n```"
+
     # The fee math block: the highest-fidelity element in the system's UI.
     # Rendered ONLY from the edge engine's attached breakdown so every number
     # is exactly what the EV gate computed (fees from fees.per_contract).
@@ -565,6 +613,11 @@ class DiscordReporter:
         fields.append(("Implied", f"{implied:.3f} (YES {_cents(implied)})"
                        if implied is not None else "—", True))
 
+        # ROW 2.5 — objective confidence breakdown (Sprint 7), when present.
+        conf_block = self._confidence_block(prediction)
+        if conf_block is not None:
+            fields.append(("Confidence (objective)", conf_block, False))
+
         # ROW 3 — fee math (full width, monospace)
         fields.append(("Fee math", self._fee_math_block(decision), False))
 
@@ -573,8 +626,9 @@ class DiscordReporter:
             reasoning = adj.reasoning_human or adj.rationale
             if reasoning:
                 fields.append(("💭 AI reasoning", reasoning[:1024], False))
-            # ROW 5 — evidence used (full width list)
-            evidence = list(getattr(adj, "evidence_used", ()) or ())
+            # ROW 5 — evidence used (full width list). Coerce defensively in
+            # case the AI returned a single string instead of the schema's list.
+            evidence = _render_evidence(getattr(adj, "evidence_used", ()))
             if not evidence and adj.sources_queried:
                 evidence = [f"queried {s}" for s in adj.sources_queried]
             if evidence:
@@ -764,6 +818,22 @@ class DiscordReporter:
         ]
         self.send_to_system(self._embed(
             "⚠️ onus4 Suggestion — Human Action Required", fields, WARN,
+            footer_niche=niche), priority=MessagePriority.HIGH)
+
+    def capability_online(self, niche: str, capability: str,
+                          n_markets: int) -> None:
+        """SYSTEM channel: a capability the bot built itself just came online,
+        triggering re-evaluation of the markets that were waiting on it
+        (Sprint 7 §6)."""
+        fields = [
+            ("Capability", capability, True),
+            ("Niche", niche, True),
+            ("Re-evaluating",
+             f"{n_markets} {niche} market(s) that previously had placeholder "
+             f"data", False),
+        ]
+        self.send_to_system(self._embed(
+            f"✅ New capability online — {capability}", fields, GOOD,
             footer_niche=niche), priority=MessagePriority.HIGH)
 
     def calibration_update(self, niche: str, report: dict) -> None:

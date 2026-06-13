@@ -43,6 +43,20 @@ def _lookup(fragment: str, roster: dict) -> Optional[str]:
     return None
 
 
+def resolve_teams(title: str, metadata: dict,
+                  es_cfg) -> Optional[tuple[str, str]]:
+    """Canonical (team_a, team_b) from discovery metadata first, then the title.
+    Shared by the CS2 QuantModels so team resolution lives in one place."""
+    metadata = metadata or {}
+    if metadata.get("team_a") and metadata.get("team_b"):
+        synthetic = f"{metadata['team_a']} vs {metadata['team_b']}"
+        teams = parse_teams(synthetic, es_cfg)
+        if teams is not None:
+            return teams
+        return metadata["team_a"], metadata["team_b"]
+    return parse_teams(title, es_cfg)
+
+
 def team_form(team: str, matches: list[dict], n: int) -> TeamFeatures | None:
     """Recent win rate; ratings come from the Elo fit in model.py."""
     mine = [m for m in matches if team in (m.get("team_a"), m.get("team_b"))]

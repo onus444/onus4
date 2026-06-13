@@ -14,6 +14,7 @@ harmless.
 
 from __future__ import annotations
 
+import json
 import logging
 
 log = logging.getLogger(__name__)
@@ -26,21 +27,25 @@ class SettlementPoller:
     _FINAL_STATUSES = {"finalized", "settled"}
 
     def poll(self, memory, ledger, catalog, reporter, venue=None,
-             min_sample: int = 5, min_confidence: float = 0.65) -> int:
+             min_sample: int = 5, min_confidence: float = 0.65,
+             niches=None) -> int:
         """Check unsettled predicted-on markets; record any that have resolved.
 
         ``catalog`` is a ``KalshiCatalogSource`` (used for per-market status —
         the parameter is named for the role, any object exposing
         ``get_market_status(ticker)`` works). ``venue`` is optional; when it's
-        the paper venue, its cash is reconciled via ``settle()``.
+        the paper venue, its cash is reconciled via ``settle()``. ``niches`` is
+        an optional ``{name: Niche}`` map so settled outcomes can feed each
+        QuantModel's ``update_from_outcome`` learning hook (Sprint 7 §4).
 
         Returns the count of markets settled this poll.
         """
         settled_count = 0
-        niches = self._niches_with_unsettled(memory)
+        niches_map = niches or {}
+        niche_names = self._niches_with_unsettled(memory)
         learned_niches: set[str] = set()
 
-        for niche in niches:
+        for niche in niche_names:
             for market in memory.get_unsettled_markets(niche):
                 ticker = market["market_id"]
                 try:
@@ -56,7 +61,7 @@ class SettlementPoller:
 
                 outcome_yes = bool(status["outcome_yes"])
                 self._settle_one(market, niche, outcome_yes, memory, ledger,
-                                 reporter, venue)
+                                 reporter, venue, niches_map)
                 settled_count += 1
                 learned_niches.add(niche)
 
@@ -80,7 +85,7 @@ class SettlementPoller:
 
     # ------------------------------------------------------------------
     def _settle_one(self, market: dict, niche: str, outcome_yes: bool,
-                    memory, ledger, reporter, venue) -> None:
+                    memory, ledger, reporter, venue, niches_map=None) -> None:
         ticker = market["market_id"]
         venue_name = getattr(venue, "name", "paper")
         ledger.record_outcome(ticker, venue_name, outcome_yes)
@@ -96,6 +101,11 @@ class SettlementPoller:
             pnl = ledger.realized_pnl(market_id=ticker)
 
         last = ledger.latest_prediction(ticker) or {}
+        # Sprint 7 §4: feed the active-learning loop — record the calibration
+        # data point and fire the model's learning hook. Every settlement makes
+        # the next prediction smarter (sample count grows, rolling Brier sharpens).
+        self._record_active_learning(market, niche, outcome_yes, last, memory,
+                                     niches_map or {})
         calibration = None
         if hasattr(memory, "get_recent_calibration"):
             try:
@@ -108,6 +118,55 @@ class SettlementPoller:
             title=market.get("title", ""), calibration=calibration)
         log.info("settlement: %s settled YES=%s pnl %+.2f", ticker,
                  outcome_yes, pnl)
+
+    def _record_active_learning(self, market: dict, niche: str,
+                                outcome_yes: bool, last: dict, memory,
+                                niches_map: dict) -> None:
+        """Store the per-model calibration point and fire ``update_from_outcome``.
+        Best-effort: a learning failure must never break settlement."""
+        meta = market.get("metadata") or {}
+        model_name = last.get("model_name") or ""
+        if not model_name:
+            return
+        feats = {}
+        try:
+            feats = json.loads(last.get("features_json") or "{}")
+        except (json.JSONDecodeError, ValueError):
+            feats = {}
+        market_type = (meta.get("market_type") or meta.get("match_type")
+                       or feats.get("market_type") or "unknown")
+        quant = last.get("quant_prob")
+        final = last.get("final_prob")
+        ai_adj = final if (final is not None and quant is not None
+                           and abs(final - quant) > 1e-9) else None
+        subjects = [s for s in (meta.get("player_a"), meta.get("player_b"),
+                                meta.get("team_a"), meta.get("team_b")) if s]
+        try:
+            memory.record_outcome_for_calibration(
+                market_id=market["market_id"], niche=niche,
+                model_name=model_name, market_type=market_type,
+                predicted_prob=quant, ai_adjusted_prob=ai_adj,
+                outcome_yes=outcome_yes, subjects=subjects)
+        except Exception:  # noqa: BLE001
+            log.exception("settlement: calibration record failed for %s",
+                          market["market_id"])
+
+        # Fire the model's learning hook (default no-op for most models).
+        niche_obj = niches_map.get(niche)
+        if niche_obj is None:
+            return
+        model = (getattr(niche_obj, "models", {}) or {}).get(market_type)
+        if model is None:
+            return
+        try:
+            context = (niche_obj._build_context()
+                       if hasattr(niche_obj, "_build_context") else {})
+            model.update_from_outcome(
+                {**last, "metadata": meta, "features": feats},
+                outcome_yes, context)
+        except Exception:  # noqa: BLE001 — learning is best-effort
+            log.exception("settlement: update_from_outcome failed for %s",
+                          market["market_id"])
 
     @staticmethod
     def _niches_with_unsettled(memory) -> list[str]:

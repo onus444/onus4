@@ -485,6 +485,308 @@ class MarketMemory:
             "samples": samples[:10],
         }
 
+    # ============================================================ Sprint 7
+    # Active learning: per-model rolling calibration + per-subject history.
+    # These are what wire settled outcomes back into prediction-time
+    # confidence (model gets more sure as its track record proves out) and
+    # into the AI's reasoning (it sees how the quant has done on this subject).
+    def record_outcome_for_calibration(
+        self, market_id: str, niche: str, model_name: str, market_type: str,
+        predicted_prob: float | None, ai_adjusted_prob: float | None,
+        outcome_yes: bool, subjects: Optional[list] = None,
+    ) -> None:
+        """Store the data points needed for ``get_model_calibration`` and
+        ``get_subject_history``. Called by the settlement poller after an
+        outcome is recorded. Keyed by (market_id, model_name) so re-polling a
+        settled market is idempotent."""
+        self._execute(
+            "INSERT INTO model_predictions_settled "
+            "(market_id, niche, model_name, market_type, subjects_json, "
+            "predicted_prob, ai_adjusted_prob, outcome_yes, settled_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(market_id, model_name) DO UPDATE SET "
+            "predicted_prob=excluded.predicted_prob, "
+            "ai_adjusted_prob=excluded.ai_adjusted_prob, "
+            "outcome_yes=excluded.outcome_yes, settled_at=excluded.settled_at, "
+            "subjects_json=excluded.subjects_json, market_type=excluded.market_type",
+            (market_id, niche, model_name, market_type,
+             json.dumps(list(subjects or []), default=str),
+             predicted_prob, ai_adjusted_prob, 1 if outcome_yes else 0,
+             _now_iso()))
+
+    def get_model_calibration(
+        self, niche: str, model_name: str, market_type: str,
+        window: int = 100,
+    ) -> tuple[Optional[float], int]:
+        """Return (rolling_brier, sample_size) for the last ``window`` settled
+        markets of this exact niche + model + market_type. (None, 0) if no
+        samples yet. Brier = mean((predicted_prob − actual_outcome)**2)."""
+        rows = self._query(
+            "SELECT predicted_prob, outcome_yes FROM model_predictions_settled "
+            "WHERE niche=? AND model_name=? AND market_type=? AND "
+            "predicted_prob IS NOT NULL ORDER BY settled_at DESC LIMIT ?",
+            (niche, model_name, market_type, int(max(1, window))))
+        if not rows:
+            return (None, 0)
+        briers = [(float(r["predicted_prob"]) - (1.0 if r["outcome_yes"] else 0.0)) ** 2
+                  for r in rows]
+        return (sum(briers) / len(briers), len(briers))
+
+    def get_subject_history(
+        self, niche: str, subject: str, market_type: Optional[str] = None,
+        limit: int = 20,
+    ) -> list[dict]:
+        """Past settled markets featuring this subject (player/team). Each row:
+        {market_id, predicted_prob, outcome_yes, market_type, settled_at}."""
+        if not subject:
+            return []
+        sql = ("SELECT market_id, predicted_prob, outcome_yes, market_type, "
+               "settled_at FROM model_predictions_settled "
+               "WHERE niche=? AND LOWER(subjects_json) LIKE ?")
+        params: list = [niche, f"%{subject.lower()}%"]
+        if market_type:
+            sql += " AND market_type=?"
+            params.append(market_type)
+        sql += " ORDER BY settled_at DESC LIMIT ?"
+        params.append(int(max(1, limit)))
+        out = []
+        for r in self._query(sql, tuple(params)):
+            d = dict(r)
+            if d.get("outcome_yes") is not None:
+                d["outcome_yes"] = bool(d["outcome_yes"])
+            out.append(d)
+        return out
+
+    # ----------------------------------------------- player handle crosswalk
+    def get_player_handle(self, display_name: str) -> Optional[dict]:
+        """Cached resolution for a display name, or None if never looked up.
+        A row with handle IS NULL is a NEGATIVE cache entry (we tried and
+        failed); the resolver decides when that's stale enough to retry."""
+        if not display_name:
+            return None
+        rows = self._query(
+            "SELECT * FROM player_handles WHERE LOWER(display_name)=LOWER(?) "
+            "LIMIT 1", (display_name,))
+        return dict(rows[0]) if rows else None
+
+    def set_player_handle(self, display_name: str, handle: Optional[str],
+                          platform: Optional[str] = None,
+                          blitz_rating: Optional[int] = None,
+                          rapid_rating: Optional[int] = None,
+                          classical_rating: Optional[int] = None,
+                          fail_count: int = 0) -> None:
+        """Persist (or refresh) a resolution. ``handle=None`` writes a negative
+        cache entry. Keyed by display_name so a player sharpens in place."""
+        if not display_name:
+            return
+        self._execute(
+            "INSERT INTO player_handles "
+            "(display_name, handle, platform, blitz_rating, rapid_rating, "
+            "classical_rating, last_verified_at, fail_count) "
+            "VALUES (?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(display_name) DO UPDATE SET "
+            "handle=excluded.handle, platform=excluded.platform, "
+            "blitz_rating=excluded.blitz_rating, rapid_rating=excluded.rapid_rating, "
+            "classical_rating=excluded.classical_rating, "
+            "last_verified_at=excluded.last_verified_at, "
+            "fail_count=excluded.fail_count",
+            (display_name, handle, platform, blitz_rating, rapid_rating,
+             classical_rating, _now_iso(), int(fail_count)))
+
+    def search_player_handles(self, fragment: str, limit: int = 5
+                              ) -> list[dict]:
+        """Resolved handles whose display name contains ``fragment`` (a surname,
+        say). The fallback when an exact name lookup misses but a titled-player
+        with that surname is already in the crosswalk."""
+        if not fragment:
+            return []
+        rows = self._query(
+            "SELECT * FROM player_handles WHERE handle IS NOT NULL AND "
+            "LOWER(display_name) LIKE ? LIMIT ?",
+            (f"%{fragment.lower()}%", int(max(1, limit))))
+        return [dict(r) for r in rows]
+
+    def player_handle_count(self) -> int:
+        """How many resolved (non-negative) handles we hold — used to decide
+        whether the titled-player bootstrap has already run."""
+        rows = self._query(
+            "SELECT COUNT(*) AS n FROM player_handles WHERE handle IS NOT NULL")
+        return int(rows[0]["n"]) if rows else 0
+
+    def get_rating_for_handle(self, handle: str) -> Optional[int]:
+        """Blitz rating for a stored handle (the bootstrap keys some rows by
+        handle). Used to backfill rating_at_event when TT standings omit it."""
+        if not handle:
+            return None
+        rows = self._query(
+            "SELECT blitz_rating FROM player_handles WHERE LOWER(handle)=LOWER(?) "
+            "AND blitz_rating IS NOT NULL LIMIT 1", (handle,))
+        return int(rows[0]["blitz_rating"]) if rows else None
+
+    # --------------------------------------------- Titled Tuesday history
+    def record_tt_event(self, event_date: str, event_type: str,
+                        field_size: int, rounds: int,
+                        winner_handle: Optional[str], top_3: list,
+                        raw_json: str = "") -> None:
+        self._execute(
+            "INSERT INTO titled_tuesday_events "
+            "(event_date, event_type, field_size, rounds, winner_handle, "
+            "top_3_handles, raw_json) VALUES (?,?,?,?,?,?,?) "
+            "ON CONFLICT(event_date) DO UPDATE SET event_type=excluded.event_type, "
+            "field_size=excluded.field_size, rounds=excluded.rounds, "
+            "winner_handle=excluded.winner_handle, "
+            "top_3_handles=excluded.top_3_handles, raw_json=excluded.raw_json",
+            (event_date, event_type, int(field_size or 0), int(rounds or 0),
+             winner_handle, json.dumps(list(top_3 or []), default=str),
+             raw_json[:200000]))
+
+    def record_tt_results(self, event_date: str, results: list[dict]) -> None:
+        """Bulk-insert per-player standings for one event. Each dict:
+        {handle, rating_at_event, final_place, score}."""
+        with self._lock:
+            for r in results:
+                self._conn.execute(
+                    "INSERT INTO titled_tuesday_results "
+                    "(event_date, handle, rating_at_event, final_place, score) "
+                    "VALUES (?,?,?,?,?) "
+                    "ON CONFLICT(event_date, handle) DO UPDATE SET "
+                    "rating_at_event=excluded.rating_at_event, "
+                    "final_place=excluded.final_place, score=excluded.score",
+                    (event_date, str(r.get("handle", "")).lower(),
+                     r.get("rating_at_event"), r.get("final_place"),
+                     r.get("score")))
+            self._conn.commit()
+
+    def tt_event_count(self) -> int:
+        rows = self._query("SELECT COUNT(*) AS n FROM titled_tuesday_events")
+        return int(rows[0]["n"]) if rows else 0
+
+    def has_tt_event(self, event_date: str) -> bool:
+        return bool(self._query(
+            "SELECT 1 FROM titled_tuesday_events WHERE event_date=? LIMIT 1",
+            (event_date,)))
+
+    def get_tt_handle_winrate(self, handle: str) -> tuple[Optional[float], int]:
+        """Empirical (win_rate, n_events) for one handle across stored TT
+        events. A 'win' is final_place == 1."""
+        if not handle:
+            return (None, 0)
+        rows = self._query(
+            "SELECT final_place FROM titled_tuesday_results "
+            "WHERE LOWER(handle)=LOWER(?) AND final_place IS NOT NULL", (handle,))
+        if not rows:
+            return (None, 0)
+        wins = sum(1 for r in rows if int(r["final_place"]) == 1)
+        return (wins / len(rows), len(rows))
+
+    def get_tt_rating_band_winrate(self, rating: int, band: int = 50
+                                   ) -> tuple[Optional[float], int]:
+        """Historical (win_rate, n_entries) of players whose rating-at-event was
+        within ``band`` of ``rating``. This IS the rating-tier calibration table
+        the AI kept asking for — derived from the data we've stored."""
+        if rating is None:
+            return (None, 0)
+        rows = self._query(
+            "SELECT final_place FROM titled_tuesday_results "
+            "WHERE rating_at_event IS NOT NULL AND final_place IS NOT NULL "
+            "AND rating_at_event BETWEEN ? AND ?",
+            (int(rating) - band, int(rating) + band))
+        if not rows:
+            return (None, 0)
+        wins = sum(1 for r in rows if int(r["final_place"]) == 1)
+        return (wins / len(rows), len(rows))
+
+    # ----------------------------------------------------- AI research cache
+    def get_cached_ai_research(self, cache_key, max_age_hours: float = 6.0
+                               ) -> Optional[dict]:
+        """Return cached AI research for ``cache_key`` if still fresh, with an
+        ``age_hours`` field added. None if missing/stale."""
+        key = self._ai_cache_key(cache_key)
+        rows = self._query(
+            "SELECT result_json, created_at, expires_at_epoch FROM "
+            "ai_research_cache WHERE cache_key=? LIMIT 1", (key,))
+        if not rows:
+            return None
+        row = rows[0]
+        now = time.time()
+        if (row["expires_at_epoch"] or 0.0) < now:
+            return None
+        try:
+            result = json.loads(row["result_json"] or "{}")
+        except (json.JSONDecodeError, ValueError):
+            return None
+        # Age relative to the configured window (created_at is ISO UTC).
+        age_h = 0.0
+        try:
+            created = time.mktime(time.strptime(row["created_at"],
+                                                "%Y-%m-%dT%H:%M:%SZ"))
+            age_h = max(0.0, (now - (created - time.timezone)) / 3600.0)
+        except (ValueError, TypeError):
+            age_h = 0.0
+        result = dict(result)
+        result["age_hours"] = round(age_h, 2)
+        return result
+
+    def set_cached_ai_research(self, cache_key, result: dict,
+                              ttl_hours: float = 6.0) -> None:
+        key = self._ai_cache_key(cache_key)
+        niche = market_id = ""
+        if isinstance(cache_key, (list, tuple)) and cache_key:
+            niche = str(cache_key[0])
+            if len(cache_key) > 1:
+                market_id = str(cache_key[1])
+        self._execute(
+            "INSERT INTO ai_research_cache "
+            "(cache_key, niche, market_id, result_json, created_at, "
+            "expires_at_epoch) VALUES (?,?,?,?,?,?) "
+            "ON CONFLICT(cache_key) DO UPDATE SET result_json=excluded.result_json, "
+            "created_at=excluded.created_at, "
+            "expires_at_epoch=excluded.expires_at_epoch",
+            (key, niche, market_id, json.dumps(result, default=str), _now_iso(),
+             time.time() + ttl_hours * 3600.0))
+
+    @staticmethod
+    def _ai_cache_key(cache_key) -> str:
+        if isinstance(cache_key, (list, tuple)):
+            return "|".join(str(p) for p in cache_key)
+        return str(cache_key)
+
+    # ------------------------------------------------------- capabilities
+    def mark_capability_added(self, name: str, niche: str) -> None:
+        """Record that a capability is now online (resolver built, history
+        backfilled, source configured)."""
+        self._execute(
+            "INSERT INTO capabilities (name, niche, added_at) VALUES (?,?,?) "
+            "ON CONFLICT(name, niche) DO UPDATE SET added_at=excluded.added_at",
+            (name, niche, _now_iso()))
+
+    def has_capability(self, name: str, niche: str) -> bool:
+        return bool(self._query(
+            "SELECT 1 FROM capabilities WHERE name=? AND niche=? LIMIT 1",
+            (name, niche)))
+
+    def mark_capability_pending(self, name: str, niche: str,
+                                market_id: str) -> None:
+        """Register that ``market_id`` wanted a capability we don't have yet, so
+        we can re-predict it when the capability comes online."""
+        self._execute(
+            "INSERT INTO capability_pending (name, niche, market_id, "
+            "requested_at, resolved) VALUES (?,?,?,?,0) "
+            "ON CONFLICT(name, niche, market_id) DO NOTHING",
+            (name, niche, market_id, _now_iso()))
+
+    def get_pending_capability_markets(self, name: str, niche: str
+                                       ) -> list[str]:
+        rows = self._query(
+            "SELECT market_id FROM capability_pending WHERE name=? AND niche=? "
+            "AND COALESCE(resolved,0)=0", (name, niche))
+        return [r["market_id"] for r in rows]
+
+    def resolve_capability_pending(self, name: str, niche: str) -> None:
+        self._execute(
+            "UPDATE capability_pending SET resolved=1 WHERE name=? AND niche=?",
+            (name, niche))
+
     # ------------------------------------------------- learning extraction
     def extract_and_store_learnings(self, niche: str,
                                     min_sample: int = 5,

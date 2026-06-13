@@ -175,6 +175,14 @@ class GlobalConfig:
         self.lichess_api_token = os.environ.get("LICHESS_API_TOKEN", "")
         self.chess_scan_lookahead_hours = 48   # how far ahead to look for matches
         self.chess_min_player_games = 10       # minimum games to trust a rating
+        # Sprint 7: the bot builds its own chess data sources on first run.
+        # Titled-player handle crosswalk (name→handle, ~3000 free API calls)
+        # and Titled Tuesday history backfill. Both are one-time and idempotent.
+        self.chess_bootstrap_on_startup = True
+        self.chess_tt_backfill_on_startup = True
+        self.chess_tt_backfill_weeks = 52
+        # Days before retrying a chess name that previously failed to resolve.
+        self.player_resolver_negative_ttl_days = 7
 
         # ------------------------------------------------------------------
         # Discovery (Sprint 3) — autonomous Kalshi market discovery
@@ -235,6 +243,10 @@ class GlobalConfig:
         self.ai_research_mode_enabled = True
         self.ai_web_search_enabled = True
         self.web_search_cache_hours = 24
+        # Sprint 7 §8: cache AI research per (niche, market, model, quant prob,
+        # feature completeness) so repeat predictions across cycles don't re-call
+        # the LLM. Invalidates when the quant prob or feature completeness moves.
+        self.ai_research_cache_hours = 6
 
         # ------------------------------------------------------------------
         # Pause / resume (Sprint 5) — the bot remembers what it was doing

@@ -206,6 +206,128 @@ def _mem_003_rename_cs2(conn: sqlite3.Connection) -> None:
         conn.execute(f"UPDATE {table} SET niche='cs2' WHERE niche='esports'")
 
 
+@MEMORY.register(4, "model_predictions_settled")
+def _mem_004_model_calibration(conn: sqlite3.Connection) -> None:
+    """Sprint 7 §4: the active-learning data points. One row per settled market
+    per model, carrying the predicted prob, the AI-adjusted prob, the realized
+    outcome, and the market's subjects — the raw material for rolling-Brier
+    calibration and per-subject history at prediction time."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS model_predictions_settled (
+            market_id TEXT NOT NULL,
+            niche TEXT NOT NULL,
+            model_name TEXT NOT NULL,
+            market_type TEXT NOT NULL,
+            subjects_json TEXT,
+            predicted_prob REAL,
+            ai_adjusted_prob REAL,
+            outcome_yes INTEGER,
+            settled_at TEXT,
+            PRIMARY KEY (market_id, model_name)
+        );
+        CREATE INDEX IF NOT EXISTS idx_mps_lookup
+            ON model_predictions_settled (niche, model_name, market_type, settled_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_mps_subject
+            ON model_predictions_settled (niche, subjects_json, settled_at DESC);
+    """)
+
+
+@MEMORY.register(5, "player_handles")
+def _mem_005_player_handles(conn: sqlite3.Connection) -> None:
+    """Sprint 7 §5a: the name→handle crosswalk. NULL handle = negative cache
+    (player not resolvable yet; don't retry for a while)."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS player_handles (
+            display_name TEXT PRIMARY KEY,
+            handle TEXT,
+            platform TEXT,
+            blitz_rating INTEGER,
+            rapid_rating INTEGER,
+            classical_rating INTEGER,
+            last_verified_at TEXT NOT NULL,
+            fail_count INTEGER DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_player_handles_handle
+            ON player_handles (handle);
+    """)
+
+
+@MEMORY.register(6, "titled_tuesday_history")
+def _mem_006_titled_tuesday(conn: sqlite3.Connection) -> None:
+    """Sprint 7 §5b: historical Titled Tuesday events + per-player results,
+    backfilled from Chess.com's free tournament API. Powers empirical
+    rating-tier win rates so the tournament-winner model stops flooring at
+    0.001."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS titled_tuesday_events (
+            event_date TEXT PRIMARY KEY,
+            event_type TEXT,
+            field_size INTEGER,
+            rounds INTEGER,
+            winner_handle TEXT,
+            top_3_handles TEXT,
+            raw_json TEXT
+        );
+        CREATE TABLE IF NOT EXISTS titled_tuesday_results (
+            event_date TEXT NOT NULL,
+            handle TEXT NOT NULL,
+            rating_at_event INTEGER,
+            final_place INTEGER,
+            score REAL,
+            PRIMARY KEY (event_date, handle)
+        );
+        CREATE INDEX IF NOT EXISTS idx_tt_results_handle
+            ON titled_tuesday_results (handle);
+        CREATE INDEX IF NOT EXISTS idx_tt_results_rating
+            ON titled_tuesday_results (rating_at_event);
+    """)
+
+
+@MEMORY.register(7, "ai_research_cache")
+def _mem_007_ai_research_cache(conn: sqlite3.Connection) -> None:
+    """Sprint 7 §8: cache the AI orchestrator's research per market so repeat
+    predictions across cycles don't re-call the LLM. Invalidates when the quant
+    prob or feature-completeness materially changes (new data worth re-reading)."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS ai_research_cache (
+            cache_key TEXT PRIMARY KEY,
+            niche TEXT,
+            market_id TEXT,
+            result_json TEXT,
+            created_at TEXT,
+            expires_at_epoch REAL
+        );
+        CREATE INDEX IF NOT EXISTS idx_arc_market
+            ON ai_research_cache (market_id);
+    """)
+
+
+@MEMORY.register(8, "capabilities")
+def _mem_008_capabilities(conn: sqlite3.Connection) -> None:
+    """Sprint 7 §6: the capability ledger. ``capabilities`` records what the bot
+    can now do (player resolver online, TT history backfilled); ``capability_
+    pending`` records markets that asked for a capability we didn't have yet, so
+    we can re-evaluate them the moment it comes online."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS capabilities (
+            name TEXT NOT NULL,
+            niche TEXT NOT NULL,
+            added_at TEXT,
+            PRIMARY KEY (name, niche)
+        );
+        CREATE TABLE IF NOT EXISTS capability_pending (
+            name TEXT NOT NULL,
+            niche TEXT NOT NULL,
+            market_id TEXT NOT NULL,
+            requested_at TEXT,
+            resolved INTEGER DEFAULT 0,
+            PRIMARY KEY (name, niche, market_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_cap_pending
+            ON capability_pending (name, niche, resolved);
+    """)
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

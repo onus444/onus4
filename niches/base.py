@@ -15,6 +15,54 @@ from engine.prediction import Prediction
 from venues.base import Market
 
 
+class QuantModel(abc.ABC):
+    """Produces a probability for ONE specific market type within a niche.
+
+    Single responsibility: given a market and its niche-extracted metadata,
+    return a Prediction with an honest confidence breakdown. Owns its own
+    required features, its own confidence inputs, and its own learning hook.
+
+    Sprint 7 introduces this so per-market-type logic stops accreting as
+    if/elif branches inside ``Niche.predict``: each market type is its own
+    object, registered by ``market_type``, and adding a new one is a drop-in.
+    """
+
+    @property
+    @abc.abstractmethod
+    def model_name(self) -> str:
+        """e.g. 'chess_tournament_winner_v2'. Versioned — bump when the
+        algorithm changes, so calibration tables reset cleanly."""
+
+    @property
+    @abc.abstractmethod
+    def market_type(self) -> str:
+        """The exact metadata['market_type'] value this model handles."""
+
+    @property
+    @abc.abstractmethod
+    def required_features(self) -> list[str]:
+        """Feature names the model needs at full strength. Used by the
+        confidence scorer."""
+
+    @property
+    @abc.abstractmethod
+    def optional_features(self) -> list[str]:
+        """Features that improve confidence when present."""
+
+    @abc.abstractmethod
+    def predict(self, market, metadata, context) -> "Prediction":
+        """Always returns a Prediction (never None). Confidence honestly
+        reflects how much of what we needed we actually had. The context dict
+        carries the memory handle, data sources, and any niche-shared helpers
+        like a PlayerResolver."""
+
+    def update_from_outcome(self, prediction_record: dict, outcome_yes: bool,
+                            context: dict) -> None:
+        """Optional override. Called after a market settles. Models that want
+        to learn (rolling ratings, recalibration) implement this. Default: no-op."""
+        return
+
+
 class Niche(abc.ABC):
     """One prediction-market domain (chess, cs2, ...)."""
 

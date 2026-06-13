@@ -48,13 +48,20 @@ def test_cs2_prompt_mentions_cs2_features(niches):
 
 
 def test_orchestrator_uses_active_niche_prompt(niches):
+    # Sprint 7 §7: every researcher prompt is the niche's domain-expert prompt
+    # WITH the self-awareness preamble prepended.
     orch = AIOrchestrator(None)
-    assert (orch._system_prompt_for(niches["chess"])
-            == niches["chess"].researcher_system_prompt)
-    assert (orch._system_prompt_for(niches["cs2"])
-            == niches["cs2"].researcher_system_prompt)
+    chess = orch._system_prompt_for(niches["chess"])
+    assert niches["chess"].researcher_system_prompt in chess
+    assert "one component of onus4" in chess        # the preamble is present
+    assert chess.endswith(niches["chess"].researcher_system_prompt)
+    cs2 = orch._system_prompt_for(niches["cs2"])
+    assert niches["cs2"].researcher_system_prompt in cs2
+    assert "one component of onus4" in cs2
 
 
 def test_orchestrator_falls_back_to_generic_without_niche():
     orch = AIOrchestrator(None)
-    assert orch._system_prompt_for(None) == _SYSTEM_PROMPT
+    prompt = orch._system_prompt_for(None)
+    assert prompt.endswith(_SYSTEM_PROMPT)          # generic prompt at the core
+    assert "one component of onus4" in prompt       # with the preamble

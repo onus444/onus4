@@ -13,10 +13,12 @@ from typing import Optional
 from config import cfg_get
 from data_sources import get_source
 from engine.prediction import Prediction
-from niches.base import Niche
+from niches.base import Niche, QuantModel
 from niches.cs2 import model as cs2_model
 from niches.cs2.config import Cs2Config
-from niches.cs2.features import parse_teams
+from niches.cs2.models.map_winner import Cs2MapWinnerModel
+from niches.cs2.models.match_winner import Cs2MatchWinnerModel
+from niches.cs2.models.total_maps import Cs2TotalMapsModel
 from venues.base import Market
 
 log = logging.getLogger(__name__)
@@ -85,6 +87,12 @@ class Cs2Niche(Niche):
         super().__init__(config)
         self.cs_cfg = Cs2Config()
         self._last_data_at = 0.0
+        # Sprint 7: per-market-type QuantModel registry (mirrors chess).
+        self.models: dict[str, QuantModel] = {
+            "match_winner": Cs2MatchWinnerModel(config),
+            "map_winner": Cs2MapWinnerModel(config),
+            "total_maps": Cs2TotalMapsModel(config),
+        }
         # Cached set of team names a data source covers, for data-richness
         # scoring during prioritization (rebuilt at most every _TEAMS_TTL s so
         # ranking hundreds of markets never burns rate limits).
@@ -157,65 +165,39 @@ class Cs2Niche(Niche):
         self._teams_cache_at = now
         return teams
 
-    def _resolve_teams(self, market: Market) -> Optional[tuple[str, str]]:
-        meta = self._market_metadata(market)
-        if meta.get("team_a") and meta.get("team_b"):
-            synthetic = f"{meta['team_a']} vs {meta['team_b']}"
-            teams = parse_teams(synthetic, self.cs_cfg)
-            if teams is not None:
-                return teams
-            return meta["team_a"], meta["team_b"]
-        return parse_teams(market.title, self.cs_cfg)
-
     def predict(self, market: Market) -> Optional[Prediction]:
+        """Dispatch to the QuantModel for this market's type (Sprint 7).
+        Pure routing — per-market-type logic lives in ``niches/cs2/models/``."""
         meta = self._market_metadata(market)
-        teams = self._resolve_teams(market)
-        if teams is None:
-            log.debug("cs2: cannot parse teams from %r", market.title)
+        # CS2 discovery labels the type under ``match_type``; accept
+        # ``market_type`` too for symmetry with chess.
+        market_type = (meta.get("match_type") or meta.get("market_type")
+                       or "match_winner")
+        model = self.models.get(market_type) or self.models["match_winner"]
+        context = self._build_context()
+        if not context.get("matches"):
+            log.debug("cs2: no match feed available for %r", market.title)
             return None
-        team_a, team_b = teams
-
-        matches = self._match_history("cs2")
-        if not matches:
+        try:
+            prediction = model.predict(market, meta, context)
+        except Exception:  # noqa: BLE001 — one bad market ≠ stop the scan
+            log.exception("cs2: model %s crashed on %s",
+                          model.model_name, market.market_id)
             return None
+        self._last_data_at = max(
+            (m.get("fetched_at", 0.0) for m in context["matches"]),
+            default=time.time())
+        return prediction
 
-        self._last_data_at = max((m.get("fetched_at", 0.0) for m in matches),
-                                 default=time.time())
-        result = cs2_model.win_probability(team_a, team_b, matches, self.cs_cfg)
-        if result is None:
-            log.info("cs2: insufficient history for %s vs %s", team_a, team_b)
-            return None
-        prob, confidence, rationale, features = result
-
-        if meta.get("match_type") == "map_winner":
-            features = {
-                **features,
-                "map_number": meta.get("map_number"),
-                "note": "match-level Elo used; per-map data not yet available",
-            }
-            return Prediction(
-                niche=self.name,
-                market_id=market.market_id,
-                venue=market.venue,
-                quant_prob=prob,
-                model_name=cs2_model.MAP_WINNER_MODEL_NAME,
-                confidence=min(0.35, confidence),
-                features=features,
-                rationale=rationale,
-                data_as_of=self._last_data_at,
-            )
-
-        return Prediction(
-            niche=self.name,
-            market_id=market.market_id,
-            venue=market.venue,
-            quant_prob=prob,
-            model_name=cs2_model.MODEL_NAME,
-            confidence=confidence,
-            features=features,
-            rationale=rationale,
-            data_as_of=self._last_data_at,
-        )
+    def _build_context(self) -> dict:
+        """Shared handles the models predict against — the recent-match feed and
+        the memory handle. Fetched once per prediction (source-cached)."""
+        return {
+            "memory": self.memory,
+            "matches": self._match_history("cs2"),
+            "cs_cfg": self.cs_cfg,
+            "niche_name": "cs2",
+        }
 
     def backtest(self, limit: int = 200) -> dict:
         matches = self._match_history("cs2")
