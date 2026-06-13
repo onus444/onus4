@@ -1,0 +1,18 @@
+onus4
+
+
+git add .
+git commit -m "push name"
+git push -u origin main
+
+
+git fetch origin
+git branch -r
+git checkout main
+git merge origin/claude/branch-name
+git push origin main
+
+
+cd \Users\ayepl\Documents\onus4
+.\.venv\Scripts\Activate.ps1
+python cli.py run
