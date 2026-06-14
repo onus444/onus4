@@ -98,12 +98,22 @@ class Orchestrator:
         # Latest discovery results per niche; populated by _discovery_pass.
         self._discovered: dict[str, list] = {}
         self._scan_count = 0
-        # Hourly-rollup accumulator: niche -> list of recent scan stats.
+        # Daily-summary accumulator: niche -> list of this day's scan stats.
+        # Rolled up once per day at midnight CT (replaces the hourly rollup) and
+        # cleared after each daily summary fires.
         self._rollup_acc: dict[str, list[dict]] = {}
+        # CT date of the last daily summary; None until the first scheduler check
+        # establishes the baseline (so the first summary fires at the next
+        # midnight-CT rollover, not immediately on startup).
+        self._last_daily_summary_date: str | None = None
         # Sprint 8: soft pause + per-niche disable, both driven by dashboard
         # commands. Graceful — the scheduler keeps running; scans just no-op.
         self._paused = False
         self._disabled_niches: set[str] = set()
+        # Background bootstrap daemon threads (launched in run_forever, never in
+        # __init__ — see _start_background_bootstraps). Kept only so a future
+        # introspection/shutdown can find them; they're daemons either way.
+        self._bootstrap_threads: list = []
 
         if venue is not None:
             self.venue = venue
@@ -376,6 +386,81 @@ class Orchestrator:
             except Exception:  # noqa: BLE001
                 log.exception("chess: titled-tuesday backfill failed")
 
+    # ------------------------------------------------ background bootstraps
+    def _start_background_bootstraps(self) -> None:
+        """Launch every niche's ``bootstrap_*`` methods in daemon threads so the
+        scan loop starts immediately. Bootstraps run continuously in the
+        background until the niche reports each capability complete.
+
+        Auto-resume behavior: bootstraps are called on EVERY startup. Each
+        bootstrap function is responsible for checking what's already cached and
+        only fetching what's missing. So if the bot is killed mid-bootstrap, the
+        next startup picks up where it left off — no work is lost, no work is
+        repeated. Replaces the old synchronous ``_bootstrap_chess`` call that
+        blocked the scheduler for hours behind ~8,000 Chess.com calls.
+        """
+        import threading
+
+        self._bootstrap_threads = []
+        for niche in self.niches.values():
+            bootstraps = [
+                (name, getattr(niche, name))
+                for name in dir(niche)
+                if name.startswith("bootstrap_")
+                and callable(getattr(niche, name))
+            ]
+            for name, fn in bootstraps:
+                log.info(
+                    "%s: launching background bootstrap '%s' "
+                    "(non-blocking; resumes from cached state)",
+                    niche.name, name,
+                )
+                t = threading.Thread(
+                    target=self._run_bootstrap_safely,
+                    args=(niche.name, name, fn),
+                    name=f"bootstrap-{niche.name}-{name}",
+                    daemon=True,
+                )
+                t.start()
+                self._bootstrap_threads.append(t)
+
+    def _run_bootstrap_safely(self, niche_name: str, fn_name: str, fn) -> None:
+        """Run a bootstrap callable in a thread. Surface failures cleanly rather
+        than killing the daemon thread silently. The bootstrap itself owns its
+        progress logging and (via the returned status) completion signaling; the
+        orchestrator brings the capability online when it first completes."""
+        try:
+            log.info("%s: bootstrap '%s' starting (background thread)",
+                     niche_name, fn_name)
+            result = fn()
+            log.info("%s: bootstrap '%s' returned (result=%s)",
+                     niche_name, fn_name, result)
+            self._on_bootstrap_complete(niche_name, result)
+        except Exception:  # noqa: BLE001 — a dead bootstrap ≠ a dead bot
+            log.exception(
+                "%s: bootstrap '%s' raised — bot continues without this "
+                "capability; next startup will retry from cached state",
+                niche_name, fn_name,
+            )
+
+    def _on_bootstrap_complete(self, niche_name: str, result) -> None:
+        """When a bootstrap reports it finished a capability THIS run, bring that
+        capability online: announce it and re-predict the markets that were
+        waiting on it (Sprint 7 §6). Routed through ``mark_capability_added`` and
+        guarded by the capability ledger so the re-evaluation + system embed fire
+        exactly once — when the bootstrap first completes — not on the
+        already-complete startups that follow."""
+        if not isinstance(result, dict) or result.get("status") != "complete":
+            return
+        cap = result.get("capability")
+        if not cap or self.memory.has_capability(cap, niche_name):
+            return
+        try:
+            self.mark_capability_added(cap, niche_name)
+        except Exception:  # noqa: BLE001 — re-eval must not kill the thread
+            log.exception("%s: bringing capability '%s' online failed",
+                          niche_name, cap)
+
     def _repredict_followed(self, niche_name: str) -> None:
         """Re-run the prediction pipeline on every currently-followed market in
         a niche (used when a previously-missing data source becomes available)."""
@@ -604,32 +689,56 @@ class Orchestrator:
             stats["top_edge"] = {"title": market.title, "net_edge": net,
                                  "market_id": market.market_id}
 
-    def _emit_rollups(self) -> None:
-        """Hourly: roll up the accumulated per-scan stats per niche, then reset
-        the accumulator. Replaces the per-scan card noise."""
-        for niche_name, scans in list(self._rollup_acc.items()):
-            if not scans:
-                continue
-            top = None
-            for s in scans:
-                te = s.get("top_edge")
-                if te and (top is None or te["net_edge"] > top["net_edge"]):
-                    top = te
-            last = scans[-1]
-            rollup = {
-                "scans": len(scans),
-                "predictions": sum(s.get("predictions", 0) for s in scans),
-                "orders": sum(s.get("orders", 0) for s in scans),
-                "markets": last.get("markets", 0),
-                "balance": last.get("balance", 0.0),
-                "niche_exposure": last.get("niche_exposure", 0.0),
-                "top_edge_market": top,
-            }
-            try:
-                self.reporter.niche_hourly_rollup(niche_name, rollup)
-            except Exception:  # noqa: BLE001 — reporting must not break the loop
-                log.exception("rollup(%s) failed", niche_name)
+    def _maybe_emit_daily_summary(self) -> None:
+        """Once per day at midnight CT: emit one summary embed of what the bot
+        did, then reset the accumulator. Checked frequently by the scheduler; a
+        CT-date rollover (relative to the last summary) is the trigger. Uses
+        ``core/timefmt`` for the Central-time date so the boundary tracks
+        CST/CDT automatically."""
+        from core.timefmt import now_utc, to_central
+        today = to_central(now_utc()).date().isoformat()
+        if self._last_daily_summary_date is None:
+            # Establish the baseline; first summary fires at the next rollover.
+            self._last_daily_summary_date = today
+            return
+        if today == self._last_daily_summary_date:
+            return
+        self._last_daily_summary_date = today
+        try:
+            self.reporter.emit_daily_summary(self._build_day_stats())
+        except Exception:  # noqa: BLE001 — reporting must not break the loop
+            log.exception("daily summary emit failed")
         self._rollup_acc.clear()
+
+    def _build_day_stats(self) -> dict:
+        """Aggregate the day's accumulated per-scan stats into the daily-summary
+        payload: predictions/bets per niche, AI spend today, and each niche's
+        recent calibration. ``suggestions`` is a hook for the Sprint 9
+        suggestions queue (empty until it lands)."""
+        predictions: dict[str, int] = {}
+        bets: dict[str, int] = {}
+        for niche_name, scans in self._rollup_acc.items():
+            predictions[niche_name] = sum(s.get("predictions", 0) for s in scans)
+            bets[niche_name] = sum(s.get("orders", 0) for s in scans)
+        calibration: dict[str, dict] = {}
+        for niche_name in self.niches:
+            try:
+                calibration[niche_name] = self.memory.get_recent_calibration(
+                    niche_name)
+            except Exception:  # noqa: BLE001 — best-effort enrichment
+                log.exception("daily summary: calibration read failed for %s",
+                              niche_name)
+        try:
+            ai_cost = self.llm_budget.status().get("cost_today_usd", 0.0)
+        except Exception:  # noqa: BLE001
+            ai_cost = 0.0
+        return {
+            "predictions": predictions,
+            "bets": bets,
+            "calibration": calibration,
+            "ai_cost_usd": ai_cost,
+            "suggestions": [],   # Sprint 9 suggestions-queue hook
+        }
 
     def scan_all(self) -> None:
         # Sprint 8: a soft pause (dashboard command) skips scanning entirely but
@@ -776,9 +885,13 @@ class Orchestrator:
                         name="settlement", run_immediately=False)
         scheduler.every(feedback_interval, self._run_feedback,
                         name="feedback", run_immediately=False)
-        scheduler.every(3600, self._pulse, name="pulse", run_immediately=False)
-        scheduler.every(3600, self._emit_rollups, name="rollup",
-                        run_immediately=False)
+        # System pulse every 5 minutes — proves the bot is alive (the dashboard
+        # now owns the live prediction view, so Discord is a sparse push channel).
+        scheduler.every(300, self._pulse, name="pulse", run_immediately=False)
+        # Daily activity digest at midnight CT (replaces the hourly rollup). The
+        # check is cheap and frequent; it only emits on a CT-date rollover.
+        scheduler.every(300, self._maybe_emit_daily_summary,
+                        name="daily_summary", run_immediately=False)
         # Sprint 8: apply pending dashboard commands + refresh the liveness
         # snapshot every 10s. run_immediately writes a first snapshot at startup
         # so the dashboard shows live state before the first command/scan.
@@ -790,13 +903,6 @@ class Orchestrator:
         mode = "LIVE" if self.venue.is_live() else "PAPER"
         log.info("onus4 starting: venue=%s mode=%s niches=%s interval=%ss",
                  self.venue.name, mode, list(self.niches), interval)
-        # Sprint 7 §5/§6: build the data sources the bot keeps asking for
-        # (titled-player crosswalk, Titled Tuesday history) on first run, then
-        # re-evaluate affected markets. One-time, idempotent, best-effort.
-        try:
-            self._bootstrap_chess()
-        except Exception:  # noqa: BLE001 — bootstrap must not block the loop
-            log.exception("startup chess bootstrap failed")
         # Pause/resume: on startup, re-check whether any data source a followed
         # market was waiting on is now configured, and re-predict if so.
         try:
@@ -804,6 +910,16 @@ class Orchestrator:
         except Exception:  # noqa: BLE001 — startup recheck must not block the loop
             log.exception("startup pending-data recheck failed")
         self.reporter.pulse(self._pulse_payload())
+        # Sprint 7 §5/§6 + Sprint 8 fix: build the data sources the bot keeps
+        # asking for (titled-player crosswalk, Titled Tuesday history) in
+        # background daemon threads, NOT synchronously. The old synchronous
+        # _bootstrap_chess() blocked the scheduler for hours behind ~8,000
+        # Chess.com calls; this launches the bootstraps and returns immediately
+        # so scanning starts now. Each bootstrap resumes from cached state and
+        # runs to completion across restarts. Launched here (right before the
+        # scheduler), never in __init__, so a half-built orchestrator can't
+        # orphan threads.
+        self._start_background_bootstraps()
         try:
             scheduler.start(block=True)
         except KeyboardInterrupt:

@@ -197,31 +197,143 @@ class ChessNiche(Niche):
                 config=self.config)
         return self._tt_history
 
-    def bootstrap_player_handles(self,
-                                 titles: tuple = ("GM", "IM", "FM")) -> int:
+    # Title directories swept for the name→handle crosswalk.
+    BOOTSTRAP_TITLES = ("GM", "IM", "FM", "WGM", "WIM", "WFM")
+
+    def bootstrap_player_handles(self) -> dict:
         """Populate the name→handle crosswalk from Chess.com's free titled-player
-        lists, pulling each handle's ratings. ~thousands of unauthenticated
-        calls; run once. Returns the number of handles stored."""
+        lists, pulling each handle's ratings.
+
+        AUTO-RESUME safe: skips every handle already attempted (resolved OR
+        negative-cached), so it can be called on EVERY orchestrator startup and
+        only ever fetches what's still missing — no work lost if the bot is
+        killed mid-bootstrap, no work repeated on the next start. It stays a
+        plain synchronous function that runs to completion; the non-blocking
+        behavior comes from the orchestrator running it IN a daemon thread.
+
+        Returns ``{"status": "complete"|"already_complete"|
+        "failed_directory_fetch", "capability": "chess_player_resolver",
+        "added": N, "failed": N, "total_cached": N}``. The orchestrator brings
+        the capability online (re-eval + embed) when status is ``complete``.
+        """
+        cap = {"capability": "chess_player_resolver"}
+        if self.memory is None:
+            return {"status": "failed_directory_fetch", **cap}
+        if self.memory.has_capability("chess_player_resolver", "chess"):
+            log.info("chess: player handles already complete — skipping "
+                     "bootstrap")
+            return {"status": "already_complete", **cap}
+
+        try:
+            all_titled = self._discover_all_titled_handles()
+        except Exception:  # noqa: BLE001 — directory outage: retry next startup
+            log.exception("chess: could not fetch titled-player directory; "
+                          "will retry next startup")
+            return {"status": "failed_directory_fetch", **cap}
+        if not all_titled:
+            # A real directory always exposes thousands of handles; an empty
+            # result is an outage. Don't mark complete — resume next startup.
+            log.warning("chess bootstrap: titled-player directory came back "
+                        "empty (likely outage) — will retry next startup")
+            return {"status": "failed_directory_fetch", **cap}
+
+        # Skip everything we've already attempted (positive + negative cache).
+        already_seen = set(self.memory.list_attempted_player_handles())
+        to_fetch = [h for h in all_titled if h not in already_seen]
+        total_target = len(all_titled)
+        already_done = len(already_seen)
+        log.info("chess bootstrap: %d/%d handles already cached, fetching %d "
+                 "more", already_done, total_target, len(to_fetch))
+
+        added = 0
+        failed = 0
+        batch_size = 100
+        for handle in to_fetch:
+            try:
+                stats = self._fetch_handle_stats(handle)
+                self.memory.upsert_player_handle(handle, stats)
+                added += 1
+            except Exception as exc:  # noqa: BLE001 — negative-cache + move on
+                self.memory.upsert_player_handle_failure(handle, str(exc)[:200])
+                failed += 1
+            if (added + failed) % batch_size == 0:
+                done_so_far = already_done + added + failed
+                pct = (done_so_far / total_target * 100) if total_target else 0.0
+                log.info("chess bootstrap: %d/%d processed (%.1f%%) — "
+                         "+%d new, %d failed this run",
+                         done_so_far, total_target, pct, added, failed)
+
+        total_cached = already_done + added + failed
+        log.info("chess bootstrap: COMPLETE — +%d new, %d failed, %d total "
+                 "cached", added, failed, total_cached)
+        return {"status": "complete", "added": added, "failed": failed,
+                "total_cached": total_cached, **cap}
+
+    def _discover_all_titled_handles(self) -> list[str]:
+        """Every titled handle the Chess.com directory currently exposes across
+        the swept titles, de-duplicated and order-stable. Raises if the source
+        isn't registered (the caller treats that as a directory-fetch failure)."""
         chesscom = get_source("chesscom")
-        if chesscom is None or self.memory is None:
-            return 0
-        stored = 0
-        for title in titles:
+        if chesscom is None:
+            raise RuntimeError("chesscom data source not registered")
+        seen: set[str] = set()
+        handles: list[str] = []
+        for title in self.BOOTSTRAP_TITLES:
             for handle in chesscom.get_titled_players(title):
-                try:
-                    stats = chesscom.get_player_stats(handle)
-                except Exception:  # noqa: BLE001 — one dead handle ≠ stop
-                    stats = []
-                ratings = {r.get("time_control"): r.get("rating")
-                           for r in stats if r.get("rating") is not None}
-                self.memory.set_player_handle(
-                    handle, handle=handle, platform="chesscom",
-                    blitz_rating=ratings.get("blitz"),
-                    rapid_rating=ratings.get("rapid"),
-                    classical_rating=ratings.get("classical"))
-                stored += 1
-        log.info("chess: bootstrapped %d titled-player handles", stored)
-        return stored
+                if handle and handle not in seen:
+                    seen.add(handle)
+                    handles.append(handle)
+        return handles
+
+    def _fetch_handle_stats(self, handle: str) -> list[dict]:
+        """Per-time-control rating records for one handle (existing helper)."""
+        chesscom = get_source("chesscom")
+        if chesscom is None:
+            raise RuntimeError("chesscom data source not registered")
+        return chesscom.get_player_stats(handle)
+
+    def bootstrap_player_resolver_v2(self) -> dict:
+        """Register the ``chess_player_resolver_v2`` capability so the
+        orchestrator's existing capability re-evaluation flow sweeps and
+        re-predicts every followed chess market exactly once after the resolver
+        upgrade lands. The previous predictions used the v1 resolver, which
+        matched elite GMs to provisional stub accounts; re-evaluating them with
+        the credibility-gated resolver replaces those stub-account placeholders
+        with real ratings.
+
+        Pure capability registration — no data is fetched here (the titled-handle
+        crosswalk is bootstrapped separately and is the resolver's data layer).
+        Idempotent via the capability ledger: returns ``complete`` only the first
+        time, so the re-eval + system embed fire exactly once.
+
+        Returns ``{"status": "complete"|"already_complete",
+        "capability": "chess_player_resolver_v2"}``."""
+        cap = {"capability": "chess_player_resolver_v2"}
+        if (self.memory is not None
+                and self.memory.has_capability("chess_player_resolver_v2",
+                                               "chess")):
+            return {"status": "already_complete", **cap}
+        return {"status": "complete", **cap}
+
+    def bootstrap_titled_tuesday(self, weeks: int = 52) -> dict:
+        """Background-bootstrap wrapper around the Titled Tuesday history
+        backfill so the orchestrator's generic launcher runs it (non-blocking)
+        on startup, the same way it runs the player-handle bootstrap. AUTO-RESUME
+        safe via the capability ledger plus the backfill's own per-event
+        idempotency. Only reports ``complete`` (→ capability comes online) once
+        at least one event is stored, so an API outage retries next startup.
+
+        Returns ``{"status": ..., "capability": "chess_titled_tuesday",
+        "added": N}``."""
+        cap = {"capability": "chess_titled_tuesday"}
+        if (self.memory is not None
+                and self.memory.has_capability("chess_titled_tuesday", "chess")):
+            return {"status": "already_complete", **cap}
+        weeks = cfg_get(self.config, "chess_tt_backfill_weeks", weeks)
+        n = self.backfill_titled_tuesday(weeks=weeks)
+        if n:
+            return {"status": "complete", "added": n, **cap}
+        return {"status": "in_progress", "added": 0, **cap}
 
     def backfill_titled_tuesday(self, weeks: int = 52) -> int:
         return self.titled_tuesday_history().backfill(weeks=weeks)

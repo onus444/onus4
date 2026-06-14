@@ -226,7 +226,10 @@ class ChessComSource(DataSource):
         try:
             return self.get({"kind": "player", "username": username})
         except Exception as exc:  # noqa: BLE001
-            log.info("chesscom: player %r lookup failed: %s", username, exc)
+            # DEBUG, not INFO: the titled-player bootstrap sweeps thousands of
+            # handles and a fraction 404 (renamed/closed accounts). The per-100
+            # batch-progress line is the bootstrap's INFO-level signal instead.
+            log.debug("chesscom: player %r lookup failed: %s", username, exc)
             return []
 
     def get_recent_games(self, username: str, max: int = 20) -> list[dict]:

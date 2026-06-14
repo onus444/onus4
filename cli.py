@@ -135,10 +135,14 @@ def cmd_bootstrap_chess(args) -> int:
     if niche is None:
         print("chess niche not enabled")
         return 1
-    print("bootstrapping titled-player handle table (one-time, ~5 minutes)...")
-    n_handles = niche.bootstrap_player_handles()
-    orch.memory.mark_capability_added("chess_player_resolver", "chess")
-    print(f"  resolved {n_handles} titled-player handles")
+    print("bootstrapping titled-player handle table "
+          "(auto-resumes from cached state)...")
+    result = niche.bootstrap_player_handles()
+    if result.get("status") == "complete":
+        orch.memory.mark_capability_added("chess_player_resolver", "chess")
+    total = result.get("total_cached", orch.memory.player_handle_count())
+    print(f"  player handles: {result.get('status', 'done')} — "
+          f"+{result.get('added', 0)} new, {total} total cached")
     weeks = args.weeks
     print(f"backfilling the last {weeks} Titled Tuesday events...")
     n_events = niche.backfill_titled_tuesday(weeks=weeks)

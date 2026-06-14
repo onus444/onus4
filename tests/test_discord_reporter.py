@@ -198,6 +198,7 @@ def test_ai_human_action_goes_to_system_channel(reporter, posts):
 
 
 def test_data_wishlist_goes_to_system_and_dedups(reporter, posts):
+    reporter.EMIT_DATA_WISHLIST = True          # opt back into wishlist asks
     item = {"what": "FIDE live ratings API for blitz",
             "why": "Lichess differs ~50 pts in blitz",
             "estimated_value": "4-7% Brier improvement",
@@ -221,6 +222,7 @@ def test_data_wishlist_skips_empty_what(reporter, posts):
 
 
 def test_discovery_complete_lists_series_with_method(reporter, posts):
+    reporter.EMIT_DISCOVERY = True              # opt back into discovery embeds
     from discovery.market_discovery import DiscoveredMarket, SeriesMatch
     m = DiscoveredMarket(market_id="KXCHESSTT-1", event_ticker="KXCHESSTT-EVT",
                          series_ticker="KXCHESSTT", title="Carlsen TT",

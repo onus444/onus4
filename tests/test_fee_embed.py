@@ -105,6 +105,7 @@ def test_prediction_embed_carries_exact_fee_math(config, engine, monkeypatch):
     config.discord_niche_webhooks = {"chess": "https://discord.test/chess"}
     reporter = DiscordReporter(config)
     reporter._autostart = False
+    reporter.EMIT_PREDICTIONS = True            # opt back into prediction cards
 
     prediction = make_prediction(0.634)
     market = make_market(0.58, 0.62)
@@ -142,6 +143,7 @@ def test_prediction_embed_shows_ai_reasoning(config, engine, monkeypatch):
     config.discord_niche_webhooks = {"chess": "https://discord.test/chess"}
     reporter = DiscordReporter(config)
     reporter._autostart = False
+    reporter.EMIT_PREDICTIONS = True            # opt back into prediction cards
 
     prediction = make_prediction(0.184)
     prediction.ai_adjustment = AIAdjustment(
@@ -177,6 +179,7 @@ def test_pass_embed_is_purple_with_pass_row(config, engine, monkeypatch):
     config.discord_niche_webhooks = {"chess": "https://discord.test/chess"}
     reporter = DiscordReporter(config)
     reporter._autostart = False
+    reporter.EMIT_PREDICTIONS = True            # opt back into prediction cards
 
     prediction = make_prediction(0.60)
     market = make_market(0.58, 0.62)

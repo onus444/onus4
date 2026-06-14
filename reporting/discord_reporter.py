@@ -342,9 +342,40 @@ class DiscordReporter:
     # threads); production always runs with background draining.
     _autostart = True
 
+    # Event categories controlling what reaches Discord. QUIET by default now
+    # that the dashboard owns the live prediction view; the noisy categories are
+    # off and the genuinely-notification-worthy ones are on. Class-level
+    # defaults double as documentation; __init__ overrides each from config.
+    EMIT_PREDICTIONS = False
+    EMIT_DISCOVERY = False
+    EMIT_PRIORITIZATION = False
+    EMIT_DATA_WISHLIST = False
+    EMIT_PULSE = True
+    EMIT_CAPABILITY = True
+    EMIT_BETS = True
+    EMIT_SETTLEMENTS = True
+    EMIT_GUARDIAN = True
+    EMIT_ERRORS = True
+    EMIT_DAILY_SUMMARY = True
+
     def __init__(self, config) -> None:
         self.config = config
         self.enabled = cfg_get(config, "discord_enabled", False)
+        # Load each emit gate from config.discord_* with the class defaults.
+        self.EMIT_PREDICTIONS = cfg_get(config, "discord_emit_predictions", False)
+        self.EMIT_DISCOVERY = cfg_get(config, "discord_emit_discovery", False)
+        self.EMIT_PRIORITIZATION = cfg_get(config, "discord_emit_prioritization",
+                                           False)
+        self.EMIT_DATA_WISHLIST = cfg_get(config, "discord_emit_data_wishlist",
+                                          False)
+        self.EMIT_PULSE = cfg_get(config, "discord_emit_pulse", True)
+        self.EMIT_CAPABILITY = cfg_get(config, "discord_emit_capability", True)
+        self.EMIT_BETS = cfg_get(config, "discord_emit_bets", True)
+        self.EMIT_SETTLEMENTS = cfg_get(config, "discord_emit_settlements", True)
+        self.EMIT_GUARDIAN = cfg_get(config, "discord_emit_guardian", True)
+        self.EMIT_ERRORS = cfg_get(config, "discord_emit_errors", True)
+        self.EMIT_DAILY_SUMMARY = cfg_get(config, "discord_emit_daily_summary",
+                                          True)
         self.system_webhook = (cfg_get(config, "discord_system_webhook", "")
                                or cfg_get(config, "discord_webhook_url", ""))
         self.niche_webhooks: dict = dict(
@@ -563,7 +594,10 @@ class DiscordReporter:
 
     # ============================================================ events
     def pulse(self, payload: dict) -> None:
-        """System channel, hourly. Full system status."""
+        """System channel, every 5 minutes. Full system status — proves the bot
+        is alive. The sole high-frequency embed Discord still receives."""
+        if not self.EMIT_PULSE:
+            return
         guardian = payload.get("guardian", {})
         tripped = guardian.get("circuit_breaker_latched")
         last_scans = payload.get("last_scans", {})
@@ -612,7 +646,25 @@ class DiscordReporter:
     def prediction_made(self, niche: str, prediction, market, decision) -> None:
         """Niche channel, EVERY prediction (bet or pass) — the main
         visibility event. Full Sprint 4 layout: market context, model output,
-        fee math, AI reasoning paragraph, evidence used, decision."""
+        fee math, AI reasoning paragraph, evidence used, decision.
+
+        Sprint 8 follow-up: per-prediction cards no longer go to Discord by
+        default (the dashboard owns the live prediction view). When suppressed we
+        still log a one-liner so the operator can grep the terminal, and the
+        prediction is persisted to the ledger/memory the dashboard reads."""
+        if not self.EMIT_PREDICTIONS:
+            quant = getattr(prediction, "quant_prob", None)
+            final = getattr(prediction, "final_prob", None)
+            if final is None:
+                final = quant
+            conf = getattr(prediction, "confidence", None)
+            log.info("prediction(%s): %s quant=%s final=%s conf=%s "
+                     "(suppressed from Discord)", niche,
+                     getattr(market, "market_id", "?"),
+                     f"{quant:.3f}" if isinstance(quant, (int, float)) else "—",
+                     f"{final:.3f}" if isinstance(final, (int, float)) else "—",
+                     f"{conf:.3f}" if isinstance(conf, (int, float)) else "—")
+            return
         if not cfg_get(self.config, "report_all_predictions", True):
             return
         # Sprint 5: a market with no executable orderbook can't be traded —
@@ -736,6 +788,12 @@ class DiscordReporter:
 
     def bet_placed(self, niche: str, intent, order, prediction) -> None:
         """Niche channel: order accepted by the venue."""
+        if not self.EMIT_BETS:
+            log.info("bet_placed(%s): %s %s %s contracts (suppressed from "
+                     "Discord)", niche, getattr(intent, "market_id", "?"),
+                     getattr(getattr(intent, "side", None), "value", "?"),
+                     getattr(intent, "contracts", "?"))
+            return
         is_maker = intent.limit_price is not None
         fields = [
             ("Market", intent.market_id, True),
@@ -763,6 +821,8 @@ class DiscordReporter:
 
     def fill(self, niche: str, fill, market_pnl: float | None = None) -> None:
         """Niche channel: an order (typically maker) filled."""
+        if not self.EMIT_BETS:
+            return
         fields = [
             ("Market", fill.market_id, True),
             ("Side", fill.side.value.upper(), True),
@@ -783,6 +843,11 @@ class DiscordReporter:
         """Niche channel: market resolved — outcome, P&L, calibration, and
         what we learned. ``title``/``calibration``/``learning`` are optional
         enrichments; the core Calibration note is unchanged."""
+        if not self.EMIT_SETTLEMENTS:
+            log.info("settlement(%s): %s outcome=%s pnl=%+.2f predicted=%.3f "
+                     "(suppressed from Discord)", niche, market_id,
+                     "YES" if outcome_yes else "NO", pnl, prediction_prob)
+            return
         outcome = "YES" if outcome_yes else "NO"
         correct = (prediction_prob >= 0.5) == outcome_yes
         note = (f"model predicted {prediction_prob:.2f}, outcome {outcome} — "
@@ -832,6 +897,8 @@ class DiscordReporter:
 
     def ai_adjustment(self, niche: str, prediction, market) -> None:
         """Niche channel: AI actually moved the probability."""
+        if not self.EMIT_PREDICTIONS:
+            return
         adj = prediction.ai_adjustment
         if adj is None:
             return
@@ -852,6 +919,10 @@ class DiscordReporter:
     def ai_human_action_required(self, niche: str, market_id: str,
                                  description: str) -> None:
         """SYSTEM channel: AI found an improvement that needs a human."""
+        if not self.EMIT_ERRORS:
+            log.info("human_action(%s): %s — %s (suppressed from Discord)",
+                     niche, market_id, str(description)[:120])
+            return
         fields = [
             ("Niche", niche, True),
             ("Market", market_id, True),
@@ -866,6 +937,8 @@ class DiscordReporter:
         """SYSTEM channel: a capability the bot built itself just came online,
         triggering re-evaluation of the markets that were waiting on it
         (Sprint 7 §6)."""
+        if not self.EMIT_CAPABILITY:
+            return
         fields = [
             ("Capability", capability, True),
             ("Niche", niche, True),
@@ -915,7 +988,13 @@ class DiscordReporter:
 
         Sprint 6: only fires when something changed — a pass that added no new
         markets (and classified no new series) logs a one-line "unchanged" to
-        stdout instead of re-posting the same embed to Discord."""
+        stdout instead of re-posting the same embed to Discord.
+
+        Sprint 8 follow-up: discovery summaries no longer go to Discord by
+        default — the dashboard surfaces the discovered universe, and the daily
+        summary embed reports new-market counts."""
+        if not self.EMIT_DISCOVERY:
+            return
         if new_count == 0 and not newly_classified:
             log.info("discovery(%s): unchanged — %d markets, none new "
                      "(Discord embed suppressed)", niche, len(markets))
@@ -978,7 +1057,12 @@ class DiscordReporter:
 
         Sprint 6: kill the "0/N prioritized" spam — a zero-prioritization cycle
         posts nothing (unless ``report_zero_prioritization``), and an embed
-        identical to the last one for this niche is suppressed too."""
+        identical to the last one for this niche is suppressed too.
+
+        Sprint 8 follow-up: prioritization summaries no longer go to Discord by
+        default (the dashboard shows what's followed)."""
+        if not self.EMIT_PRIORITIZATION:
+            return
         n_pri = len(prioritized)
         if n_pri == 0 and not cfg_get(self.config,
                                       "report_zero_prioritization", False):
@@ -1023,13 +1107,66 @@ class DiscordReporter:
             "👁️ onus4 — Following status", fields, INFO),
             priority=MessagePriority.LOW)
 
+    def emit_daily_summary(self, day_stats: dict) -> None:
+        """SYSTEM channel: one embed per day at midnight CT summarizing what the
+        bot did. Replaces the hourly rollup as the activity-digest surface now
+        that per-scan/per-prediction embeds are suppressed.
+
+        ``day_stats`` keys (all optional):
+          predictions  {niche: count}
+          bets         {niche: count}
+          settled      {niche: count} (markets settled today)
+          calibration  {niche: get_recent_calibration() dict}
+          ai_cost_usd  float (LLM spend this day)
+          suggestions  list[str] (top AI suggestions — Sprint 9 hook)
+        """
+        if not self.EMIT_DAILY_SUMMARY:
+            return
+        preds = day_stats.get("predictions", {}) or {}
+        bets = day_stats.get("bets", {}) or {}
+        settled = day_stats.get("settled", {}) or {}
+        calibration = day_stats.get("calibration", {}) or {}
+
+        def _per_niche(d: dict) -> str:
+            return ", ".join(f"{k}: {v}" for k, v in sorted(d.items())
+                             if v) or "none"
+
+        fields: list[tuple[str, str, bool]] = [
+            ("Predictions made", _per_niche(preds), False),
+            ("Bets placed", _per_niche(bets), True),
+            ("AI cost (today)", f"${float(day_stats.get('ai_cost_usd', 0)):.2f}",
+             True),
+        ]
+        if settled:
+            fields.append(("Markets settled", _per_niche(settled), False))
+        cal_lines = []
+        for niche, cal in sorted(calibration.items()):
+            if isinstance(cal, dict) and cal.get("brier") is not None:
+                cal_lines.append(
+                    f"{niche}: brier {cal['brier']:.3f} (n={cal.get('n', 0)}, "
+                    f"hit {cal.get('hit_rate')})")
+        if cal_lines:
+            fields.append(("Calibration shift", "\n".join(cal_lines), False))
+        suggestions = list(day_stats.get("suggestions") or ())
+        if suggestions:
+            fields.append(("Notable AI suggestions",
+                           "\n".join(f"• {str(s)[:120]}"
+                                     for s in suggestions[:3]), False))
+        self.send_to_system(self._embed("📅 onus4 — Daily Summary", fields, INFO),
+                            priority=MessagePriority.LOW)
+
     def data_wishlist(self, niche: str, item: dict, market_id: str = "",
                       prediction_time: float | None = None) -> None:
         """SYSTEM channel: the AI is asking for a new data source, in plain
         English with how to get it. Deduplicated by (niche, what) so the same
-        ask doesn't repost more than once per the configured window."""
+        ask doesn't repost more than once per the configured window.
+
+        Sprint 8 follow-up: data-wishlist asks no longer go to Discord by default
+        — they surface on the dashboard's AI page now."""
         what = str(item.get("what", "")).strip()
         if not what:
+            return
+        if not self.EMIT_DATA_WISHLIST:
             return
         window = cfg_get(self.config, "data_wishlist_dedup_seconds", 24 * 3600)
         key = (niche, what.lower())
@@ -1101,6 +1238,10 @@ class DiscordReporter:
     def guardian_event(self, event_type: str, detail: dict) -> None:
         """SYSTEM channel, synchronous — bypasses queue and rate limiter.
         Breaker trips, kill switch, loss caps, stale-data halts."""
+        if not self.EMIT_GUARDIAN:
+            log.warning("guardian(%s): %s (suppressed from Discord)",
+                        event_type, detail)
+            return
         fields = [("Event", event_type, True)]
         for k, v in list(detail.items())[:10]:
             fields.append((str(k), str(v)[:200], True))
@@ -1110,6 +1251,8 @@ class DiscordReporter:
     # --------------------------------------------------------- LLM budget
     def llm_budget_warning(self, status: dict) -> None:
         """SYSTEM channel: crossed 80% of the daily LLM budget."""
+        if not self.EMIT_ERRORS:
+            return
         fields = [
             ("Spend today", f"${status.get('cost_today_usd', 0):.2f}", True),
             ("Daily budget", f"${status.get('daily_budget_usd', 0):.2f}", True),
@@ -1120,6 +1263,8 @@ class DiscordReporter:
 
     def llm_budget_halted(self, status: dict) -> None:
         """SYSTEM channel: daily LLM budget reached — degrading to quant-only."""
+        if not self.EMIT_ERRORS:
+            return
         fields = [
             ("Spend today", f"${status.get('cost_today_usd', 0):.2f}", True),
             ("Daily budget", f"${status.get('daily_budget_usd', 0):.2f}", True),

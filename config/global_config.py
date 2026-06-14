@@ -154,6 +154,28 @@ class GlobalConfig:
                                     or self.discord_niche_webhooks)
         self.discord_queue_max_size = 50    # per-webhook message queue bound
 
+        # --------------------------------------------------------------
+        # Discord emit gates (Sprint 8 follow-up) — QUIET by default now that
+        # the dashboard at localhost:8080 owns the live prediction view.
+        # Discord is a sparse push channel for events that genuinely deserve a
+        # notification; the firehose (per-prediction cards, discovery /
+        # prioritization summaries, data wishlists, hourly rollups) goes to the
+        # dashboard instead. Flip any of these True (e.g. in a config file) to
+        # restore the old noisy behavior for debugging — nothing is deleted,
+        # only gated. The reporter reads each via cfg_get with these defaults.
+        # --------------------------------------------------------------
+        self.discord_emit_predictions = False    # per-prediction cards
+        self.discord_emit_discovery = False      # discovery summary embeds
+        self.discord_emit_prioritization = False  # prioritization-complete embeds
+        self.discord_emit_data_wishlist = False  # AI data-wishlist asks
+        self.discord_emit_pulse = True           # 5-min hero status snapshot
+        self.discord_emit_capability = True      # "new capability online"
+        self.discord_emit_bets = True            # bets placed + fills
+        self.discord_emit_settlements = True     # market settlements
+        self.discord_emit_guardian = True        # circuit breaker / kill switch
+        self.discord_emit_errors = True          # errors needing human attention
+        self.discord_emit_daily_summary = True   # once-per-day digest at midnight CT
+
         # ------------------------------------------------------------------
         # Reporting behavior
         # ------------------------------------------------------------------

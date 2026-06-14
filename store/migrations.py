@@ -371,6 +371,51 @@ def _mem_010_dashboard_commands(conn: sqlite3.Connection) -> None:
     """)
 
 
+@MEMORY.register(11, "add_player_handle_failure_columns")
+def _mem_011_player_handle_failure(conn: sqlite3.Connection) -> None:
+    """Sprint 8 (bootstrap auto-resume): negative-cache columns on
+    player_handles so a failed handle fetch is recorded and skipped on the next
+    startup's resume sweep rather than retried forever. ``fail_count`` already
+    exists from migration 5; ``last_error`` is new. Idempotent — only ALTERs
+    columns that are missing, never drops or recreates the table (the 8,566
+    hard-earned rows must survive)."""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(player_handles)")}
+    if "fail_count" not in cols:
+        conn.execute("ALTER TABLE player_handles "
+                     "ADD COLUMN fail_count INTEGER DEFAULT 0")
+    if "last_error" not in cols:
+        conn.execute("ALTER TABLE player_handles ADD COLUMN last_error TEXT")
+
+
+@MEMORY.register(12, "player_handles_resolver_v2_columns")
+def _mem_012_player_handles_resolver_v2(conn: sqlite3.Connection) -> None:
+    """PlayerResolver v2: columns that let the resolver prefer cached titled
+    handles and validate elite-credibility before accepting a direct lookup.
+
+    * ``is_titled``       — 1 when the row was discovered via a titled-player
+                            directory (GM/IM/FM/...). Lets the fuzzy crosswalk
+                            search restrict itself to titled players.
+    * ``canonical_handle``— for alias rows: the canonical handle this display
+                            name maps to (so a display-name lookup is exact
+                            next time).
+    * ``total_games``     — total games on file for the handle, the stub-account
+                            discriminator (a 1-game provisional account is not a
+                            real elite player).
+    * ``last_failed_at``  — when a resolve last failed, so the negative cache can
+                            avoid retrying a dead name for the TTL window.
+
+    Idempotent: only ALTERs columns that are missing, never drops or recreates
+    the table (the 8,566 hard-earned titled-handle rows must survive)."""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(player_handles)")}
+    for col, ddl in (("is_titled", "INTEGER DEFAULT 0"),
+                     ("canonical_handle", "TEXT"),
+                     ("total_games", "INTEGER"),
+                     ("last_failed_at", "TEXT")):
+        if col not in cols:
+            conn.execute(
+                f"ALTER TABLE player_handles ADD COLUMN {col} {ddl}")
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

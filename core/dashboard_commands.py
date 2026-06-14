@@ -121,9 +121,12 @@ def _rerun_bootstrap(orch, params: dict) -> str:
         if not hasattr(obj, "bootstrap_player_handles"):
             raise DashboardCommandError(
                 f"{niche} has no player-handle bootstrap")
-        n = obj.bootstrap_player_handles()
-        orch.mark_capability_added("chess_player_resolver", niche)
-        return f"re-ran player-handle bootstrap: {n} handles"
+        result = obj.bootstrap_player_handles()
+        if result.get("status") == "complete":
+            orch.mark_capability_added("chess_player_resolver", niche)
+        return (f"player-handle bootstrap {result.get('status', 'done')}: "
+                f"+{result.get('added', 0)} new, "
+                f"{result.get('total_cached', 0)} total cached")
     if capability == "chess_titled_tuesday":
         if not hasattr(obj, "backfill_titled_tuesday"):
             raise DashboardCommandError(f"{niche} has no TT backfill")
