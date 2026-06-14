@@ -29,6 +29,7 @@ from discovery.market_prioritizer import MarketPrioritizer, _hours_to_close
 from discovery.niche_market_matcher import NicheMarketMatcher
 from edge.edge_engine import EdgeEngine
 from engine.ai_orchestrator import AIOrchestrator
+from engine.decision_maker import DecisionMaker
 from engine.llm_budget import LLMBudget
 from engine.quant import QuantEngine
 from niches.registry import build_discoveries, build_niches
@@ -109,6 +110,11 @@ class Orchestrator:
         # Sprint 5: rank discovered markets so only the top-N per niche get the
         # full prediction + AI researcher pipeline ("deep, not wide").
         self.prioritizer = MarketPrioritizer(config, memory=self.memory)
+        # Sprint 10 §A: crystallizes rolling predictions into definitive,
+        # immutable decision snapshots (the unit of track-record analysis). Pure
+        # logic lives in engine/decision_maker; the orchestrator only schedules it
+        # and assembles the prediction view from the ledger + memory.
+        self.decision_maker = DecisionMaker(self.memory, config)
         self.edge = EdgeEngine(config)
         self.guardian = Guardian(config, self.ledger, reporter=self.reporter)
         self.feedback = FeedbackLoop(self.ledger, config)
@@ -520,6 +526,55 @@ class Orchestrator:
         except Exception:  # noqa: BLE001 — reporting must not break the loop
             log.exception("following_status emit failed")
 
+    # ------------------------------------------------ decisions (Sprint 10 §A)
+    def _commit_decisions(self) -> None:
+        """For each followed market, snapshot a new decision if one is due. Pure
+        wiring; the WHEN/WHAT logic lives in engine/decision_maker. The prediction
+        view is assembled from the ledger (numbers + AI reasoning + evidence) and
+        memory (web searches), since decisions run decoupled from the scan."""
+        if self._paused:
+            return
+        for niche_name, niche in self.niches.items():
+            for row in self.memory.get_followed_markets(niche_name):
+                market_id = row.get("market_id")
+                if not market_id:
+                    continue
+                prediction = self._decision_view(market_id)
+                if prediction is None:
+                    continue
+                try:
+                    if not self.decision_maker.should_make_decision(market_id,
+                                                                    prediction):
+                        continue
+                    decision_id = self.decision_maker.commit_decision(
+                        market=row, prediction=prediction)
+                except Exception:  # noqa: BLE001 — one market ≠ stop the rest
+                    log.exception("commit_decision failed for %s", market_id)
+                    continue
+                if decision_id:
+                    log.info("decision committed: niche=%s market=%s id=%d "
+                             "direction=%s p=%.3f", niche_name, market_id,
+                             decision_id, prediction.get("direction")
+                             or ("YES" if (prediction.get("probability") or 0)
+                                 > 0.5 else "NO"),
+                             prediction.get("probability") or 0.0)
+
+    def _decision_view(self, market_id: str) -> dict | None:
+        """The DecisionMaker's prediction view: the ledger's normalized latest
+        prediction enriched with the recent web searches recorded for the
+        market."""
+        view = self.ledger.decision_view(market_id)
+        if view is None:
+            return None
+        try:
+            since = time.time() - cfg_get(
+                self.config, "decision_interval_seconds", 21600)
+            view["web_search_calls"] = self.memory.get_web_search_calls_for_market(
+                market_id, since_epoch=since)
+        except Exception:  # noqa: BLE001 — enrichment is best-effort
+            view["web_search_calls"] = []
+        return view
+
     def _settlement_pass(self) -> None:
         try:
             self.settlement_poller.poll(
@@ -913,6 +968,12 @@ class Orchestrator:
         # manual settlement is as informative as an auto-polled one.
         if self.memory.is_known(market_id):
             self.memory.settle_market(market_id, outcome_yes)
+            # Sprint 10 §A: resolve every committed decision on this market so a
+            # manual settlement feeds the track record like an auto-polled one.
+            try:
+                self.memory.resolve_decisions(market_id, outcome_yes)
+            except Exception:  # noqa: BLE001 — resolution must not break settle
+                log.exception("settle: resolve_decisions failed for %s", market_id)
             if niche_name:
                 try:
                     n = self.memory.extract_and_store_learnings(
@@ -940,6 +1001,12 @@ class Orchestrator:
         scheduler.every(interval, self.scan_all, name="scan_all")
         scheduler.every(settle_interval, self._settlement_pass,
                         name="settlement", run_immediately=False)
+        # Sprint 10 §A: commit definitive decision snapshots every 6h (default).
+        # Decoupled from the scan so a decision is a slow, deliberate crystallizing
+        # of the rolling prediction — the unit the track record measures.
+        scheduler.every(cfg_get(self.config, "decision_interval_seconds", 21600),
+                        self._commit_decisions, name="decisions",
+                        run_immediately=False)
         scheduler.every(feedback_interval, self._run_feedback,
                         name="feedback", run_immediately=False)
         # System pulse every 5 minutes — proves the bot is alive (the dashboard

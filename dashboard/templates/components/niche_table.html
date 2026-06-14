@@ -4,8 +4,14 @@
    is client-side (see niche.html). #}
 {% from "components/prediction_row.html" import prediction_row %}
 {% from "components/settlement_row.html" import settlement_row %}
+{% from "components/decisions_table.html" import decisions_table %}
 
-{% macro render_table(rows, mode) %}
+{% macro render_table(rows, mode, decisions=none) %}
+{% if mode == 'settled' and decisions %}
+  <div class="section-title">Resolved decisions ({{ decisions|length }})</div>
+  {{ decisions_table(decisions) }}
+  <div class="section-title" style="margin-top:1rem;">Settled markets</div>
+{% endif %}
 {% if rows %}
 <table class="data" data-sortable>
   <thead>
@@ -46,4 +52,4 @@
 {% endmacro %}
 
 {# When rendered directly (HTMX tab refresh), draw the active tab's table. #}
-{% if rows is defined and mode is defined %}{{ render_table(rows, mode) }}{% endif %}
+{% if rows is defined and mode is defined %}{{ render_table(rows, mode, decisions if decisions is defined else none) }}{% endif %}

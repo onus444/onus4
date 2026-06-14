@@ -314,6 +314,18 @@ class GlobalConfig:
         self.web_search_max_uses = 3   # max server-side searches per query
 
         # ------------------------------------------------------------------
+        # Track record — definitive decisions (Sprint 10 §A)
+        # ------------------------------------------------------------------
+        # A *decision* is the bot's official, point-in-time call on a market,
+        # snapshotted on a slower cadence than predictions and preserved untouched
+        # when the market settles — the unit of track-record analysis.
+        self.decision_interval_seconds = 21600    # commit decisions every 6h
+        self.decision_min_confidence = 0.05       # commit even at low confidence
+        self.decision_refresh_hours = 24          # re-snapshot at most daily
+        self.decision_refresh_delta = 0.05        # ...and only if prob moved >=this
+        self.decision_emit_to_discord = True      # settlement embeds (push event)
+
+        # ------------------------------------------------------------------
         # Niches
         # ------------------------------------------------------------------
         self.enabled_niches = ["chess", "cs2"]

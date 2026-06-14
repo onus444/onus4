@@ -46,21 +46,38 @@ class Ledger:
 
     # ------------------------------------------------------------- writes
     def record_prediction(self, p: Prediction) -> None:
+        # Named columns (not positional VALUES) so Sprint 10's evidence columns —
+        # confidence_components_json / decline_reason on predictions, and
+        # evidence_used_json / data_wishlist_json / reasoning_human on
+        # ai_adjustments — are written without breaking older rows.
         self._execute(
-            "INSERT OR REPLACE INTO predictions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO predictions "
+            "(prediction_id, niche, market_id, venue, quant_prob, final_prob, "
+            "confidence, model_name, features_json, rationale, data_as_of, "
+            "created_at, confidence_components_json, decline_reason) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (p.prediction_id, p.niche, p.market_id, p.venue, p.quant_prob,
              p.final_prob, p.confidence, p.model_name,
              json.dumps(p.features, default=str), p.rationale,
-             p.data_as_of, p.created_at),
+             p.data_as_of, p.created_at,
+             json.dumps(p.confidence_components or {}, default=str),
+             p.decline_reason or ""),
         )
         adj = p.ai_adjustment
         if adj is not None:
             self._execute(
-                "INSERT OR REPLACE INTO ai_adjustments VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO ai_adjustments "
+                "(prediction_id, requested_prob, applied_prob, vetoed, clamped, "
+                "confidence, rationale, data_requests, model, error, created_at, "
+                "evidence_used_json, data_wishlist_json, reasoning_human) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (p.prediction_id, adj.requested_prob, adj.applied_prob,
                  int(adj.vetoed), int(adj.clamped), adj.confidence,
                  adj.rationale, adj.data_requests_made, adj.model, adj.error,
-                 time.time()),
+                 time.time(),
+                 json.dumps(list(adj.evidence_used or []), default=str),
+                 json.dumps(list(adj.data_wishlist or []), default=str),
+                 adj.reasoning_human or ""),
             )
 
     def record_intent(self, intent: BetIntent, guardian_approved: bool,
@@ -231,6 +248,50 @@ class Ledger:
             "SELECT * FROM predictions WHERE market_id = ? "
             "ORDER BY created_at DESC LIMIT 1", (market_id,))
         return dict(rows[0]) if rows else None
+
+    def decision_view(self, market_id: str) -> Optional[dict]:
+        """The latest prediction for a market, normalized into the view the
+        DecisionMaker consumes (Sprint 10 §A). Joins the AI adjustment so the
+        snapshot carries the bot's reasoning, cited evidence, and data wishlist.
+        Returns None when the market has no prediction yet."""
+        rows = self._query(
+            "SELECT p.niche, p.market_id, p.quant_prob, p.final_prob, "
+            "p.confidence, p.model_name, p.rationale, p.confidence_components_json, "
+            "p.decline_reason, a.applied_prob AS ai_applied_prob, "
+            "a.confidence AS ai_confidence, a.rationale AS ai_rationale, "
+            "a.reasoning_human, a.evidence_used_json, a.data_wishlist_json, "
+            "a.error AS ai_error "
+            "FROM predictions p LEFT JOIN ai_adjustments a "
+            "ON a.prediction_id = p.prediction_id "
+            "WHERE p.market_id = ? ORDER BY p.created_at DESC LIMIT 1",
+            (market_id,))
+        if not rows:
+            return None
+        r = dict(rows[0])
+
+        def _loads(raw, default):
+            try:
+                return json.loads(raw) if raw else default
+            except (json.JSONDecodeError, ValueError):
+                return default
+
+        reasoning = (r.get("reasoning_human") or r.get("ai_rationale")
+                     or r.get("rationale") or "")
+        return {
+            "market_id": r.get("market_id"),
+            "niche": r.get("niche"),
+            "probability": r.get("final_prob"),
+            "confidence": r.get("confidence") or 0.0,
+            "confidence_components": _loads(r.get("confidence_components_json"), {}),
+            "quant_prob": r.get("quant_prob"),
+            "quant_model": r.get("model_name"),
+            "ai_adjusted_prob": r.get("ai_applied_prob"),
+            "ai_confidence": r.get("ai_confidence"),
+            "ai_reasoning": reasoning,
+            "evidence_used": _loads(r.get("evidence_used_json"), []),
+            "data_wishlist": _loads(r.get("data_wishlist_json"), []),
+            "decline_reason": r.get("decline_reason") or "",
+        }
 
     def niche_performance(self, niche: str, since: float = 0.0) -> dict:
         """Bet-level performance for the calibration report: total bets,

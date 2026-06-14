@@ -45,6 +45,9 @@ def prediction_detail(request: Request, market_id: str):
                 "pnl": led.realized_pnl(c.ledger_path, market_id=market_id),
             }
 
+    decisions = mem.get_decisions_for_market(c.memory_path, market_id)
+    searches = mem.get_web_searches_for_market(c.memory_path, market_id)
+
     return ctx.render(request, "prediction_detail.html", {
         "page": "predictions",
         "market_id": market_id,
@@ -58,4 +61,6 @@ def prediction_detail(request: Request, market_id: str):
         "data_wishlist": detail.get("data_wishlist", []) if detail else [],
         "subjects": subjects,
         "settlement": settlement,
+        "decisions": decisions,
+        "searches": searches,
     })

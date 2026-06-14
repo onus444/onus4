@@ -277,6 +277,7 @@ def find_heuristic_suggestions(memory, ledger) -> list[Suggestion]:
     findings += _h3_never_resolving_subjects(memory)
     findings += _h4_unreliable_data_source(recent)
     findings += _h5_ai_raising_hand(recent, now)
+    findings += _h6_decision_quality_drift(memory)
     return findings
 
 
@@ -444,6 +445,74 @@ def _h4_unreliable_data_source(recent: list[dict]) -> list[Suggestion]:
                     "fetch failures; add health-gating so an empty feed lowers "
                     "confidence instead of producing a blind prediction."),
                 affected_niche=niche))
+    return out
+
+
+# Minimum settled decisions per market_type before a per-type Brier is trusted,
+# and the Brier gap that makes a drift between types actionable.
+_H6_MIN_PER_TYPE = 5
+_H6_BRIER_GAP = 0.06
+
+
+def _h6_decision_quality_drift(memory) -> list[Suggestion]:
+    """Among recent SETTLED decisions in a niche, is the bot meaningfully worse
+    on one market_type than another? If chess head_to_head decisions Brier 0.18
+    but large_field decisions Brier 0.24, that's actionable — the model (or the
+    AI's authority) is systematically miscalibrated on a whole market shape.
+
+    Samples ``market_decisions`` directly via memory (Sprint 10 §4) — no
+    niche-specific helper, so a third niche is covered with zero changes here."""
+    out: list[Suggestion] = []
+    try:
+        niches = (memory.get_known_niches()
+                  if hasattr(memory, "get_known_niches") else [])
+    except Exception:  # noqa: BLE001
+        niches = []
+    if not niches:
+        niches = ["chess", "cs2"]
+    for niche in niches:
+        try:
+            decisions = memory.get_resolved_decisions(niche=niche, limit=1000)
+        except Exception:  # noqa: BLE001 — heuristic is best-effort
+            continue
+        by_type: dict[str, list[float]] = {}
+        ids_by_type: dict[str, list[str]] = {}
+        for d in decisions:
+            b = d.get("brier_contribution")
+            if b is None:
+                continue
+            mt = d.get("market_type") or "unknown"
+            by_type.setdefault(mt, []).append(float(b))
+            ids_by_type.setdefault(mt, []).append(d.get("market_id"))
+        stats = {mt: (sum(v) / len(v), len(v))
+                 for mt, v in by_type.items() if len(v) >= _H6_MIN_PER_TYPE}
+        if len(stats) < 2:
+            continue
+        worst_type, (worst_brier, worst_n) = max(stats.items(),
+                                                 key=lambda kv: kv[1][0])
+        best_type, (best_brier, _best_n) = min(stats.items(),
+                                               key=lambda kv: kv[1][0])
+        if worst_brier - best_brier < _H6_BRIER_GAP:
+            continue
+        out.append(Suggestion.create(
+            category="model", severity=3,
+            title=(f"{niche} decisions drift: {worst_type} much worse than "
+                   f"{best_type}"),
+            description=(
+                f"Across settled decisions in {niche}, '{worst_type}' markets "
+                f"show Brier {worst_brier:.3f} (n={worst_n}) while '{best_type}' "
+                f"markets show {best_brier:.3f} — a gap of "
+                f"{worst_brier - best_brier:.3f}. The bot is systematically less "
+                f"calibrated on {worst_type} markets; the model or the AI's "
+                "authority for that shape needs attention."),
+            evidence_markets=[m for m in ids_by_type.get(worst_type, [])[:5] if m],
+            evidence_summary=(f"{worst_type} brier {worst_brier:.3f} vs "
+                              f"{best_type} brier {best_brier:.3f} ({niche})."),
+            suggested_action=(
+                f"Review the {niche} model and researcher-prompt authority for "
+                f"{worst_type} markets; consider down-weighting confidence there "
+                "until calibration catches up."),
+            affected_niche=niche))
     return out
 
 

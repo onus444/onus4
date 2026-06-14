@@ -13,7 +13,7 @@ from typing import Optional
 from config import cfg_get
 from data_sources import get_source
 from engine.prediction import Prediction
-from niches.base import Niche, QuantModel
+from niches.base import MarketType, Niche, QuantModel
 from niches.cs2 import model as cs2_model
 from niches.cs2.config import Cs2Config
 from niches.cs2.models.map_winner import Cs2MapWinnerModel
@@ -64,16 +64,24 @@ Your output is structured via the record_decision tool. You will:
   granularity is a known weakness of the match-level Elo model. Recommend per-map data
   in your wishlist if it's not already configured.
 
-You have access to a web_search tool, but you must use it sparingly and
-intentionally. Each call has a per-purpose rate limit. Only call it when:
-- (event_registration) You need to confirm whether a specific team/player is in a
-  near-term event and the data source can't otherwise resolve this.
-- (roster_change) Recent news about a team roster change (stand-in, transfer,
-  suspension, visa issue) would materially change the prediction.
-- (breaking_news) A current event in the last 24-48h might affect this market.
-Every web_search call MUST include a 'purpose' — a call without one is rejected.
-Pick the narrowest applicable purpose. Do not use web_search for general research
-or background reading — the system has dedicated data sources for that.
+You have web_search available with generous per-purpose budgets. Use it
+whenever an external fact would materially change the prediction. Don't
+hold back: a wasted search costs a fraction of a cent; a missed search
+that would have changed a prediction by >5% is a real cost.
+
+Specifically: if you find yourself reasoning "I cannot confirm X" or
+"if the data was available," that's the signal to call web_search. Only
+skip when (a) you're confident internal data already answers the
+question, or (b) the question is genuinely not answerable on the web.
+
+Always pass 'purpose' so usage is tracked correctly. Pick the narrowest
+applicable purpose:
+- (event_registration) confirm whether a specific team/player is in a
+  near-term event.
+- (roster_change) recent news about a stand-in, transfer, suspension, or visa
+  issue that would move the call.
+- (breaking_news) a current event in the last 24-48h that might affect this
+  market.
 
 If the quant prediction is already solid, return delta=0 and say so.
 """
@@ -141,6 +149,35 @@ class Cs2Niche(Niche):
         text = f" {market.title} {market.niche_hint} ".lower()
         keywords = cfg_get(self.cs_cfg, "market_keywords", ["cs2"])
         return any(k in text for k in keywords)
+
+    def classify_market_type(self, series_ticker: str, market) -> MarketType:
+        """CS2 market shape (Sprint 10 §B). An individual match (KXCS2GAME) or a
+        qualification market is head-to-head; total-maps is over/under; the
+        tournament-winner series is small- or large-field by entrant count;
+        per-map markets (KXCS2MAP) are DECLINED — there is no per-map model, so
+        the prioritizer filters them out entirely instead of wasting cycles
+        scoring ~290 of them per scan and declining each in turn."""
+        s = (series_ticker or "").upper()
+        mid = str(getattr(market, "market_id", "") or "").upper()
+        meta = self._market_metadata(market)
+        mtype = str(meta.get("match_type") or meta.get("market_type") or "").lower()
+        if mtype == "map_winner" or s == "KXCS2MAP" or mid.startswith("KXCS2MAP"):
+            return MarketType.DECLINED
+        if mtype == "total_maps" or "TOTALMAPS" in s:
+            return MarketType.OVER_UNDER
+        if mtype == "match_winner":
+            return MarketType.HEAD_TO_HEAD
+        if s == "KXCS2GAME" or "QUALIFIER" in s:
+            return MarketType.HEAD_TO_HEAD
+        if s == "KXCS2":
+            field = meta.get("field_size") or meta.get("num_entrants")
+            try:
+                if field and int(field) <= 8:
+                    return MarketType.SMALL_FIELD_WINNER
+            except (TypeError, ValueError):
+                pass
+            return MarketType.LARGE_FIELD_WINNER
+        return super().classify_market_type(series_ticker, market)
 
     # ---------------------------------------------------- data richness
     # The prioritizer asks the niche whether it can research a market's subjects

@@ -1,0 +1,37 @@
+{# Sprint 10 §A: the bot's resolved decisions — its definitive, immutable calls
+   with outcome correctness and Brier contribution. Used on the niche Settled tab
+   and (chronologically) on the prediction-detail Decisions panel. #}
+{% macro decisions_table(decisions) %}
+<table class="data" data-sortable>
+  <thead>
+    <tr>
+      <th data-key="title">Market</th>
+      <th data-key="call">Bot's call</th>
+      <th data-key="outcome">Outcome</th>
+      <th data-key="correct">Correct</th>
+      <th data-key="brier" data-num>Brier</th>
+      <th data-key="decided">Decided</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for d in decisions %}
+      <tr>
+        <td>
+          <a class="link" href="/predictions/{{ d.market_id }}">{{ d.title or d.market_id }}</a>
+        </td>
+        <td class="mono">{{ d.direction }} @ {{ d.probability | prob }}</td>
+        <td>{{ d.resolved_outcome or '—' }}</td>
+        <td data-sort="{{ 1 if d.correct else 0 }}">
+          {% if d.correct is none %}<span class="muted-note">pending</span>
+          {% elif d.correct %}<span class="text-good">✅</span>
+          {% else %}<span class="text-bad">❌</span>{% endif %}
+        </td>
+        <td class="mono" data-sort="{{ d.brier_contribution if d.brier_contribution is not none else 1 }}">
+          {{ '%.3f' | format(d.brier_contribution) if d.brier_contribution is not none else '—' }}
+        </td>
+        <td class="muted-note">{{ d.decided_at | central }}</td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endmacro %}

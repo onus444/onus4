@@ -484,6 +484,78 @@ def _mem_013_improvement_suggestions(conn: sqlite3.Connection) -> None:
     """)
 
 
+@MEMORY.register(14, "market_decisions")
+def _mem_014_market_decisions(conn: sqlite3.Connection) -> None:
+    """Sprint 10 §A: the track-record table. A *decision* is the bot's official,
+    point-in-time call on a market — distinct from a rolling *prediction* (which
+    updates every scan). Decisions snapshot at a slower cadence (~daily), are
+    IMMUTABLE once written, and the settlement poller fills in their resolution
+    fields. Every decision the bot ever made on a market becomes part of the
+    track record, so decision stability is itself a signal."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS market_decisions (
+            decision_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            market_id TEXT NOT NULL,
+            niche TEXT NOT NULL,
+            decided_at TEXT NOT NULL,
+            direction TEXT NOT NULL,
+            probability REAL NOT NULL,
+            confidence REAL NOT NULL,
+            confidence_components_json TEXT NOT NULL,
+            quant_prob REAL,
+            quant_model TEXT,
+            ai_adjusted_prob REAL,
+            ai_confidence REAL,
+            ai_reasoning TEXT,
+            evidence_used_json TEXT,
+            web_search_calls_json TEXT,
+            data_wishlist_json TEXT,
+            market_state_at_decision_json TEXT,
+
+            resolved_at TEXT,
+            resolved_outcome TEXT,
+            correct INTEGER,
+            brier_contribution REAL,
+            log_loss_contribution REAL,
+
+            operator_notes TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_market_decisions_lookup
+            ON market_decisions(niche, decided_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_market_decisions_market
+            ON market_decisions(market_id, decided_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_market_decisions_resolution
+            ON market_decisions(resolved_at, niche)
+            WHERE resolved_at IS NOT NULL;
+    """)
+
+
+@MEMORY.register(15, "web_search_calls")
+def _mem_015_web_search_calls(conn: sqlite3.Connection) -> None:
+    """Sprint 10 §C3: per-market web-search visibility. ``web_search_usage``
+    (migration 13) records only executed calls for rate-limiting; it has no query
+    text, snippet, cache flag, or market linkage. This table records EVERY AI
+    web_search call (cache hit OR fresh) with the market it was made for, so the
+    prediction-detail 'Searches' panel can show what the AI looked up and the AI
+    Activity page can compute cache hit rate / unique queries."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS web_search_calls (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            market_id TEXT,
+            niche TEXT,
+            query TEXT NOT NULL,
+            purpose TEXT NOT NULL,
+            cache_hit INTEGER NOT NULL DEFAULT 0,
+            result_snippet TEXT,
+            created_at_epoch REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_web_search_calls_market
+            ON web_search_calls(market_id, created_at_epoch DESC);
+        CREATE INDEX IF NOT EXISTS idx_web_search_calls_recent
+            ON web_search_calls(created_at_epoch DESC);
+    """)
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================
@@ -588,3 +660,24 @@ def _led_003_enable_wal(conn: sqlite3.Connection) -> None:
     persisted in the file header (see the memory equivalent in migration 9)."""
     conn.commit()
     conn.execute("PRAGMA journal_mode=WAL")
+
+
+@LEDGER.register(4, "decision_evidence_columns")
+def _led_004_decision_evidence(conn: sqlite3.Connection) -> None:
+    """Sprint 10 §A: persist the qualitative evidence a decision snapshot needs.
+
+    The quant's objective confidence breakdown and the prediction's decline
+    reason were Prediction attributes that never reached the ledger; the AI's
+    plain-English reasoning, the evidence it cited, and its data wishlist lived
+    only on the in-memory AIAdjustment. The 6-hourly decision committer runs
+    decoupled from the scan, so it can only snapshot what's persisted — these
+    columns make 'the evidence the system used to pick its side' durable.
+    Idempotent: only ALTERs columns that are missing."""
+    pred_cols = {r[1] for r in conn.execute("PRAGMA table_info(predictions)")}
+    for col in ("confidence_components_json", "decline_reason"):
+        if col not in pred_cols:
+            conn.execute(f"ALTER TABLE predictions ADD COLUMN {col} TEXT")
+    adj_cols = {r[1] for r in conn.execute("PRAGMA table_info(ai_adjustments)")}
+    for col in ("evidence_used_json", "data_wishlist_json", "reasoning_human"):
+        if col not in adj_cols:
+            conn.execute(f"ALTER TABLE ai_adjustments ADD COLUMN {col} TEXT")

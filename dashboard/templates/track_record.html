@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block title %}Track Record{% endblock %}
+{% block content %}
+
+<div style="display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:.6rem;">
+  <h1 style="font-size:1.4rem; font-weight:700;">Track Record</h1>
+  <span class="muted-note">{{ resolved_total }} resolved decision{{ '' if resolved_total == 1 else 's' }}</span>
+</div>
+<div class="muted-note" style="margin:.3rem 0 1rem;">
+  The bot's definitive, resolved calls — per niche per model. A <em>decision</em>
+  is a committed snapshot, preserved untouched through settlement. This is the
+  answer to "how good is this bot at its job?"
+</div>
+
+{% if resolved_total == 0 %}
+  <div class="empty">
+    <div class="big">No resolved decisions yet</div>
+    <div>This page populates the moment the first followed market settles —
+      then grows continuously. Decisions made on open markets appear in each
+      market's detail page until they resolve.</div>
+  </div>
+{% endif %}
+
+{% for g in groups %}
+<div class="card" style="margin-top:1rem;">
+  <div style="display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:.6rem;">
+    <div style="font-weight:700;">{{ g.niche }} · <span class="mono">{{ g.model }}</span></div>
+    <a class="link muted-note" href="/niche/{{ g.niche }}">{{ g.niche }} →</a>
+  </div>
+
+  {# ---- Headline numbers ---- #}
+  <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:.8rem; margin-top:.6rem;">
+    <div><div class="kv-label">Decisions</div><div class="kv-value">{{ g.total }}</div></div>
+    <div><div class="kv-label">Resolved</div><div class="kv-value">{{ g.resolved }}</div></div>
+    <div><div class="kv-label">Win rate</div>
+      <div class="kv-value">{% if g.win_rate is not none %}{{ g.win_rate | pct }}{% else %}—{% endif %}</div></div>
+    <div><div class="kv-label">Avg Brier</div>
+      <div class="kv-value">{% if g.avg_brier is not none %}{{ '%.3f' | format(g.avg_brier) }}{% else %}—{% endif %}</div></div>
+  </div>
+
+  {# ---- Rolling Brier sparkline ---- #}
+  {% if g.rolling and g.rolling|length > 1 %}
+    <div class="brier-sparkline" id="spark-{{ loop.index }}"
+         data-series="{{ g.rolling | tojson }}" style="height:90px; margin-top:.6rem;"></div>
+  {% else %}
+    <div class="muted-note" style="margin-top:.4rem;">Rolling Brier appears after a few settlements.</div>
+  {% endif %}
+
+  {# ---- Best calls ---- #}
+  {% if g.best %}
+  <div style="margin-top:.8rem;">
+    <div class="section-title">Top calls (correct, lowest Brier)</div>
+    {% for d in g.best %}
+      <div style="display:flex; gap:.6rem; align-items:baseline; padding:.2rem 0;">
+        <span class="text-good">✅</span>
+        <a class="link" href="/predictions/{{ d.market_id }}">{{ d.title or d.market_id }}</a>
+        <span class="mono muted-note">{{ d.direction }} @ {{ d.probability | prob }} · brier {{ '%.3f' | format(d.brier_contribution) }}</span>
+      </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {# ---- Worst calls (expandable evidence) ---- #}
+  {% if g.worst %}
+  <div style="margin-top:.8rem;">
+    <div class="section-title">Worst calls (wrong, highest Brier)</div>
+    {% for d in g.worst %}
+      <details style="border-bottom:1px solid var(--border); padding:.35rem 0;">
+        <summary style="cursor:pointer; display:flex; gap:.6rem; align-items:baseline;">
+          <span class="text-bad">❌</span>
+          <span>{{ d.title or d.market_id }}</span>
+          <span class="mono muted-note">{{ d.direction }} @ {{ d.probability | prob }} · brier {{ '%.3f' | format(d.brier_contribution) }}</span>
+        </summary>
+        <div style="margin-top:.4rem; padding-left:1.2rem;">
+          {% if d.ai_reasoning %}<div style="margin-bottom:.3rem;">{{ d.ai_reasoning }}</div>{% endif %}
+          {% if d.evidence_used %}
+            <div class="kv-label">Evidence at decision time</div>
+            <ul style="margin:.2rem 0 0 1rem;">
+              {% for e in d.evidence_used %}<li class="muted-note">{{ e }}</li>{% endfor %}
+            </ul>
+          {% else %}
+            <div class="muted-note">No evidence package recorded for this decision.</div>
+          {% endif %}
+          <div class="muted-note" style="margin-top:.3rem;">
+            <a class="link" href="/predictions/{{ d.market_id }}">open market →</a>
+          </div>
+        </div>
+      </details>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+{% endfor %}
+
+{% endblock %}
+{% block scripts %}
+<script>
+  document.querySelectorAll(".brier-sparkline").forEach(function (el) {
+    let series;
+    try { series = JSON.parse(el.dataset.series || "[]"); } catch (e) { return; }
+    if (!series.length) return;
+    const dark = document.documentElement.classList.contains("dark");
+    const grid = dark ? "#27272a" : "#e4e4e7";
+    const txt = dark ? "#a1a1aa" : "#52525b";
+    Plotly.newPlot(el, [{
+      y: series, x: series.map((_, i) => i + 1),
+      mode: "lines+markers", line: { color: "#22c55e", width: 2 },
+    }], {
+      margin: { l: 32, r: 8, t: 6, b: 18 },
+      paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)",
+      font: { color: txt, family: "JetBrains Mono, monospace", size: 10 },
+      yaxis: { gridcolor: grid, zeroline: false },
+      xaxis: { gridcolor: grid, showticklabels: false },
+    }, { displayModeBar: false, responsive: true });
+  });
+</script>
+{% endblock %}

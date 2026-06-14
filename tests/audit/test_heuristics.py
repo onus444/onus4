@@ -102,3 +102,48 @@ def test_h5_quiet_below_threshold(mem, led):
                         created_at=now)
     findings = find_heuristic_suggestions(mem, led)
     assert not any("flagging upstream bug" in t for t in _titles(findings))
+
+
+# ----------------------------------------------------------------- H6
+def _seed_resolved_decision(mem, market_id, market_type, probability,
+                            outcome_yes, niche="chess"):
+    """A settled market + a committed, resolved decision of a given shape."""
+    seed_prediction(mem, _LED_SINK, market_id, niche=niche, quant=probability,
+                    final=probability, subject="Carlsen",
+                    market_type=market_type)
+    mem.record_decision(market_id=market_id, niche=niche, direction="YES",
+                        probability=probability, confidence=0.3,
+                        quant_model=f"{niche}_{market_type}_v2")
+    mem.resolve_decisions(market_id, outcome_yes=outcome_yes)
+
+
+_LED_SINK = None  # set per-test below
+
+
+def test_h6_decision_quality_drift_fires(mem, led):
+    global _LED_SINK
+    _LED_SINK = led
+    # head_to_head decisions: called right, low brier (well-calibrated).
+    for i in range(6):
+        _seed_resolved_decision(mem, f"H2H-{i}", "match_winner",
+                                probability=0.9, outcome_yes=True)
+    # large_field decisions: confidently wrong, high brier.
+    for i in range(6):
+        _seed_resolved_decision(mem, f"LF-{i}", "tournament_winner",
+                                probability=0.9, outcome_yes=False)
+    findings = find_heuristic_suggestions(mem, led)
+    assert any("decisions drift" in t for t in _titles(findings))
+
+
+def test_h6_quiet_when_types_are_close(mem, led):
+    global _LED_SINK
+    _LED_SINK = led
+    # Both types well-calibrated → no actionable drift.
+    for i in range(6):
+        _seed_resolved_decision(mem, f"A-{i}", "match_winner",
+                                probability=0.85, outcome_yes=True)
+    for i in range(6):
+        _seed_resolved_decision(mem, f"B-{i}", "tournament_winner",
+                                probability=0.85, outcome_yes=True)
+    findings = find_heuristic_suggestions(mem, led)
+    assert not any("decisions drift" in t for t in _titles(findings))

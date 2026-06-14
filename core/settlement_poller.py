@@ -91,6 +91,17 @@ class SettlementPoller:
         ledger.record_outcome(ticker, venue_name, outcome_yes)
         memory.settle_market(ticker, outcome_yes)
 
+        # Sprint 10 §A: fill in the resolution fields of EVERY decision the bot
+        # ever made on this market — not just the latest. The whole history joins
+        # the track record (a day-1-right, day-3-wrong sequence is itself signal).
+        resolved_decisions = []
+        if hasattr(memory, "resolve_decisions"):
+            try:
+                resolved_decisions = memory.resolve_decisions(ticker, outcome_yes)
+            except Exception:  # noqa: BLE001 — resolution must not break settlement
+                log.exception("settlement: resolve_decisions failed for %s",
+                              ticker)
+
         pnl = 0.0
         if venue is not None and hasattr(venue, "settle"):
             try:
@@ -112,10 +123,15 @@ class SettlementPoller:
                 calibration = memory.get_recent_calibration(niche, n=30)
             except Exception:  # noqa: BLE001 — enrichment is best-effort
                 calibration = None
+        # The bot's official call (the latest committed decision) rides the embed.
+        bot_decision = max(resolved_decisions,
+                           key=lambda d: d.get("decision_id", 0),
+                           default=None)
         reporter.settlement(
             last.get("niche", niche), ticker, outcome_yes,
             pnl=pnl, prediction_prob=last.get("final_prob", 0.5),
-            title=market.get("title", ""), calibration=calibration)
+            title=market.get("title", ""), calibration=calibration,
+            decision=bot_decision)
         log.info("settlement: %s settled YES=%s pnl %+.2f", ticker,
                  outcome_yes, pnl)
 

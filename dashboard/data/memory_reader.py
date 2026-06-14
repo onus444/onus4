@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import time
 from typing import Optional
 
 from dashboard.data._conn import ro_connect
@@ -248,6 +249,133 @@ def get_player_handle(path: str, display_name: str) -> Optional[dict]:
     rows = _q(path, "SELECT * FROM player_handles WHERE "
               "LOWER(display_name) = LOWER(?) LIMIT 1", (display_name,))
     return dict(rows[0]) if rows else None
+
+
+def _decision_dict(row: sqlite3.Row) -> dict:
+    """Parse a market_decisions row's JSON columns for template use."""
+    d = dict(row)
+    d["confidence_components"] = _parse_meta(d.get("confidence_components_json"))
+    d["market_state"] = _parse_meta(d.get("market_state_at_decision_json"))
+    for raw, key in (("evidence_used_json", "evidence_used"),
+                     ("web_search_calls_json", "web_search_calls"),
+                     ("data_wishlist_json", "data_wishlist")):
+        try:
+            d[key] = json.loads(d.get(raw) or "[]")
+        except (json.JSONDecodeError, ValueError):
+            d[key] = []
+    if d.get("correct") is not None:
+        d["correct"] = bool(d["correct"])
+    return d
+
+
+def get_decisions_for_market(path: str, market_id: str) -> list[dict]:
+    """Every committed decision on a market, newest first (Sprint 10 §A) — the
+    Decisions panel on the prediction-detail page."""
+    rows = _q(path, "SELECT * FROM market_decisions WHERE market_id = ? "
+              "ORDER BY decided_at DESC, decision_id DESC", (market_id,))
+    return [_decision_dict(r) for r in rows]
+
+
+def get_web_searches_for_market(path: str, market_id: str,
+                                limit: int = 50) -> list[dict]:
+    """Web searches the AI made for a market, newest first (Sprint 10 §C3)."""
+    rows = _q(path,
+              "SELECT query, purpose, cache_hit, result_snippet, created_at_epoch "
+              "FROM web_search_calls WHERE market_id = ? "
+              "ORDER BY created_at_epoch DESC LIMIT ?",
+              (market_id, int(max(1, limit))))
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["cache_hit"] = bool(d.get("cache_hit"))
+        out.append(d)
+    return out
+
+
+def get_web_search_activity(path: str, hours: float = 24.0) -> dict:
+    """Per-purpose call counts, cache hit rate, and unique queries over the
+    window (Sprint 10 §C4) — the AI Activity budget-tuning panel."""
+    since = time.time() - hours * 3600.0
+    rows = _q(path, "SELECT purpose, cache_hit, query FROM web_search_calls "
+              "WHERE created_at_epoch >= ?", (since,))
+    by_purpose: dict[str, dict] = {}
+    cache_hits = 0
+    queries: set[str] = set()
+    for r in rows:
+        slot = by_purpose.setdefault(r["purpose"], {"calls": 0, "cache_hits": 0})
+        slot["calls"] += 1
+        if r["cache_hit"]:
+            slot["cache_hits"] += 1
+            cache_hits += 1
+        if r["query"]:
+            queries.add(str(r["query"]).lower().strip())
+    total = sum(s["calls"] for s in by_purpose.values())
+    return {
+        "by_purpose": by_purpose,
+        "total_calls": total,
+        "cache_hits": cache_hits,
+        "cache_hit_rate": round(cache_hits / total, 4) if total else None,
+        "unique_queries": len(queries),
+    }
+
+
+def get_settled_decisions(path: str, niche: str, limit: int = 100) -> list[dict]:
+    """Resolved decisions for a niche joined to their market title (Sprint 10 §A)
+    — the niche-detail Settled tab. Newest-resolved first."""
+    rows = _q(path,
+              "SELECT md.*, d.title FROM market_decisions md "
+              "LEFT JOIN discovered_markets d ON d.market_id = md.market_id "
+              "WHERE md.niche = ? AND md.resolved_at IS NOT NULL "
+              "ORDER BY md.resolved_at DESC LIMIT ?",
+              (niche, int(max(1, limit))))
+    return [_decision_dict(r) for r in rows]
+
+
+def get_track_record(path: str) -> list[dict]:
+    """Per (niche, quant_model) track-record summary (Sprint 10 §A): decisions
+    made, resolved count, win rate, average Brier, a rolling-Brier series, and
+    the best/worst resolved calls. Drives the /track-record page."""
+    rows = _q(path, "SELECT * FROM market_decisions ORDER BY decided_at ASC")
+    decisions = [_decision_dict(r) for r in rows]
+    groups: dict[tuple, list[dict]] = {}
+    for d in decisions:
+        groups.setdefault((d.get("niche") or "—",
+                           d.get("quant_model") or "—"), []).append(d)
+
+    out = []
+    for (niche, model), items in groups.items():
+        resolved = [d for d in items if d.get("resolved_at")]
+        wins = sum(1 for d in resolved if d.get("correct"))
+        briers = [d["brier_contribution"] for d in resolved
+                  if d.get("brier_contribution") is not None]
+        # Rolling (cumulative) Brier across resolved decisions, in resolve order.
+        rolling: list[float] = []
+        running = 0.0
+        res_sorted = sorted(
+            (d for d in resolved if d.get("brier_contribution") is not None),
+            key=lambda d: d.get("resolved_at") or "")
+        for i, d in enumerate(res_sorted, 1):
+            running += d["brier_contribution"]
+            rolling.append(round(running / i, 4))
+        best = sorted((d for d in resolved if d.get("correct")),
+                      key=lambda d: d.get("brier_contribution") or 1.0)[:5]
+        worst = sorted((d for d in resolved if d.get("correct") is False),
+                       key=lambda d: d.get("brier_contribution") or 0.0,
+                       reverse=True)[:5]
+        out.append({
+            "niche": niche,
+            "model": model,
+            "total": len(items),
+            "resolved": len(resolved),
+            "wins": wins,
+            "win_rate": (wins / len(resolved)) if resolved else None,
+            "avg_brier": round(sum(briers) / len(briers), 4) if briers else None,
+            "rolling": rolling,
+            "best": best,
+            "worst": worst,
+        })
+    out.sort(key=lambda g: (g["niche"], g["model"]))
+    return out
 
 
 def get_system_state(path: str, key: str = "dashboard_pulse") -> Optional[dict]:

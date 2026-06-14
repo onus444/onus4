@@ -38,4 +38,6 @@ def ai_activity(request: Request,
         "capabilities": mem.get_capability_status(c.memory_path),
         "budget": budget,
         "weekly": weekly,
+        # Sprint 10 §C4: web-search budget usage so the operator can tune limits.
+        "web_search": mem.get_web_search_activity(c.memory_path, hours=24),
     })

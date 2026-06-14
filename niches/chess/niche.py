@@ -17,7 +17,7 @@ from typing import Optional
 from config import cfg_get
 from data_sources import get_source
 from engine.prediction import Prediction
-from niches.base import Niche, QuantModel
+from niches.base import MarketType, Niche, QuantModel
 from niches.chess import model as chess_model
 from niches.chess.config import ChessConfig
 from niches.chess.models.match_winner import (
@@ -83,21 +83,25 @@ with a query like:
     "Titled Tuesday {date} chess.com {player_name}"
 or for live event status:
     "chess.com Titled Tuesday live {date}"
-Use this tool selectively — only when participation is genuinely
-load-bearing for the call (e.g. obscure entrants where confidence in
-participation would swing your call by >10%).
+You have web_search available with generous per-purpose budgets. Use it
+whenever an external fact would materially change the prediction. Don't
+hold back: a wasted search costs a fraction of a cent; a missed search
+that would have changed a prediction by >5% is a real cost.
 
-You have access to a web_search tool, but you must use it sparingly and
-intentionally. Each call has a per-purpose rate limit. Only call it when:
-- (event_registration) You need to confirm whether a specific named individual
-  is registered for a near-term event and the data source can't otherwise
-  resolve this.
-- (roster_change) Recent news about a roster/lineup change would materially
-  change the prediction.
-- (breaking_news) A current event in the last 24-48h might affect this market.
-Every web_search call MUST include a 'purpose' — a call without one is rejected.
-Pick the narrowest applicable purpose. Do not use web_search for general research
-or background reading — the system has dedicated data sources for that.
+Specifically: if you find yourself reasoning "I cannot confirm X" or
+"if the data was available," that's the signal to call web_search. Only
+skip when (a) you're confident internal data already answers the
+question, or (b) the question is genuinely not answerable on the web
+(e.g. private chess.com event registration that's not exposed).
+
+Always pass 'purpose' so usage is tracked correctly. Pick the narrowest
+applicable purpose:
+- (event_registration) confirm whether a specific player is registered/
+  participating in a near-term event.
+- (roster_change) recent news about a withdrawal, substitution, or lineup
+  change that would move the call.
+- (breaking_news) a current event in the last 24-48h that might affect this
+  market.
 
 If the quant prediction is already solid, return delta=0 and say so. Honesty about
 "nothing to add" is more valuable than fake adjustments.
@@ -144,6 +148,30 @@ class ChessNiche(Niche):
         text = f"{market.title} {market.niche_hint}".lower()
         keywords = cfg_get(self.chess_cfg, "market_keywords", ["chess"])
         return any(k in text for k in keywords)
+
+    def classify_market_type(self, series_ticker: str, market) -> MarketType:
+        """Chess market shape (Sprint 10 §B). A two-player match (round-by-round
+        or a world-championship match) is head-to-head — the highest-learning
+        shape; a field tournament (Titled Tuesday, Olympiad, GCT, the generic
+        chess winner series) is a large-field winner; a FIDE rating threshold is
+        a yes/no event. Metadata market_type wins when present (it distinguishes
+        a round-by-round match inside a tournament from the tournament winner)."""
+        s = (series_ticker or "").upper()
+        meta = self._market_metadata(market)
+        mtype = str(meta.get("market_type") or "").lower()
+        if mtype == "match_winner":
+            return MarketType.HEAD_TO_HEAD
+        if mtype == "tournament_winner":
+            return MarketType.LARGE_FIELD_WINNER
+        if "FIDERATING" in s or "RATING" in s:
+            return MarketType.YES_NO_EVENT
+        if "WORLDCHAMPION" in s or s in {"KXCHESSWCC"}:
+            return MarketType.HEAD_TO_HEAD
+        if s == "KXCHESS" or any(k in s for k in (
+                "TITLEDTUESDAY", "CHESSTT", "OLYMPIAD", "GCT",
+                "CANDIDATES", "GRANDSWISS")):
+            return MarketType.LARGE_FIELD_WINNER
+        return super().classify_market_type(series_ticker, market)
 
     def predict(self, market: Market) -> Optional[Prediction]:
         """Dispatch to the QuantModel registered for the market's type. The

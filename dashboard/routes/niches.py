@@ -18,6 +18,9 @@ def _niche_payload(request: Request, name: str) -> dict:
     watching = mem.get_active_predictions(c.memory_path, name, status="all")
     followed = [m for m in watching if m.get("following")]
     settled = mem.get_settled_markets(c.memory_path, name, limit=60)
+    # Sprint 10 §A: the Settled tab also shows the bot's resolved decisions —
+    # its definitive calls with outcome correctness and Brier contribution.
+    settled_decisions = mem.get_settled_decisions(c.memory_path, name, limit=100)
     brier = cal.get_niche_brier(c.memory_path, name)
     settlements = {s["market_id"]: s
                    for s in led.get_recent_settlements(c.ledger_path, niche=name,
@@ -35,6 +38,7 @@ def _niche_payload(request: Request, name: str) -> dict:
     return {
         "page": "niche", "niche": name,
         "watching": watching, "followed": followed, "settled": settled,
+        "settled_decisions": settled_decisions,
         "brier": brier,
     }
 

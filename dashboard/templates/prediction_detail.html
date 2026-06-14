@@ -78,6 +78,40 @@
   {% endif %}
 </div>
 
+{# ---- Decisions (Sprint 10 §A): the bot's definitive, immutable calls ---- #}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">Decisions ({{ decisions|length }})</div>
+  {% if decisions %}
+    <div class="muted-note" style="margin-bottom:.5rem;">
+      Each row is a committed, point-in-time call — preserved untouched when the
+      market settles. This is the bot's official position, not a rolling estimate.
+    </div>
+    <table class="data">
+      <thead>
+        <tr><th>When</th><th>Call</th><th>Confidence</th><th>Outcome</th></tr>
+      </thead>
+      <tbody>
+        {% for d in decisions %}
+          <tr>
+            <td class="muted-note">{{ d.decided_at | central }}</td>
+            <td class="mono">{{ d.direction }} @ {{ d.probability | prob }}</td>
+            <td class="mono">{{ d.confidence | prob }}</td>
+            <td>
+              {% if d.correct is none %}<span class="muted-note">unresolved</span>
+              {% elif d.correct %}<span class="text-good">✅ {{ d.resolved_outcome }} · brier {{ '%.3f' | format(d.brier_contribution) }}</span>
+              {% else %}<span class="text-bad">❌ {{ d.resolved_outcome }} · brier {{ '%.3f' | format(d.brier_contribution) }}</span>{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <div class="muted-note">No decision committed yet — the bot snapshots a
+      definitive call once it has researched the market (within ~6h of
+      following it).</div>
+  {% endif %}
+</div>
+
 {# ---- Fee math ---- #}
 <div class="card" style="margin-top:1rem;">
   <div class="section-title">Fee &amp; edge</div>
@@ -105,6 +139,29 @@
     {% endfor %}
   {% else %}
     <div class="muted-note">No AI calls recorded for this market (quant-only, or AI disabled).</div>
+  {% endif %}
+</div>
+
+{# ---- Searches (Sprint 10 §C3): web_search activity for this market ---- #}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">Searches ({{ searches|length }})</div>
+  {% if searches %}
+    {% for s in searches %}
+      <div style="border-bottom:1px solid var(--border); padding:.5rem 0;">
+        <div style="display:flex; gap:.6rem; align-items:baseline; flex-wrap:wrap;">
+          <span class="mono">{{ s.query }}</span>
+          <span class="chip">{{ s.purpose }}</span>
+          {% if s.cache_hit %}<span class="chip" title="served from cache">cache</span>
+          {% else %}<span class="chip" style="color:var(--good);">fresh</span>{% endif %}
+        </div>
+        {% if s.result_snippet %}
+          <div class="muted-note" style="margin-top:.25rem;">{{ s.result_snippet }}</div>
+        {% endif %}
+      </div>
+    {% endfor %}
+  {% else %}
+    <div class="muted-note">No external searches needed — the bot answered from
+      internal data sources (or none were warranted for this market).</div>
   {% endif %}
 </div>
 

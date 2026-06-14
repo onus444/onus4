@@ -9,10 +9,48 @@ No core edits, ever.
 from __future__ import annotations
 
 import abc
+from enum import Enum
 from typing import Optional
 
 from engine.prediction import Prediction
 from venues.base import Market
+
+
+class MarketType(str, Enum):
+    """Niche-agnostic vocabulary for the *shape* of a market — the dimension
+    that drives how much the bot LEARNS per settlement (Sprint 10 §B).
+
+    Classification is per-niche (a niche knows its series tickers), but the
+    enum itself is shared so the prioritizer and the track-record analysis can
+    reason about market shape without any niche-name branches. A third niche
+    (mlb, ...) reuses these five rather than inventing its own: MLB head-to-head
+    = HEAD_TO_HEAD, NL/AL pennant = LARGE_FIELD_WINNER, etc.
+    """
+
+    HEAD_TO_HEAD = "head_to_head"          # A vs B, one wins; prior ~0.50
+    SMALL_FIELD_WINNER = "small_field"     # 1 of 3-8, prior 0.12-0.33
+    LARGE_FIELD_WINNER = "large_field"     # 1 of 50+, prior < 0.02
+    OVER_UNDER = "over_under"              # statistical threshold, prior ~0.50
+    YES_NO_EVENT = "yes_no_event"          # binary event, prior varies
+    DECLINED = "declined"                  # no model registered for this type
+
+
+# How strongly each market type is preferred by the prioritizer. Head-to-head
+# and over/under markets have ~0.50 priors, so each settlement teaches the most;
+# large-field tournament winners settle YES so rarely they teach almost nothing.
+# DECLINED is 0.0 — those markets are filtered out before scoring entirely.
+#
+# TODO(track-record-feedback): once each (niche, market_type) has >= 20 settled
+# decisions, replace the static multiplier with the observed learning rate per
+# market (1 / mean_brier_change_per_settlement).
+MARKET_TYPE_PRIORITY_MULTIPLIER: dict[MarketType, float] = {
+    MarketType.HEAD_TO_HEAD: 1.5,          # heavily prefer these
+    MarketType.OVER_UNDER: 1.3,            # also 50/50 priors, good for learning
+    MarketType.SMALL_FIELD_WINNER: 1.1,
+    MarketType.YES_NO_EVENT: 1.0,
+    MarketType.LARGE_FIELD_WINNER: 0.4,    # large fields rarely settle YES
+    MarketType.DECLINED: 0.0,              # never prioritize declined markets
+}
 
 
 class QuantModel(abc.ABC):
@@ -130,6 +168,29 @@ class Niche(abc.ABC):
         subclasses with real feeds should override."""
         import time
         return time.time()
+
+    # --------------------------------------------------------- market type
+    # Sprint 10 §B: each niche classifies its markets into the shared MarketType
+    # vocabulary so the prioritizer can prefer the shapes that teach the most per
+    # settlement (head-to-head, over/under) and decline the shapes it has no model
+    # for. Classification is per-niche (it knows its series tickers); the enum is
+    # shared. The prioritizer only ever calls ``niche.classify_market_type`` — it
+    # never branches on the niche name itself.
+    def classify_market_type(self, series_ticker: str, market) -> "MarketType":
+        """Return the MarketType for a market. The base implementation reads the
+        niche's extracted ``market_type``/``match_type`` metadata; niches with
+        series-level knowledge override this for sharper, series-aware calls."""
+        meta = self._market_metadata(market)
+        mtype = str(meta.get("market_type") or meta.get("match_type") or "").lower()
+        if mtype == "match_winner":
+            return MarketType.HEAD_TO_HEAD
+        if mtype in ("total_maps", "over_under"):
+            return MarketType.OVER_UNDER
+        if mtype == "tournament_winner":
+            return MarketType.LARGE_FIELD_WINNER
+        if mtype in ("map_winner",):
+            return MarketType.DECLINED
+        return MarketType.YES_NO_EVENT
 
     # ------------------------------------------------------- data richness
     # Sprint 6: the prioritizer asks the niche whether it can research a

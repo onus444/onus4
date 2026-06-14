@@ -36,7 +36,8 @@ def niche_tab(request: Request, name: str, tab: str):
     rows = {"watching": payload["watching"], "followed": payload["followed"],
             "settled": payload["settled"]}[mode]
     return ctx.render(request, "components/niche_table.html",
-                      {"rows": rows, "mode": mode})
+                      {"rows": rows, "mode": mode,
+                       "decisions": payload["settled_decisions"]})
 
 
 @router.get("/commands")

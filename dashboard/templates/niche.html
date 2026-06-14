@@ -47,7 +47,7 @@
 </div>
 <div class="card" id="tab-settled" style="display:none;"
      hx-get="/api/niche/{{ niche }}/tab/settled" hx-trigger="every 30s" hx-swap="innerHTML">
-  {{ render_table(settled, 'settled') }}
+  {{ render_table(settled, 'settled', settled_decisions) }}
 </div>
 
 {% endblock %}

@@ -517,7 +517,33 @@ class AIOrchestrator:
             # Niche doubles as the data_source_discovery category scope.
             "category": niche,
         }
-        return self.web_search_fn(query, context)
+        result = self.web_search_fn(query, context)
+        # Sprint 10 §C3: record this call against the market so the dashboard can
+        # show what the AI looked up. Best-effort — recording must never break a
+        # prediction. Skipped for searches the wrapper itself refused (disabled /
+        # rate-limited / errored) since those weren't real lookups.
+        if (self.memory is not None and isinstance(result, dict)
+                and not result.get("disabled") and not result.get("rate_limited")
+                and not result.get("error")):
+            try:
+                self.memory.record_web_search_call(
+                    market_id=market_id, niche=niche, query=query,
+                    purpose=purpose, cache_hit=bool(result.get("cached")),
+                    snippet=self._first_snippet(result.get("results")))
+            except Exception:  # noqa: BLE001 — visibility logging is best-effort
+                log.debug("ai_web_search: record_web_search_call failed",
+                          exc_info=True)
+        return result
+
+    @staticmethod
+    def _first_snippet(results) -> str:
+        """First result's snippet (or title), for the dashboard Searches panel."""
+        for item in (results or []):
+            if isinstance(item, dict):
+                snip = item.get("snippet") or item.get("title") or ""
+                if snip:
+                    return str(snip)[:200]
+        return ""
 
     def _dispatch_web_search(self, query: str,
                              context: dict | None = None) -> dict:

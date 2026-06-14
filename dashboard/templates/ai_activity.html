@@ -22,6 +22,33 @@
   </div>
 </div>
 
+{# ---- Web Search Activity (Sprint 10 §C4) ---- #}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">Web Search Activity (last 24h)</div>
+  {% if web_search.total_calls %}
+    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:.4rem;">
+      {% for purpose, s in web_search.by_purpose.items() %}
+        <div class="mono">
+          {{ purpose }}: {{ s.calls }}
+          <span class="muted-note">({{ s.cache_hits }} cached)</span>
+        </div>
+      {% endfor %}
+    </div>
+    <div class="muted-note" style="margin-top:.5rem;">
+      cache hit rate: {{ web_search.cache_hit_rate | pct if web_search.cache_hit_rate is not none else '—' }}
+      · unique queries: {{ web_search.unique_queries }}
+      · total calls: {{ web_search.total_calls }}
+    </div>
+    <div class="muted-note" style="margin-top:.25rem;">
+      Tune the per-purpose budgets in audit/web_search.py: a purpose near its cap
+      most days wants raising; one perpetually idle wants lowering.
+    </div>
+  {% else %}
+    <div class="muted-note">No web searches in the last 24h — the AI either
+      answered from internal data or the budget went unused.</div>
+  {% endif %}
+</div>
+
 {# ---- Filters ---- #}
 <form class="card" method="get" style="margin-top:1rem; display:flex; gap:.6rem; flex-wrap:wrap; align-items:center;">
   <select class="inp" name="niche">

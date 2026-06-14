@@ -55,15 +55,19 @@ def test_breaking_news_rate_limit_enforced(mem, cfg):
     assert client.invocations == limit
 
 
-def test_event_registration_one_per_market(mem, cfg):
+def test_event_registration_per_market_limit(mem, cfg):
     client = _StubClient()
     ws = _ws(mem, cfg, client)
-    a1 = ws.search("is X registered", {"market_id": "M1"}, "event_registration")
-    a2 = ws.search("is X still in", {"market_id": "M1"}, "event_registration")
-    # Second call on the same market is rate-limited (1 per market per day).
-    assert not a1.get("rate_limited")
-    assert a2.get("rate_limited")
-    # A different market is independently allowed.
+    limit = POLICY["event_registration"]["limit"]   # Sprint 10 §C: raised to 3
+    allowed = 0
+    for i in range(limit + 2):
+        out = ws.search(f"is X registered {i}", {"market_id": "M1"},
+                        "event_registration")
+        if out.get("rate_limited"):
+            break
+        allowed += 1
+    assert allowed == limit
+    # A different market is independently allowed (scope = market_id).
     b1 = ws.search("is Y registered", {"market_id": "M2"}, "event_registration")
     assert not b1.get("rate_limited")
 

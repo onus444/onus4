@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from config import cfg_get
+from niches.base import MARKET_TYPE_PRIORITY_MULTIPLIER, MarketType
 
 log = logging.getLogger(__name__)
 
@@ -82,8 +83,17 @@ class MarketPrioritizer:
         scored: list[PrioritizedMarket] = []
         for m in markets:
             score, parts = self._score_one(m, niche, niche_name, now)
+            # Hard filter (Sprint 10 §B): a market whose type has no model is
+            # dropped before scoring matters — it never gets a priority row, never
+            # gets surfaced to the AI, never enters the followed list. This is what
+            # stops the CS2 niche burning every cycle on ~290 KXCS2MAP markets.
+            if parts.get("market_type") == MarketType.DECLINED:
+                continue
+            # The type multiplier can push a head-to-head above 1.0 — that is
+            # intentional (a h2h with mediocre data outranks a large-field with
+            # rich data). Only the lower bound is clamped so ordering is preserved.
             scored.append(PrioritizedMarket(
-                market=m, score=round(max(0.0, min(1.0, score)), 4), rank=0,
+                market=m, score=round(max(0.0, score), 4), rank=0,
                 reasoning=self._reasoning(parts)))
         scored.sort(key=lambda pm: pm.score, reverse=True)
         for i, pm in enumerate(scored, 1):
@@ -98,11 +108,30 @@ class MarketPrioritizer:
         mem = self._compute_memory_score(market, niche_name)
         vol = self._volume_score(getattr(market, "volume", 0) or 0)
         liq = self._compute_liquidity_score(market)
-        score = (_WEIGHTS["data"] * data + _WEIGHTS["time"] * tim
-                 + _WEIGHTS["memory"] * mem + _WEIGHTS["volume"] * vol
-                 + _WEIGHTS["liquidity"] * liq)
+        base = (_WEIGHTS["data"] * data + _WEIGHTS["time"] * tim
+                + _WEIGHTS["memory"] * mem + _WEIGHTS["volume"] * vol
+                + _WEIGHTS["liquidity"] * liq)
+        market_type, multiplier = self._type_multiplier(market, niche)
+        score = base * multiplier
         return score, {"data": data, "time": tim, "memory": mem,
-                       "volume": vol, "liquidity": liq}
+                       "volume": vol, "liquidity": liq,
+                       "market_type": market_type, "multiplier": multiplier}
+
+    # --- market type (Sprint 10 §B): prefer the shapes that teach the most. ---
+    @staticmethod
+    def _type_multiplier(market, niche) -> tuple:
+        """Ask the niche to classify the market's shape and look up its priority
+        multiplier. A string-niche caller (tests, legacy) or a niche without the
+        classifier degrades to a neutral 1.0 with no type tag."""
+        fn = getattr(niche, "classify_market_type", None)
+        if not callable(fn):
+            return None, 1.0
+        try:
+            mt = fn(getattr(market, "series_ticker", "") or "", market)
+        except Exception:  # noqa: BLE001 — classification is best-effort
+            log.debug("prioritize: classify_market_type failed", exc_info=True)
+            return None, 1.0
+        return mt, MARKET_TYPE_PRIORITY_MULTIPLIER.get(mt, 1.0)
 
     # --- data richness (40%): can we research the subjects? Highest weight. ---
     def _compute_data_richness(self, market, niche) -> float:
@@ -210,6 +239,10 @@ class MarketPrioritizer:
             bits.append(f"vol {parts['volume']:.2f}")
         if parts["liquidity"] > 0.0:
             bits.append(f"liq {parts['liquidity']:.2f}")
+        mt = parts.get("market_type")
+        mult = parts.get("multiplier", 1.0)
+        if mt is not None:
+            bits.append(f"type {mt.value}×{mult:.1f}")
         return " · ".join(bits)
 
 

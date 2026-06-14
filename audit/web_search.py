@@ -33,17 +33,25 @@ Purpose = Literal[
 # Per-purpose policy. ``limit`` calls per ``window_h`` hours within ``scope``;
 # results cached for ``cache_h`` hours. ``scope`` names which context key keys
 # the rate limit. ``auditor_verification`` is scoped globally with a 1h window so
-# the hourly audit cadence yields the documented "3 per audit cycle".
+# the hourly audit cadence yields the documented per-cycle cap.
+#
+# Sprint 10 §C1: the previous limits were so tight the AI kept hitting "budget
+# exhausted" before it could use the tool for anything useful. A wasted search
+# costs a fraction of a cent; a missed search that would have moved a prediction
+# by >5% is a real cost. So the per-purpose caps are raised ~3-4x (event/roster
+# 1→3, breaking_news 5→20 over its niche scope, data-source discovery 1→3,
+# auditor 3→10 per cycle). Cache TTLs are UNCHANGED (24h / 6h / 1h) — fresher
+# limits, same caching, so repeats are still cheap.
 POLICY: dict[str, dict] = {
-    "event_registration": {"limit": 1, "window_h": 24.0, "cache_h": 24.0,
+    "event_registration": {"limit": 3, "window_h": 24.0, "cache_h": 24.0,
                            "scope": "market_id"},
-    "roster_change": {"limit": 1, "window_h": 24.0, "cache_h": 6.0,
+    "roster_change": {"limit": 3, "window_h": 24.0, "cache_h": 6.0,
                       "scope": "team"},
-    "breaking_news": {"limit": 5, "window_h": 24.0, "cache_h": 1.0,
+    "breaking_news": {"limit": 20, "window_h": 24.0, "cache_h": 1.0,
                       "scope": "niche"},
-    "data_source_discovery": {"limit": 1, "window_h": 24.0 * 7, "cache_h": 24.0 * 7,
+    "data_source_discovery": {"limit": 3, "window_h": 24.0 * 7, "cache_h": 24.0 * 7,
                               "scope": "category"},
-    "auditor_verification": {"limit": 3, "window_h": 1.0, "cache_h": 1.0,
+    "auditor_verification": {"limit": 10, "window_h": 1.0, "cache_h": 1.0,
                              "scope": "global"},
 }
 

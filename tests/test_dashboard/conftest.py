@@ -60,6 +60,27 @@ def seed_memory(path: str) -> None:
     mem.mark_capability_added("chess_player_resolver", "chess")
     mem.set_player_handle("Carlsen", handle="MagnusCarlsen", platform="chesscom",
                           blitz_rating=3200)
+
+    # Sprint 10 §A: a committed decision on the open market (Decisions panel) and
+    # a resolved decision on the settled market (Settled tab + /track-record).
+    mem.record_decision(
+        market_id="KXC-1", niche="chess", direction="YES", probability=0.46,
+        confidence=0.30, quant_prob=0.42, quant_model="chess_tournament_winner_v2",
+        evidence_used=["Carlsen blitz 3200", "underpriced in TT markets"])
+    mem.record_decision(
+        market_id="KXC-2", niche="chess", direction="YES", probability=0.62,
+        confidence=0.40, quant_prob=0.60, quant_model="chess_tournament_winner_v2",
+        ai_reasoning="Nakamura dominant in this field",
+        evidence_used=["Nakamura blitz 3300"])
+    mem.resolve_decisions("KXC-2", outcome_yes=True)
+
+    # Sprint 10 §C3: web searches recorded for the open market (Searches panel).
+    mem.record_web_search_call("KXC-1", "chess", "Titled Tuesday Carlsen 2026",
+                               "event_registration", cache_hit=False,
+                               snippet="Carlsen registered for the event")
+    mem.record_web_search_call("KXC-1", "chess", "Titled Tuesday Carlsen 2026",
+                               "event_registration", cache_hit=True,
+                               snippet="Carlsen registered for the event")
     mem.close()
 
 

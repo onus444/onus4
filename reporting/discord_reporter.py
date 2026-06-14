@@ -839,10 +839,13 @@ class DiscordReporter:
     def settlement(self, niche: str, market_id: str, outcome_yes: bool,
                    pnl: float, prediction_prob: float,
                    title: str = "", calibration: dict | None = None,
-                   learning: dict | None = None) -> None:
+                   learning: dict | None = None,
+                   decision: dict | None = None) -> None:
         """Niche channel: market resolved — outcome, P&L, calibration, and
-        what we learned. ``title``/``calibration``/``learning`` are optional
-        enrichments; the core Calibration note is unchanged."""
+        what we learned. ``title``/``calibration``/``learning``/``decision`` are
+        optional enrichments; the core Calibration note is unchanged. ``decision``
+        is the bot's official committed call (Sprint 10 §A) — its verdict and
+        Brier contribution ride the embed when present."""
         if not self.EMIT_SETTLEMENTS:
             log.info("settlement(%s): %s outcome=%s pnl=%+.2f predicted=%.3f "
                      "(suppressed from Discord)", niche, market_id,
@@ -868,6 +871,19 @@ class DiscordReporter:
             ("Paper P&L", f"${pnl:+.2f}", True),
             ("Calibration", note, False),
         ]
+        # Sprint 10 §A: the bot's official decision (committed call) and verdict.
+        if decision:
+            d_correct = decision.get("correct")
+            verdict = "✅ correct" if d_correct else "❌ wrong"
+            brier = decision.get("brier_contribution")
+            fields.append((
+                "Bot's call",
+                f"{decision.get('direction', '?')} at "
+                f"p={float(decision.get('probability', 0.0)):.2f}", True))
+            fields.append((
+                "Verdict",
+                verdict + (f" (brier {brier:.3f})" if brier is not None else ""),
+                True))
         if calibration:
             brier = calibration.get("brier")
             prev = calibration.get("prev_brier")
