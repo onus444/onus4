@@ -70,6 +70,14 @@ class Prediction:
     # notes). ``confidence`` mirrors ``overall`` when this is set.
     confidence_components: dict = field(default_factory=dict)
     ai_adjustment: Optional[AIAdjustment] = None
+    # Sprint 9 (S4): a model can decline to differentiate a market it has no
+    # signal for (e.g. CS2 map-level markets with only a match-level Elo model).
+    # ``decline_reason`` is a short machine code (e.g. "map_market_no_model");
+    # the edge engine refuses these without the misleading "no_quotes" reason.
+    # ``ai_should_skip`` tells the AI orchestrator to pass the prediction
+    # through unchanged so no LLM budget is burned on an unpriceable market.
+    decline_reason: str = ""
+    ai_should_skip: bool = False
     data_as_of: float = field(default_factory=time.time)  # freshest input timestamp
     created_at: float = field(default_factory=time.time)
 

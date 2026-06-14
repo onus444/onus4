@@ -23,5 +23,12 @@
     {% else %}<span class="text-muted">—</span>{% endif %}
   </td>
   <td class="text-muted" data-sort="{{ m.predicted_at }}">{{ m.predicted_at | relative }}</td>
+  <td class="text-right">
+    {% if m.kalshi_url %}
+      <a href="{{ m.kalshi_url }}" target="_blank" rel="noopener noreferrer"
+         class="kalshi-link-icon" title="Open on Kalshi"
+         onclick="event.stopPropagation()">↗</a>
+    {% endif %}
+  </td>
 </tr>
 {% endmacro %}

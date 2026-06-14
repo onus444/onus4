@@ -6,6 +6,7 @@ from fastapi import APIRouter, Request
 
 from dashboard.data import ledger_reader as led
 from dashboard.data import memory_reader as mem
+from dashboard.formatting import kalshi_market_url
 from dashboard.routes import _common as ctx
 
 router = APIRouter()
@@ -20,9 +21,13 @@ def prediction_detail(request: Request, market_id: str):
     ai_history = led.get_market_ai_history(c.ledger_path, market_id)
 
     market = detail.get("market") if detail else None
+    kalshi_url = None
     subjects: list[dict] = []
     settlement = None
     if market:
+        kalshi_url = kalshi_market_url(
+            market.get("market_id") or market_id,
+            market.get("series_ticker"), market.get("event_ticker"))
         for s in (market.get("subject_a"), market.get("subject_b")):
             if s:
                 hist = mem.get_subject_history(c.memory_path, market["niche"],
@@ -45,6 +50,7 @@ def prediction_detail(request: Request, market_id: str):
         "market_id": market_id,
         "detail": detail,
         "market": market,
+        "kalshi_url": kalshi_url,
         "ledger_pred": ledger_pred,
         "intent": intent,
         "ai_history": ai_history,

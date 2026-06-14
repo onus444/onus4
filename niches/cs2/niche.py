@@ -71,7 +71,8 @@ intentionally. Each call has a per-purpose rate limit. Only call it when:
 - (roster_change) Recent news about a team roster change (stand-in, transfer,
   suspension, visa issue) would materially change the prediction.
 - (breaking_news) A current event in the last 24-48h might affect this market.
-Always pass the 'purpose' parameter. Do not use web_search for general research
+Every web_search call MUST include a 'purpose' — a call without one is rejected.
+Pick the narrowest applicable purpose. Do not use web_search for general research
 or background reading — the system has dedicated data sources for that.
 
 If the quant prediction is already solid, return delta=0 and say so.
@@ -183,6 +184,21 @@ class Cs2Niche(Niche):
         # ``market_type`` too for symmetry with chess.
         market_type = (meta.get("match_type") or meta.get("market_type")
                        or "match_winner")
+        # S4: map-level markets (KXCS2MAP*) have no per-map model. Route them to
+        # the declining map model regardless of how discovery labeled the type
+        # (many arrive without an explicit map_winner type and would otherwise
+        # default to the match-level Elo, which returns ~0.50 for every map).
+        # The map model declines without needing a match feed, so this runs
+        # before the feed guard — declining costs zero AI budget even in an
+        # outage.
+        if market.market_id.startswith("KXCS2MAP") or market_type == "map_winner":
+            try:
+                return self.models["map_winner"].predict(
+                    market, meta, {"memory": self.memory, "niche_name": "cs2"})
+            except Exception:  # noqa: BLE001 — one bad market ≠ stop the scan
+                log.exception("cs2: map model declined-path crashed on %s",
+                              market.market_id)
+                return None
         model = self.models.get(market_type) or self.models["match_winner"]
         context = self._build_context()
         if not context.get("matches"):

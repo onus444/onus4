@@ -14,11 +14,15 @@ pricing off a stub account.
 
 Order of preference (highest confidence first):
   1. Exact cached match on display_name → canonical titled handle.
-  2. Fuzzy cached match (collapsed/surname) against TITLED players only.
-  3. Live titled-directory search (GM/IM/FM/WGM/WIM/WFM) for a surname match.
-  4. Direct lookup (Lichess then Chess.com) BUT validated for elite-credible
+  2. Curated known-handle map (``known_handles.KNOWN_TT_HANDLES``) — the
+     recurring elite TT pool resolves here BEFORE any fuzzy / substring
+     matching, so a junk provisional account can never outrank the verified
+     canonical handle.
+  3. Fuzzy cached match (collapsed/surname) against TITLED players only.
+  4. Live titled-directory search (GM/IM/FM/WGM/WIM/WFM) for a surname match.
+  5. Direct lookup (Lichess then Chess.com) BUT validated for elite-credible
      signals.
-  5. None (do NOT return a low-credibility match) + a negative-cache entry so
+  6. None (do NOT return a low-credibility match) + a negative-cache entry so
      dead lookups aren't re-hammered every cycle.
 """
 
@@ -30,6 +34,7 @@ import unicodedata
 
 from config import cfg_get
 from niches.chess.features import candidate_usernames
+from niches.chess.known_handles import known_handle
 
 log = logging.getLogger(__name__)
 
@@ -103,28 +108,41 @@ class PlayerResolver:
 
         normalized = self._normalize_display_name(name)
 
-        # 2. Fuzzy cache match — only against titled players, never a random
-        #    low-rated handle.
+        # 2. Fuzzy cache match — only against titled players (is_titled OR
+        #    rating ≥ 2200), never a random low-rated handle, so a junk account
+        #    can never win here.
         if self.memory is not None:
             fuzzy = self.memory.find_titled_handle_by_fuzzy_name(normalized)
             if fuzzy:
                 self._persist_alias(name, fuzzy)
                 return {**fuzzy, "source": "cache_fuzzy", "confidence": 0.85}
 
-        # 3. Live titled-directory search (rate-limited; only when a titled
+        # 3. Curated known-handle map. Sits AHEAD of every LIVE lookup (the only
+        #    junk-prone steps): the recurring elite TT pool resolves to its
+        #    verified canonical handle here, so a junk surname-matching stub
+        #    account can never be guessed for them. This is the robust fix for
+        #    "Sevian → 600-rated stub" when the titled-player crosswalk hasn't
+        #    been (fully) bootstrapped yet. The elite-only cache + fuzzy steps
+        #    above already return the canonical handle when it IS cached.
+        curated = self._curated_lookup(name)
+        if curated is not None:
+            self._persist_alias(name, curated)
+            return {**curated, "source": "known_handle", "confidence": 0.95}
+
+        # 4. Live titled-directory search (rate-limited; only when a titled
         #    directory is available).
         titled_hit = self._search_titled_directory(normalized)
         if titled_hit:
             self._persist_alias(name, titled_hit)
             return {**titled_hit, "source": "titled_directory", "confidence": 0.80}
 
-        # 4. Last resort: direct lookup, but REJECT non-credible accounts.
+        # 5. Last resort: direct lookup, but REJECT non-credible accounts.
         direct = self._direct_lookup(name)
         if direct is not None and self._is_elite_credible(direct):
             self._persist_alias(name, direct)
             return {**direct, "source": "chesscom_validated", "confidence": 0.65}
 
-        # 5. Better to return None than a wrong answer. The model will use an
+        # 6. Better to return None than a wrong answer. The model will use an
         #    uninformed prior; the AI can refine via its own research.
         log.info(
             "chess: could not resolve %r to a credible handle (%d candidate "
@@ -137,6 +155,37 @@ class PlayerResolver:
         """Convenience: the blitz rating for a resolved player, or None."""
         res = self.resolve(display_name)
         return res.get("blitz_rating") if res else None
+
+    # ----------------------------------------------------- curated handles
+    def _curated_lookup(self, name: str) -> dict | None:
+        """Resolve via the curated ``KNOWN_TT_HANDLES`` map, then attach ratings
+        from (in order) the cached crosswalk row for that handle, or a live
+        credible lookup. Returns the canonical handle even when no ratings can
+        be fetched — the caller/model then abstains on a missing rating, which is
+        strictly better than pricing off a wrong account."""
+        handle = known_handle(name)
+        if not handle:
+            return None
+        return self._resolution_for_handle(handle)
+
+    def _resolution_for_handle(self, handle: str) -> dict:
+        """Build a resolution for a KNOWN-GOOD canonical handle: prefer the
+        cached crosswalk row's ratings, else a live Chess.com lookup of exactly
+        this handle. The curated handle is trusted, so this never rejects it —
+        worst case it returns the handle with unknown ratings."""
+        if self.memory is not None:
+            row = self.memory.get_player_handle(handle)
+            if row is not None and row.get("handle"):
+                res = self._resolution_from_row(row)
+                res["canonical_handle"] = handle
+                return res
+        cred = self._lookup_handle_credible(handle)
+        if cred is not None:
+            cred["canonical_handle"] = handle
+            return cred
+        return {"handle": handle, "platform": "chesscom", "blitz_rating": None,
+                "rapid_rating": None, "classical_rating": None,
+                "canonical_handle": handle}
 
     # ----------------------------------------------------------- normalize
     @staticmethod

@@ -303,12 +303,14 @@ class GlobalConfig:
         self.audit_model = os.environ.get("ONUS4_AUDIT_MODEL", self.ai_model)
 
         # ------------------------------------------------------------------
-        # Controlled web search (Sprint 9 §7) — narrow, intentional, OFF unless
-        # a deployment opts in. Each call must declare a purpose; the purpose is
-        # rate-limited and cached by audit/web_search.WebSearch. Disabling this
-        # flag must never break anything else — components degrade to "no search".
+        # Controlled web search (Sprint 9 §7) — narrow, intentional, ON by
+        # default now that the wrapper's rate limits, purpose enforcement, and
+        # TTL caching are trusted. Each call must declare a purpose; the purpose
+        # is rate-limited and cached by audit/web_search.WebSearch. Setting
+        # ONUS4_WEB_SEARCH_ENABLED=false turns it back off — components degrade
+        # to "no search" cleanly, never breaking anything else.
         # ------------------------------------------------------------------
-        self.web_search_enabled = _env_bool("ONUS4_WEB_SEARCH_ENABLED", False)
+        self.web_search_enabled = _env_bool("ONUS4_WEB_SEARCH_ENABLED", True)
         self.web_search_max_uses = 3   # max server-side searches per query
 
         # ------------------------------------------------------------------

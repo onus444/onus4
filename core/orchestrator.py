@@ -77,16 +77,20 @@ class Orchestrator:
             config,
             on_halt=lambda st: self.reporter.llm_budget_halted(st),
             on_warn=lambda st: self.reporter.llm_budget_warning(st))
-        self.ai = AIOrchestrator(config)
-        # Inject memory (past-market context) and the budget into the AI layer.
-        self.ai.memory = self.memory
-        self.ai.budget = self.llm_budget
+        # The controlled web-search wrapper (rate limits + purpose enforcement +
+        # TTL cache). Built ONCE here and shared by both consumers — the
+        # per-prediction AI orchestrator and the hourly auditor — so there is a
+        # single rate limiter, a single cache, and one truth. Disabled wholesale
+        # when web_search_enabled is off (components degrade to "no search").
+        self.web_search = WebSearch(None, self.memory, config)
+        self.ai = AIOrchestrator(config, memory=self.memory,
+                                 budget=self.llm_budget,
+                                 web_search=self.web_search)
         # Sprint 9: the self-improvement layer. A SEPARATE LLM budget (its own
         # ceilings via the audit_* config keys) so the hourly auditor can't
         # starve the prediction loop or be starved by it. The auditor reads
-        # memory + ledger, observes-only, and writes only suggestions. The
-        # controlled web-search wrapper is off unless web_search_enabled is set.
-        self.web_search = WebSearch(None, self.memory, config)
+        # memory + ledger, observes-only, and writes only suggestions. It shares
+        # the single WebSearch instance built above.
         self.audit_budget = LLMBudget(
             config,
             budget_key="audit_llm_daily_budget_usd",
@@ -569,7 +573,7 @@ class Orchestrator:
                 log.info(
                     "scan(%s): quant returned None for %s "
                     "(title=%r, mid=%s, yes_bid=%s, yes_ask=%s, "
-                    "close_time=%s, metadata=%s) — skipping",
+                    "close_time=%s, metadata=%s) — quant abstained",
                     niche_name, market.market_id,
                     (market.title or "")[:80],
                     getattr(market, "mid", None),
@@ -578,17 +582,38 @@ class Orchestrator:
                     getattr(market, "close_time", None),
                     meta,
                 )
-                stats["rejections"]["quant_none"] = (
-                    stats["rejections"].get("quant_none", 0) + 1
-                )
-                continue
+                # S4: quant abstained (e.g. an unresolved chess subject). Give
+                # the AI a standalone (no-baseline) research pass rather than
+                # silently dropping the market. When the AI also can't run
+                # (disabled / budget / failure) it returns None and we skip.
+                try:
+                    prediction = self.ai.orchestrate_standalone(market,
+                                                                niche=niche)
+                except Exception:  # noqa: BLE001 — AI failure must not crash scan
+                    log.exception(
+                        "scan(%s): ai.orchestrate_standalone raised for %s",
+                        niche_name, market.market_id)
+                    prediction = None
+                if prediction is None:
+                    stats["rejections"]["quant_and_ai_abstained"] = (
+                        stats["rejections"].get("quant_and_ai_abstained", 0) + 1
+                    )
+                    continue
+                log.info("scan(%s): quant abstained for %s — AI standalone "
+                         "produced p=%.3f", niche_name, market.market_id,
+                         prediction.final_prob)
+                used_standalone = True
+            else:
+                used_standalone = False
             # Top-N prioritized markets get the full domain-expert researcher
             # pass (Sprint 5). This is a market we've chosen to go deep on.
             # AI failures fall through to quant-only — never drop the prediction.
+            # (A standalone prediction already ran the AI; don't double-research.)
             try:
-                prediction = self.ai.orchestrate(
-                    prediction, market, niche=niche, mode="researcher"
-                )
+                if not used_standalone:
+                    prediction = self.ai.orchestrate(
+                        prediction, market, niche=niche, mode="researcher"
+                    )
             except Exception:  # noqa: BLE001 — AI failure must not skip the market
                 log.exception(
                     "scan(%s): ai.orchestrate raised for %s — proceeding with "

@@ -16,7 +16,15 @@
 <div class="card">
   <div style="display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap;">
     <div>
-      <div style="font-size:1.25rem; font-weight:700;">{{ market.title or market.market_id }}</div>
+      <div style="display:flex; align-items:center; gap:.6rem; flex-wrap:wrap;">
+        <div style="font-size:1.25rem; font-weight:700;">{{ market.title or market.market_id }}</div>
+        {% if kalshi_url %}
+          <a href="{{ kalshi_url }}" target="_blank" rel="noopener noreferrer"
+             class="kalshi-link" title="Open this market on Kalshi">
+            Open on Kalshi <span aria-hidden="true">↗</span>
+          </a>
+        {% endif %}
+      </div>
       <div class="muted-note mono" style="margin-top:.25rem;">
         {{ market.market_id }}{% if market.series_ticker %} · {{ market.series_ticker }}{% endif %}
         {% if market.event_ticker %} · {{ market.event_ticker }}{% endif %}

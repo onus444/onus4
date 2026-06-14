@@ -13,5 +13,12 @@
   <td class="mono {% if m.pnl and m.pnl > 0 %}pos{% elif m.pnl and m.pnl < 0 %}neg{% endif %}"
       data-sort="{{ m.pnl or 0 }}">{{ m.pnl | signed_money if m.pnl is not none else '—' }}</td>
   <td class="text-muted" data-sort="{{ m.last_seen_at }}">{{ m.last_seen_at | relative }}</td>
+  <td class="text-right">
+    {% if m.kalshi_url %}
+      <a href="{{ m.kalshi_url }}" target="_blank" rel="noopener noreferrer"
+         class="kalshi-link-icon" title="Open on Kalshi"
+         onclick="event.stopPropagation()">↗</a>
+    {% endif %}
+  </td>
 </tr>
 {% endmacro %}

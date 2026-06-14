@@ -82,6 +82,14 @@ class EdgeEngine:
         p = prediction.final_prob
         bid, ask = market.yes_bid, market.yes_ask
 
+        # S4: a model that declined to differentiate (no per-map CS2 model, etc.)
+        # is refused with an explicit reason — never the misleading "no_quotes",
+        # which is wrong on these markets and would skew the rejection stats.
+        decline_reason = getattr(prediction, "decline_reason", None)
+        if decline_reason:
+            return self._reject(market, prediction, f"declined_{decline_reason}",
+                                {"decline_reason": decline_reason})
+
         if bid is None or ask is None:
             return self._reject(market, prediction, "no_quotes")
         if not (0.0 < bid < 1.0 and 0.0 < ask <= 1.0) or ask < bid:

@@ -56,13 +56,28 @@ class ChessTournamentWinnerModel(QuantModel):
         return ["empirical_winrate", "field_median"]
 
     # ------------------------------------------------------------------
-    def predict(self, market, metadata, context) -> Prediction:
+    def predict(self, market, metadata, context) -> Prediction | None:
         memory = context.get("memory")
         player_name = metadata.get("player_a")
         field_median, field_size = chess_model._field_for_tournament(
             metadata.get("tournament"))
 
         handle, rating = self._resolve(player_name, context)
+
+        # S4 abstention: no confident handle → return None instead of
+        # fabricating a 0.001 floor signal. The orchestrator runs the AI in
+        # standalone (no-baseline) mode; the edge engine never bets a
+        # fabricated number. Pairs with the resolver fix (S5).
+        if handle is None:
+            log.info("chess_tournament_winner_v2: abstaining on %s "
+                     "(unresolved subject %r)", market.market_id, player_name)
+            return None
+        # Resolved to an account but no usable rating → also abstain. The
+        # resolver should already reject these; this is defense in depth.
+        if rating is None or rating < 2000:
+            log.info("chess_tournament_winner_v2: abstaining on %s "
+                     "(no usable rating for %s)", market.market_id, handle)
+            return None
 
         prob, method, empirical_used = self._probability(
             handle, rating, field_size, memory)
@@ -111,32 +126,27 @@ class ChessTournamentWinnerModel(QuantModel):
 
     # ----------------------------------------------------------- internals
     def _resolve(self, player_name, context) -> tuple[str | None, float | None]:
-        """(handle, blitz_rating). Prefers the PlayerResolver; falls back to a
-        direct Lichess blitz lookup when no resolver is wired."""
+        """(handle, blitz_rating) via the credibility-gated PlayerResolver, or
+        (None, None) when no confident handle exists.
+
+        There is intentionally NO direct-lookup fallback here. The earlier code
+        path, on a resolver miss, did a raw Lichess username guess and accepted
+        ANY rating — that is exactly how an elite GM ("Sevian") got priced off a
+        600-rated provisional stub account in production (the auditor caught it).
+        The resolver already validates elite-credibility and prefers the curated
+        crosswalk; if IT can't find a credible handle, the right move is to
+        abstain, not to re-introduce the unvalidated guess."""
         if not player_name:
             return (None, None)
         resolver = context.get("player_resolver")
-        if resolver is not None:
-            res = resolver.resolve(player_name)
-            if res:
-                rating = res.get("blitz_rating") or res.get("rapid_rating")
-                return (res.get("handle"),
-                        float(rating) if rating is not None else None)
-        # No resolver / unresolved → try Lichess directly (legacy path).
-        lichess = context.get("lichess")
-        if lichess is not None:
-            from niches.chess.features import candidate_usernames
-            for username in candidate_usernames(player_name):
-                try:
-                    records = lichess.get({"kind": "player",
-                                           "username": username})
-                except Exception:  # noqa: BLE001
-                    continue
-                for r in records:
-                    if (r.get("time_control") == "blitz"
-                            and r.get("rating") is not None):
-                        return (username, float(r["rating"]))
-        return (None, None)
+        if resolver is None:
+            return (None, None)
+        res = resolver.resolve(player_name)
+        if not res:
+            return (None, None)
+        rating = res.get("blitz_rating") or res.get("rapid_rating")
+        return (res.get("handle"),
+                float(rating) if rating is not None else None)
 
     def _probability(self, handle, rating, field_size, memory
                      ) -> tuple[float, str, bool]:

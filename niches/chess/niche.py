@@ -95,7 +95,8 @@ intentionally. Each call has a per-purpose rate limit. Only call it when:
 - (roster_change) Recent news about a roster/lineup change would materially
   change the prediction.
 - (breaking_news) A current event in the last 24-48h might affect this market.
-Always pass the 'purpose' parameter. Do not use web_search for general research
+Every web_search call MUST include a 'purpose' — a call without one is rejected.
+Pick the narrowest applicable purpose. Do not use web_search for general research
 or background reading — the system has dedicated data sources for that.
 
 If the quant prediction is already solid, return delta=0 and say so. Honesty about
@@ -322,6 +323,32 @@ class ChessNiche(Niche):
         cap = {"capability": "chess_player_resolver_v2"}
         if (self.memory is not None
                 and self.memory.has_capability("chess_player_resolver_v2",
+                                               "chess")):
+            return {"status": "already_complete", **cap}
+        return {"status": "complete", **cap}
+
+    def bootstrap_player_resolver_v3(self) -> dict:
+        """Register the ``chess_player_resolver_v3`` capability so the
+        orchestrator's existing capability re-evaluation flow sweeps and
+        re-predicts every followed chess market exactly once after the S5
+        resolver fix lands.
+
+        v3 is the production-path fix the auditor forced: the tournament-winner
+        model no longer falls back to an unvalidated direct Lichess lookup (the
+        bypass that priced elite GMs off 600-rated provisional stubs), and the
+        resolver now consults a curated ``KNOWN_TT_HANDLES`` crosswalk before any
+        fuzzy matching. Re-evaluating the followed chess markets replaces those
+        stub-account placeholders with real ratings (or a clean abstention).
+
+        Pure capability registration — no data is fetched. Idempotent via the
+        capability ledger: returns ``complete`` only the first time, so the
+        re-eval + system embed fire exactly once.
+
+        Returns ``{"status": "complete"|"already_complete",
+        "capability": "chess_player_resolver_v3"}``."""
+        cap = {"capability": "chess_player_resolver_v3"}
+        if (self.memory is not None
+                and self.memory.has_capability("chess_player_resolver_v3",
                                                "chess")):
             return {"status": "already_complete", **cap}
         return {"status": "complete", **cap}

@@ -168,16 +168,30 @@ RECORD_DECISION_TOOL = {
 
 
 class AIOrchestrator:
-    def __init__(self, config) -> None:
+    def __init__(self, config, memory=None, budget=None, web_search=None) -> None:
+        """``web_search`` is an optional ``audit.web_search.WebSearch`` instance.
+        When provided, the AI's web_search tool calls dispatch through it so the
+        rate limits, cache TTLs, and budget tracking are centralized in ONE
+        place (shared with the auditor). When None, web_search calls return an
+        empty "not configured" result (legacy behavior preserved).
+
+        ``memory`` and ``budget`` may also be injected after construction (some
+        unit tests do ``AIOrchestrator(config)`` then set the attributes); the
+        constructor kwargs are the preferred wiring path."""
         self.config = config
         self._client = None
-        # Injected by the orchestrator after construction (None in unit tests).
-        self.memory = None      # MarketMemory — feeds past-market context + cache
-        self.budget = None      # LLMBudget — the credit-burn guard
-        # Optional web-search backend: callable(query:str) -> list[dict]. None
-        # by default — the tool then returns a graceful "not configured" result
-        # (still cached). Injectable so tests/operators can wire a real search.
-        self.web_search_fn = None
+        # MarketMemory — feeds past-market context + AI-research cache.
+        self.memory = memory
+        # LLMBudget — the credit-burn guard.
+        self.budget = budget
+        # The shared, bounded web-search wrapper (audit.web_search.WebSearch).
+        # Delegated to so the AI never owns its own HTTP/cache/rate-limit logic.
+        self._web_search = web_search
+        # The callable the web_search tool dispatches through. None when no
+        # WebSearch was injected — the tool then returns a graceful
+        # "not configured" result (legacy behavior preserved).
+        self.web_search_fn = self._dispatch_web_search if web_search is not None \
+            else None
 
     # Lazy import/init so the whole system runs without the anthropic package
     # or an API key when ai_enabled is false.
@@ -198,6 +212,15 @@ class AIOrchestrator:
 
         ``niche`` (a Niche instance) supplies the niche-specific researcher
         prompt; when absent the generic fallback prompt is used."""
+        # S4: a model that declined to differentiate (e.g. a CS2 map market with
+        # no per-map model) is passed straight through — no LLM is called, so no
+        # budget is burned on an unpriceable market.
+        if prediction is not None and getattr(prediction, "ai_should_skip",
+                                              False):
+            log.info("ai_orchestrator: skipping (model declined): %s reason=%s",
+                     getattr(market, "market_id", "?"),
+                     getattr(prediction, "decline_reason", ""))
+            return prediction
         if mode == "skip":
             return prediction
         if not cfg_get(self.config, "ai_enabled", False):
@@ -254,6 +277,44 @@ class AIOrchestrator:
             except Exception:  # noqa: BLE001 — caching is best-effort
                 pass
         return prediction
+
+    def orchestrate_standalone(self, market: Market,
+                               niche=None) -> Optional[Prediction]:
+        """Produce a prediction with NO quant baseline — the quant abstained
+        (S4: e.g. an unresolved chess subject). The AI estimates the probability
+        from scratch, at FULL range (the ±band only makes sense relative to a
+        quant number), with confidence reflecting the absence of a quant signal.
+
+        Returns None when the AI can't run (disabled, budget reached, or the
+        call failed). The caller then skips the market (quant + AI both
+        abstained) — never a fabricated number."""
+        if not cfg_get(self.config, "ai_enabled", False):
+            return None
+        if self.budget is not None and not self.budget.can_spend():
+            log.info("orchestrate_standalone: LLM budget reached — skipping %s",
+                     getattr(market, "market_id", "?"))
+            return None
+        seed = Prediction(
+            niche=getattr(niche, "name", "") or getattr(market, "niche_hint",
+                                                         "") or "",
+            market_id=getattr(market, "market_id", ""),
+            venue=getattr(market, "venue", ""),
+            quant_prob=0.5,
+            model_name="ai_standalone",
+            confidence=0.0,
+            features={"quant_abstained": True},
+            rationale="quant abstained (no confident baseline) — AI producing a "
+                      "from-scratch estimate",
+        )
+        try:
+            adjustment = self._run(seed, market, niche, standalone=True)
+        except Exception as exc:  # noqa: BLE001 — a failed standalone run = skip
+            log.warning("orchestrate_standalone: failed for %s: %s",
+                        getattr(market, "market_id", "?"), exc)
+            return None
+        seed.ai_adjustment = adjustment
+        seed.final_prob = adjustment.applied_prob
+        return seed
 
     # ------------------------------------------------- research cache (§8)
     @staticmethod
@@ -314,7 +375,7 @@ class AIOrchestrator:
 
     # ------------------------------------------------------------------
     def _run(self, prediction: Prediction, market: Market,
-             niche=None) -> AIAdjustment:
+             niche=None, standalone: bool = False) -> AIAdjustment:
         client = self._get_client()
         model = cfg_get(self.config, "ai_model", "claude-opus-4-8")
         max_tokens = cfg_get(self.config, "ai_max_tokens", 2000)
@@ -324,7 +385,9 @@ class AIOrchestrator:
         tools = [self._fetch_tool_definition()]
         if cfg_get(self.config, "ai_web_search_enabled", True):
             tools.append(self._web_search_tool_definition())
-        messages = [{"role": "user", "content": self._build_prompt(prediction, market)}]
+        messages = [{"role": "user",
+                     "content": self._build_prompt(prediction, market,
+                                                   standalone=standalone)}]
 
         data_requests = 0
         api_calls = 0
@@ -353,11 +416,14 @@ class AIOrchestrator:
                 if data_requests > max_requests:
                     payload = {"error": "data request budget exhausted"}
                 elif block.name == "web_search":
-                    q = str((block.input or {}).get("query", ""))
+                    bi = block.input or {}
+                    q = str(bi.get("query", ""))
+                    purpose = str(bi.get("purpose", "breaking_news"))
                     if q and f"web_search:{q}" not in sources_queried:
                         sources_queried.append(f"web_search:{q}")
                     payload = self._execute_web_search(
-                        prediction.niche, subject, q)
+                        prediction.niche, subject, q, purpose=purpose,
+                        market_id=getattr(market, "market_id", None))
                 else:
                     src = str((block.input or {}).get("source", ""))
                     if src and src not in sources_queried:
@@ -378,7 +444,8 @@ class AIOrchestrator:
             per = cfg_get(self.config, "llm_est_cost_per_call_usd", 0.01)
             self.budget.record(per * api_calls)
         return self._apply_bounds(decision, prediction, model, data_requests,
-                                  sources_queried=tuple(sources_queried))
+                                  sources_queried=tuple(sources_queried),
+                                  standalone=standalone)
 
     def _system_prompt_for(self, niche) -> str:
         """The niche's domain-expert researcher prompt, or the generic fallback,
@@ -400,49 +467,115 @@ class AIOrchestrator:
         return {
             "name": "web_search",
             "description": (
-                "Search the web for breaking information the quant model and "
-                "data sources can't see: withdrawals, roster changes, scandals, "
-                "recent form. Results are cached for 24h per (niche, subject, "
-                "query)."),
+                "Search the web for narrow, intentional fact-checks the quant "
+                "model and data sources can't see: withdrawals, roster changes, "
+                "scandals, recent form. Each call has per-purpose rate limits "
+                "and TTL caching. Only call this when an external fact would "
+                "materially change the prediction. Always pass 'purpose' so "
+                "usage is tracked and rate-limited correctly."),
             "input_schema": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string",
-                              "description": "The search query."},
+                              "description": "Concise search query, 3-10 words."},
+                    "purpose": {
+                        "type": "string",
+                        "enum": [
+                            "event_registration",
+                            "roster_change",
+                            "breaking_news",
+                            "data_source_discovery",
+                        ],
+                        "description": (
+                            "Why this search is needed. Determines rate limit "
+                            "and cache TTL. Use the narrowest applicable "
+                            "category."),
+                    },
                 },
-                "required": ["query"],
+                "required": ["query", "purpose"],
             },
         }
 
-    def _execute_web_search(self, niche: str, subject: str, query: str) -> dict:
-        """Run (or serve from cache) a web search. Caches results in memory
-        keyed by (niche, subject, query) for ``web_search_cache_hours`` so repeat
-        predictions on the same subject don't re-search."""
+    def _execute_web_search(self, niche: str, subject: str, query: str,
+                            purpose: str = "breaking_news",
+                            market_id: str | None = None) -> dict:
+        """Adapter from the AI tool call to the shared WebSearch wrapper. Builds
+        the purpose-scoped context the wrapper keys its rate limits and cache on,
+        then delegates. All caching/rate-limiting lives in WebSearch — this layer
+        owns no HTTP, cache, or rate-limit logic of its own (SRP)."""
         if not query:
             return {"results": [], "note": "empty query"}
-        ttl = cfg_get(self.config, "web_search_cache_hours", 24)
-        if self.memory is not None:
-            cached = self.memory.get_cached_search(niche, subject, query)
-            if cached is not None:
-                return {"results": cached, "cached": True}
         if self.web_search_fn is None:
             return {"results": [],
                     "note": "web search not configured in this deployment"}
-        try:
-            results = list(self.web_search_fn(query) or [])
-        except Exception as exc:  # noqa: BLE001 — degrade gracefully
-            return {"results": [], "error": str(exc)}
-        if self.memory is not None:
-            try:
-                self.memory.cache_search(niche, subject, query, results,
-                                         ttl_hours=ttl)
-            except Exception:  # noqa: BLE001 — caching is best-effort
-                pass
-        return {"results": results, "cached": False}
+        context = {
+            "niche": niche,
+            "purpose": purpose,
+            "market_id": market_id,
+            # The subject (player_a / team_a) scopes roster_change rate limits.
+            "team": subject,
+            # Niche doubles as the data_source_discovery category scope.
+            "category": niche,
+        }
+        return self.web_search_fn(query, context)
 
-    def _build_prompt(self, prediction: Prediction, market: Market) -> str:
+    def _dispatch_web_search(self, query: str,
+                             context: dict | None = None) -> dict:
+        """Called when the per-prediction AI invokes its web_search tool.
+
+        Routes through the shared ``audit.web_search.WebSearch`` instance so
+        rate limits, cache TTLs, and budget tracking are centralized (one cache,
+        one rate limiter — shared with the auditor). The purpose is read from the
+        context; it defaults to 'breaking_news', the broadest AI-research
+        category. Never raises — a failed search degrades to empty results."""
+        if self._web_search is None:
+            return {"results": [],
+                    "note": "web search not configured in this deployment"}
+        ctx = context or {}
+        purpose = ctx.get("purpose", "breaking_news")
+        try:
+            return self._web_search.search(
+                query=query,
+                context={
+                    "niche": ctx.get("niche", "unknown"),
+                    "market_id": ctx.get("market_id"),
+                    "team": ctx.get("team"),
+                    "category": ctx.get("category", ctx.get("niche", "unknown")),
+                },
+                purpose=purpose,
+            )
+        except Exception as exc:  # noqa: BLE001 — a search failure ≠ a failed AI call
+            log.exception("ai_web_search: dispatch failed for query=%r",
+                          query[:80])
+            return {"results": [], "error": str(exc)[:200]}
+
+    def _build_prompt(self, prediction: Prediction, market: Market,
+                      standalone: bool = False) -> str:
         sources = {n: s.description for n, s in all_sources().items()}
         memory_block = self._memory_context_block(prediction, market)
+        if standalone:
+            # No quant baseline: the quant abstained on this subject. The AI
+            # produces the estimate from scratch with appropriately reduced
+            # confidence; the ±band clamp does not apply, so any probability is
+            # accepted.
+            return (
+                f"Market: {market.title!r} (id {market.market_id}, venue "
+                f"{market.venue}, yes_bid={market.yes_bid}, "
+                f"yes_ask={market.yes_ask})\n"
+                f"Niche: {prediction.niche}\n"
+                "NO QUANT BASELINE: the quantitative model abstained on this "
+                "market (it could not confidently resolve the subject). You are "
+                "producing the probability from scratch via your own research. "
+                "There is no ±band clamp in this mode, so set "
+                "adjusted_probability to your best full-range estimate. Be "
+                "honest about uncertainty: with no quant spine, your confidence "
+                "should reflect the absence of a model baseline.\n\n"
+                f"{memory_block}"
+                f"Available data sources: {json.dumps(sources)}\n\n"
+                "Research the market, then call record_decision with your "
+                "probability, plain-English reasoning, the evidence you used, "
+                "and any data you wish you had."
+            )
         return (
             f"Market: {market.title!r} (id {market.market_id}, venue "
             f"{market.venue}, yes_bid={market.yes_bid}, yes_ask={market.yes_ask})\n"
@@ -584,7 +717,8 @@ class AIOrchestrator:
 
     def _apply_bounds(self, decision: dict, prediction: Prediction,
                       model: str, data_requests: int,
-                      sources_queried: tuple = ()) -> AIAdjustment:
+                      sources_queried: tuple = (),
+                      standalone: bool = False) -> AIAdjustment:
         max_adj = cfg_get(self.config, "ai_max_abs_adjustment", 0.08)
         allow_veto = cfg_get(self.config, "ai_allow_veto", True)
         quant = prediction.quant_prob
@@ -592,7 +726,15 @@ class AIOrchestrator:
         requested = decision.get("adjusted_probability")
         veto = bool(decision.get("veto", False)) and allow_veto
         clamped = False
-        if requested is None:
+        if standalone:
+            # No quant baseline → accept the AI's full-range estimate (only the
+            # hard [0,1] guard applies). A null estimate degrades to 0.5.
+            if requested is None:
+                applied = 0.5
+            else:
+                requested = float(requested)
+                applied = min(max(requested, 1e-4), 1 - 1e-4)
+        elif requested is None:
             applied = quant
         else:
             requested = float(requested)

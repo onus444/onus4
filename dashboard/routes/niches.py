@@ -7,6 +7,7 @@ from fastapi import APIRouter, Request
 from dashboard.data import calibration_reader as cal
 from dashboard.data import ledger_reader as led
 from dashboard.data import memory_reader as mem
+from dashboard.formatting import kalshi_market_url
 from dashboard.routes import _common as ctx
 
 router = APIRouter()
@@ -25,6 +26,12 @@ def _niche_payload(request: Request, name: str) -> dict:
     for row in settled:
         s = settlements.get(row["market_id"])
         row["pnl"] = s["pnl"] if s else None
+    # Compute the Kalshi market URL for every row so each table can offer a
+    # direct external link (cheap; dashboard-only convenience).
+    for row in (*watching, *settled):
+        row["kalshi_url"] = kalshi_market_url(
+            row.get("market_id"), row.get("series_ticker"),
+            row.get("event_ticker"))
     return {
         "page": "niche", "niche": name,
         "watching": watching, "followed": followed, "settled": settled,
