@@ -52,6 +52,30 @@ body { background: var(--bg); color: var(--txt); }
 }
 .nav-link:hover { color: var(--txt); background: var(--surface); }
 .nav-link.active { color: var(--txt); background: var(--surface-2); }
+.nav-badge {
+  display: inline-block; margin-left: 0.35rem; padding: 0.02rem 0.4rem;
+  border-radius: 999px; font-size: 0.68rem; font-weight: 700;
+  background: var(--bad); color: #fff; vertical-align: middle;
+}
+
+/* ----------------------------------------- improvements (Sprint 9) badges */
+/* Severity palette: 1 gray, 2 blue, 3 amber, 4 orange, 5 red. */
+.sev-badge {
+  display: inline-block; min-width: 1.5rem; text-align: center;
+  padding: 0.1rem 0.4rem; border-radius: 6px; font-size: 0.72rem;
+  font-weight: 700; letter-spacing: 0.03em;
+}
+.sev-1 { background: color-mix(in srgb, var(--muted) 22%, transparent); color: var(--muted); }
+.sev-2 { background: color-mix(in srgb, var(--info) 20%, transparent); color: var(--info); }
+.sev-3 { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); }
+.sev-4 { background: color-mix(in srgb, #f97316 26%, transparent); color: #f97316; }
+.sev-5 { background: color-mix(in srgb, var(--bad) 24%, transparent); color: var(--bad); }
+.cat-badge {
+  display: inline-block; padding: 0.1rem 0.45rem; border-radius: 6px;
+  font-size: 0.7rem; font-weight: 600; color: var(--muted);
+  border: 1px solid var(--border); text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
 .theme-toggle {
   border: 1px solid var(--border); background: var(--surface);
   color: var(--muted); width: 32px; height: 32px; border-radius: 8px;

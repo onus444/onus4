@@ -1,0 +1,14 @@
+{# Quick triage actions for one suggestion. ``s`` is the suggestion dict.
+   Each writes a command via the queue and swaps the shared result line. #}
+<span class="imp-actions" style="display:inline-flex; gap:.4rem; flex-wrap:wrap;">
+  {% set base = "/api/improvements/" ~ s.suggestion_id ~ "/status" %}
+  <form hx-post="{{ base }}" hx-target="#imp-result-{{ s.suggestion_id }}" hx-swap="innerHTML" style="display:inline;">
+    <input type="hidden" name="status" value="in_progress">
+    <button class="btn" type="submit">Mark in progress</button>
+  </form>
+  <form hx-post="{{ base }}" hx-target="#imp-result-{{ s.suggestion_id }}" hx-swap="innerHTML" style="display:inline;">
+    <input type="hidden" name="status" value="dismissed">
+    <button class="btn btn-danger" type="submit">Dismiss</button>
+  </form>
+  <span id="imp-result-{{ s.suggestion_id }}" class="muted-note"></span>
+</span>

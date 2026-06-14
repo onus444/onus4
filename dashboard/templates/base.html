@@ -40,6 +40,7 @@
         <a href="/" class="nav-link {% if page == 'home' %}active{% endif %}">Home</a>
         <a href="/calibration" class="nav-link {% if page == 'calibration' %}active{% endif %}">Calibration</a>
         <a href="/ai" class="nav-link {% if page == 'ai' %}active{% endif %}">AI</a>
+        <a href="/improvements" class="nav-link {% if page == 'improvements' %}active{% endif %}">Improvements{% if nav_improvements %}<span class="nav-badge">{{ nav_improvements }}</span>{% endif %}</a>
         <a href="/control" class="nav-link {% if page == 'control' %}active{% endif %}">Control</a>
       </nav>
       <button class="theme-toggle" onclick="onusToggleTheme()" title="Toggle light/dark" aria-label="Toggle theme">

@@ -135,6 +135,42 @@ class Ledger:
             params.append(niche)
         return [dict(r) for r in self._query(sql, tuple(params))]
 
+    def recent_predictions_with_ai(self, niche: str | None = None,
+                                   since: float = 0.0,
+                                   limit: int = 500) -> list[dict]:
+        """Recent predictions joined to their AI adjustment + any settled
+        outcome — the audit sampler's reasoning feed. Newest first. Carries the
+        quant/final probs, both confidences, the AI rationale text (for
+        diagnostic-keyword detection), and whether it was vetoed/clamped."""
+        sql = (
+            "SELECT p.prediction_id, p.niche, p.market_id, p.model_name, "
+            "p.quant_prob, p.final_prob, p.confidence, p.rationale, "
+            "p.features_json, p.created_at, "
+            "a.requested_prob AS ai_requested_prob, "
+            "a.applied_prob AS ai_applied_prob, "
+            "a.confidence AS ai_confidence, a.rationale AS ai_rationale, "
+            "a.vetoed AS ai_vetoed, a.clamped AS ai_clamped, "
+            "a.data_requests AS ai_data_requests, a.error AS ai_error, "
+            "o.outcome_yes "
+            "FROM predictions p "
+            "LEFT JOIN ai_adjustments a ON a.prediction_id = p.prediction_id "
+            "LEFT JOIN outcomes o ON o.market_id = p.market_id "
+            "WHERE p.created_at >= ?"
+        )
+        params: list[Any] = [since]
+        if niche:
+            sql += " AND p.niche = ?"
+            params.append(niche)
+        sql += " ORDER BY p.created_at DESC LIMIT ?"
+        params.append(int(max(1, limit)))
+        out = []
+        for r in self._query(sql, tuple(params)):
+            d = dict(r)
+            if d.get("outcome_yes") is not None:
+                d["outcome_yes"] = bool(d["outcome_yes"])
+            out.append(d)
+        return out
+
     def realized_pnl(self, since: float = 0.0,
                      niche: str | None = None,
                      market_id: str | None = None) -> float:

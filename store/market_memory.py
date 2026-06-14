@@ -1129,6 +1129,200 @@ class MarketMemory:
             stored += 1
         return stored
 
+    # ============================================================ Sprint 9
+    # The self-improvement layer's persistence surface. The auditor (audit/)
+    # writes suggestions + audit-cycle rows here; the dashboard reads them. This
+    # store stays ignorant of what a Suggestion *means* — it accepts a duck-typed
+    # object (any object exposing the suggestion fields) and returns plain row
+    # dicts, so ``store/`` never imports ``audit/`` (SRP: the audit package can be
+    # lifted out with only store + llm_budget as dependencies).
+    def upsert_suggestion(self, s) -> None:
+        """Insert or replace one improvement suggestion. ``s`` is duck-typed:
+        any object exposing the Suggestion fields. The caller (triage) has
+        already computed ``first_seen_at`` / ``last_seen_at`` / ``times_resurfaced``
+        and preserved any human triage status — this is a straight write."""
+        evidence = getattr(s, "evidence_markets_json", None)
+        evidence_json = (evidence() if callable(evidence)
+                         else json.dumps(list(getattr(s, "evidence_markets", [])),
+                                         default=str))
+        self._execute(
+            "INSERT INTO improvement_suggestions "
+            "(suggestion_id, category, severity, title, description, "
+            "evidence_markets_json, evidence_summary, suggested_action, "
+            "cursor_prompt_draft, affected_niche, affected_module, status, "
+            "first_seen_at, last_seen_at, times_resurfaced, notes_from_human, "
+            "obsoleted_reason, obsoleted_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(suggestion_id) DO UPDATE SET "
+            "category=excluded.category, severity=excluded.severity, "
+            "title=excluded.title, description=excluded.description, "
+            "evidence_markets_json=excluded.evidence_markets_json, "
+            "evidence_summary=excluded.evidence_summary, "
+            "suggested_action=excluded.suggested_action, "
+            "cursor_prompt_draft=excluded.cursor_prompt_draft, "
+            "affected_niche=excluded.affected_niche, "
+            "affected_module=excluded.affected_module, status=excluded.status, "
+            "last_seen_at=excluded.last_seen_at, "
+            "times_resurfaced=excluded.times_resurfaced, "
+            "notes_from_human=excluded.notes_from_human, "
+            "obsoleted_reason=excluded.obsoleted_reason, "
+            "obsoleted_at=excluded.obsoleted_at",
+            (getattr(s, "suggestion_id"), getattr(s, "category"),
+             int(getattr(s, "severity", 3)), getattr(s, "title", ""),
+             getattr(s, "description", ""), evidence_json,
+             getattr(s, "evidence_summary", ""),
+             getattr(s, "suggested_action", ""),
+             getattr(s, "cursor_prompt_draft", ""),
+             getattr(s, "affected_niche", None),
+             getattr(s, "affected_module", None),
+             getattr(s, "status", "open") or "open",
+             getattr(s, "first_seen_at", "") or _now_iso(),
+             getattr(s, "last_seen_at", "") or _now_iso(),
+             int(getattr(s, "times_resurfaced", 0) or 0),
+             getattr(s, "notes_from_human", "") or "",
+             getattr(s, "obsoleted_reason", "") or "",
+             getattr(s, "obsoleted_at", "") or ""))
+
+    def get_suggestion(self, suggestion_id: str) -> Optional[dict]:
+        rows = self._query(
+            "SELECT * FROM improvement_suggestions WHERE suggestion_id=? LIMIT 1",
+            (suggestion_id,))
+        return dict(rows[0]) if rows else None
+
+    def get_open_suggestions(self, niche: Optional[str] = None,
+                             min_severity: int = 1) -> list[dict]:
+        """Open suggestions, highest priority first. ``open`` here means any
+        not-yet-closed status (open / in_progress) — the actionable queue."""
+        sql = ("SELECT * FROM improvement_suggestions WHERE "
+               "status IN ('open','in_progress') AND severity>=?")
+        params: list = [int(min_severity)]
+        if niche:
+            sql += " AND affected_niche=?"
+            params.append(niche)
+        sql += (" ORDER BY severity DESC, times_resurfaced DESC, "
+                "last_seen_at DESC")
+        return [dict(r) for r in self._query(sql, tuple(params))]
+
+    def mark_suggestion_status(self, suggestion_id: str, status: str,
+                               note: str = "") -> None:
+        """Apply a status transition (open / in_progress / applied / dismissed /
+        obsolete). For ``obsolete`` the reason + timestamp are recorded; for
+        other statuses a non-empty ``note`` is stored as the human's note."""
+        now = _now_iso()
+        if status == "obsolete":
+            self._execute(
+                "UPDATE improvement_suggestions SET status='obsolete', "
+                "obsoleted_reason=?, obsoleted_at=?, last_seen_at=? "
+                "WHERE suggestion_id=?",
+                (str(note)[:500], now, now, suggestion_id))
+            return
+        if note:
+            self._execute(
+                "UPDATE improvement_suggestions SET status=?, "
+                "notes_from_human=?, last_seen_at=? WHERE suggestion_id=?",
+                (status, str(note)[:1000], now, suggestion_id))
+        else:
+            self._execute(
+                "UPDATE improvement_suggestions SET status=?, last_seen_at=? "
+                "WHERE suggestion_id=?", (status, now, suggestion_id))
+
+    def get_audit_history(self, limit: int = 50) -> list[dict]:
+        rows = self._query(
+            "SELECT * FROM audit_history ORDER BY audit_id DESC LIMIT ?",
+            (int(max(1, limit)),))
+        return [dict(r) for r in rows]
+
+    def record_audit_start(self) -> int:
+        """Open an audit-history row at cycle start; returns its audit_id so the
+        cycle can complete (or error) the same row."""
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO audit_history (started_at) VALUES (?)", (_now_iso(),))
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def record_audit_complete(self, audit_id: int, sample_size: int = 0,
+                              new_suggestions: int = 0, resurfaced: int = 0,
+                              obsoleted: int = 0, error: str = "") -> None:
+        self._execute(
+            "UPDATE audit_history SET completed_at=?, sample_size=?, "
+            "new_suggestions=?, resurfaced=?, obsoleted=?, error=? "
+            "WHERE audit_id=?",
+            (_now_iso(), int(sample_size), int(new_suggestions), int(resurfaced),
+             int(obsoleted), str(error)[:500], int(audit_id)))
+
+    def record_audited_markets(self, market_ids) -> None:
+        """Stamp markets as audited 'now' so the sampler can deprioritize them
+        for the next 24h."""
+        now = time.time()
+        ids = [str(m) for m in (market_ids or []) if m]
+        if not ids:
+            return
+        with self._lock:
+            self._conn.executemany(
+                "INSERT INTO audited_markets (market_id, audited_at_epoch) "
+                "VALUES (?,?)", [(m, now) for m in ids])
+            self._conn.commit()
+
+    def recently_audited_market_ids(self, hours: float = 24.0) -> set:
+        cutoff = time.time() - hours * 3600.0
+        rows = self._query(
+            "SELECT DISTINCT market_id FROM audited_markets "
+            "WHERE audited_at_epoch >= ?", (cutoff,))
+        return {r["market_id"] for r in rows}
+
+    # ------------------------------------------------ web-search rate limiting
+    def record_web_search_usage(self, purpose: str, scope_key: str) -> None:
+        self._execute(
+            "INSERT INTO web_search_usage (purpose, scope_key, created_at_epoch) "
+            "VALUES (?,?,?)", (purpose, scope_key, time.time()))
+
+    def count_web_search_usage(self, purpose: str, scope_key: str,
+                               since_epoch: float) -> int:
+        rows = self._query(
+            "SELECT COUNT(*) AS n FROM web_search_usage WHERE purpose=? AND "
+            "scope_key=? AND created_at_epoch >= ?",
+            (purpose, scope_key, float(since_epoch)))
+        return int(rows[0]["n"]) if rows else 0
+
+    # ---------------------------------------------------- audit sampling reads
+    def get_recent_predictions(self, niche: str, lookback_hours: float = 1.0,
+                               limit: int = 200) -> list[dict]:
+        """Latest prediction per market in a niche within the lookback window,
+        joined to its market metadata + settled outcome. The audit sampler's
+        memory-side feed (the ledger supplies the AI reasoning text)."""
+        cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                               time.gmtime(time.time() - lookback_hours * 3600.0))
+        rows = self._query(
+            "SELECT d.market_id, d.niche, d.title, d.metadata_json, d.settled, "
+            "d.outcome_yes, mp.model_prob, mp.ai_adjusted_prob, mp.implied_prob, "
+            "mp.net_edge, mp.decision, mp.pass_reason, mp.predicted_at "
+            "FROM discovered_markets d JOIN market_predictions mp "
+            "ON mp.id = (SELECT id FROM market_predictions p "
+            "            WHERE p.market_id = d.market_id "
+            "            ORDER BY p.id DESC LIMIT 1) "
+            "WHERE d.niche=? AND mp.predicted_at >= ? "
+            "ORDER BY mp.predicted_at DESC LIMIT ?",
+            (niche, cutoff, int(max(1, limit))))
+        out = []
+        for r in rows:
+            d = self._market_row(r)
+            d["settled"] = bool(d.get("settled"))
+            out.append(d)
+        return out
+
+    def count_predictions_for_subject(self, niche: str, subject: str) -> int:
+        """How many predictions have touched a subject (player/team) — the
+        H3 'wasted cycles on never-resolving markets' input."""
+        if not subject:
+            return 0
+        rows = self._query(
+            "SELECT COUNT(*) AS n FROM market_predictions mp "
+            "JOIN discovered_markets d ON d.market_id = mp.market_id "
+            "WHERE mp.niche=? AND LOWER(d.metadata_json) LIKE ?",
+            (niche, f"%{subject.lower()}%"))
+        return int(rows[0]["n"]) if rows else 0
+
     # --------------------------------------------------------------- helpers
     @staticmethod
     def _market_row(r: sqlite3.Row) -> dict:

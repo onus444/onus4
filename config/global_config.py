@@ -283,6 +283,35 @@ class GlobalConfig:
         self.cs2_v1_games = ["CS2"]
 
         # ------------------------------------------------------------------
+        # Self-improvement layer (Sprint 9 — the audit subsystem)
+        # ------------------------------------------------------------------
+        # The auditor runs once per hour by default. The user's intent: a high
+        # frequency tunes the system fast and clears upgrades; once the system is
+        # good it "objectively won't have much to say" and the cadence can drop.
+        self.audit_enabled = True
+        self.audit_interval_seconds = 3600   # once per hour
+        self.audit_per_niche_n = 5
+        # The auditor has its OWN LLM budget (a separate LLMBudget instance) so it
+        # can't starve the prediction loop and vice-versa.
+        self.audit_llm_daily_budget_usd = 5.00
+        self.audit_llm_max_calls_per_day = 100
+        self.audit_llm_max_calls_per_cycle = 40
+        self.audit_max_tokens = 4000
+        self.audit_max_turns = 4
+        self.audit_est_cost_per_call_usd = 0.03   # auditor calls are larger
+        # Auditor model defaults to the prediction model unless overridden.
+        self.audit_model = os.environ.get("ONUS4_AUDIT_MODEL", self.ai_model)
+
+        # ------------------------------------------------------------------
+        # Controlled web search (Sprint 9 §7) — narrow, intentional, OFF unless
+        # a deployment opts in. Each call must declare a purpose; the purpose is
+        # rate-limited and cached by audit/web_search.WebSearch. Disabling this
+        # flag must never break anything else — components degrade to "no search".
+        # ------------------------------------------------------------------
+        self.web_search_enabled = _env_bool("ONUS4_WEB_SEARCH_ENABLED", False)
+        self.web_search_max_uses = 3   # max server-side searches per query
+
+        # ------------------------------------------------------------------
         # Niches
         # ------------------------------------------------------------------
         self.enabled_niches = ["chess", "cs2"]

@@ -87,6 +87,17 @@ Use this tool selectively — only when participation is genuinely
 load-bearing for the call (e.g. obscure entrants where confidence in
 participation would swing your call by >10%).
 
+You have access to a web_search tool, but you must use it sparingly and
+intentionally. Each call has a per-purpose rate limit. Only call it when:
+- (event_registration) You need to confirm whether a specific named individual
+  is registered for a near-term event and the data source can't otherwise
+  resolve this.
+- (roster_change) Recent news about a roster/lineup change would materially
+  change the prediction.
+- (breaking_news) A current event in the last 24-48h might affect this market.
+Always pass the 'purpose' parameter. Do not use web_search for general research
+or background reading — the system has dedicated data sources for that.
+
 If the quant prediction is already solid, return delta=0 and say so. Honesty about
 "nothing to add" is more valuable than fake adjustments.
 """

@@ -144,6 +144,25 @@ def _reset_circuit_breaker(orch, params: dict) -> str:
     return "circuit breaker reset"
 
 
+# Sprint 9: the dashboard's /improvements triage. The auditor writes
+# suggestions; the operator marks them in_progress/applied/dismissed/obsolete
+# from the dashboard, which lands here as a command and persists via the memory
+# store (the single mutate path — the dashboard never writes the table itself).
+_SUGGESTION_STATUSES = {"open", "in_progress", "applied", "dismissed", "obsolete"}
+
+
+def _update_suggestion_status(orch, params: dict) -> str:
+    sid = str(_require(params, "suggestion_id"))
+    status = str(_require(params, "status"))
+    if status not in _SUGGESTION_STATUSES:
+        raise DashboardCommandError(
+            f"unknown status {status!r}; allowed: {sorted(_SUGGESTION_STATUSES)}")
+    if orch.memory.get_suggestion(sid) is None:
+        raise DashboardCommandError(f"unknown suggestion_id {sid!r}")
+    orch.memory.mark_suggestion_status(sid, status, note=params.get("note", ""))
+    return f"suggestion {sid} marked {status}"
+
+
 COMMAND_HANDLERS = {
     "toggle_niche": _toggle_niche,
     "set_llm_daily_budget": _set_llm_daily_budget,
@@ -156,6 +175,7 @@ COMMAND_HANDLERS = {
     "resume_orchestrator": _resume_orchestrator,
     "rerun_bootstrap": _rerun_bootstrap,
     "reset_circuit_breaker": _reset_circuit_breaker,
+    "update_suggestion_status": _update_suggestion_status,
 }
 
 

@@ -416,6 +416,74 @@ def _mem_012_player_handles_resolver_v2(conn: sqlite3.Connection) -> None:
                 f"ALTER TABLE player_handles ADD COLUMN {col} {ddl}")
 
 
+@MEMORY.register(13, "improvement_suggestions")
+def _mem_013_improvement_suggestions(conn: sqlite3.Connection) -> None:
+    """Sprint 9 §5: the self-improvement layer's persistence.
+
+    ``improvement_suggestions`` is the queue of structured findings the hourly
+    auditor surfaces for human triage (keyed by a stable dedupe hash so a
+    re-found issue bumps ``times_resurfaced`` instead of duplicating).
+    ``audit_history`` is the audit trail of the auditor itself — every cycle's
+    sample size and find/resurface/obsolete counts. ``audited_markets`` lets the
+    sampler deprioritize predictions audited in the last 24h. ``web_search_usage``
+    backs the per-purpose rate limits of the controlled web-search wrapper.
+
+    All four are new tables — never touched by the live prediction pipeline."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS improvement_suggestions (
+            suggestion_id TEXT PRIMARY KEY,
+            category TEXT NOT NULL,
+            severity INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            evidence_markets_json TEXT NOT NULL,
+            evidence_summary TEXT,
+            suggested_action TEXT,
+            cursor_prompt_draft TEXT,
+            affected_niche TEXT,
+            affected_module TEXT,
+            status TEXT NOT NULL DEFAULT 'open',
+            first_seen_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            times_resurfaced INTEGER NOT NULL DEFAULT 0,
+            notes_from_human TEXT,
+            obsoleted_reason TEXT,
+            obsoleted_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_suggestions_status_severity
+            ON improvement_suggestions(status, severity DESC, times_resurfaced DESC);
+        CREATE INDEX IF NOT EXISTS idx_suggestions_niche
+            ON improvement_suggestions(affected_niche, status);
+
+        CREATE TABLE IF NOT EXISTS audit_history (
+            audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            started_at TEXT NOT NULL,
+            completed_at TEXT,
+            sample_size INTEGER,
+            new_suggestions INTEGER,
+            resurfaced INTEGER,
+            obsoleted INTEGER,
+            error TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS audited_markets (
+            market_id TEXT NOT NULL,
+            audited_at_epoch REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_audited_markets
+            ON audited_markets(market_id, audited_at_epoch DESC);
+
+        CREATE TABLE IF NOT EXISTS web_search_usage (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            purpose TEXT NOT NULL,
+            scope_key TEXT NOT NULL,
+            created_at_epoch REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_web_search_usage
+            ON web_search_usage(purpose, scope_key, created_at_epoch DESC);
+    """)
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

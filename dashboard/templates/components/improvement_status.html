@@ -1,0 +1,6 @@
+{# HTMX result fragment for a queued status change. #}
+{% if result.ok %}
+<span class="text-good">✓ {{ result.message }}</span>
+{% else %}
+<span class="text-bad">✗ {{ result.message }}</span>
+{% endif %}

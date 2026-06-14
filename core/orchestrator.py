@@ -22,6 +22,8 @@ from data_sources.lichess import LichessSource
 from data_sources.odds.kalshi_odds import KalshiOddsSource
 from data_sources.odds.polymarket_odds import PolymarketOddsSource
 from data_sources.pandascore import PandaScoreSource
+from audit.auditor import AuditorAI
+from audit.web_search import WebSearch
 from discovery.market_discovery import DiscoveryCoordinator
 from discovery.market_prioritizer import MarketPrioritizer, _hours_to_close
 from discovery.niche_market_matcher import NicheMarketMatcher
@@ -79,6 +81,20 @@ class Orchestrator:
         # Inject memory (past-market context) and the budget into the AI layer.
         self.ai.memory = self.memory
         self.ai.budget = self.llm_budget
+        # Sprint 9: the self-improvement layer. A SEPARATE LLM budget (its own
+        # ceilings via the audit_* config keys) so the hourly auditor can't
+        # starve the prediction loop or be starved by it. The auditor reads
+        # memory + ledger, observes-only, and writes only suggestions. The
+        # controlled web-search wrapper is off unless web_search_enabled is set.
+        self.web_search = WebSearch(None, self.memory, config)
+        self.audit_budget = LLMBudget(
+            config,
+            budget_key="audit_llm_daily_budget_usd",
+            calls_day_key="audit_llm_max_calls_per_day",
+            calls_cycle_key="audit_llm_max_calls_per_cycle",
+            default_budget=5.00, default_calls_day=100, default_calls_cycle=40)
+        self.auditor = AuditorAI(None, self.memory, self.ledger,
+                                 self.web_search, self.audit_budget, config)
         # The discovery decision lives in the coordinator, not here (wiring).
         # Niches are handed in so the coordinator can read each one's
         # scope_definition for the strict series-classification prompt.
@@ -732,12 +748,23 @@ class Orchestrator:
             ai_cost = self.llm_budget.status().get("cost_today_usd", 0.0)
         except Exception:  # noqa: BLE001
             ai_cost = 0.0
+        # Sprint 9: surface the top open suggestions (highest severity first) in
+        # the daily digest so the operator sees what the auditor is flagging.
+        suggestions: list[str] = []
+        try:
+            for s in self.memory.get_open_suggestions(min_severity=3)[:3]:
+                suggestions.append(
+                    f"[S{s.get('severity')}] {s.get('title')}"
+                    + (f" (×{s.get('times_resurfaced')})"
+                       if s.get("times_resurfaced") else ""))
+        except Exception:  # noqa: BLE001 — best-effort enrichment
+            log.exception("daily summary: suggestions read failed")
         return {
             "predictions": predictions,
             "bets": bets,
             "calibration": calibration,
             "ai_cost_usd": ai_cost,
-            "suggestions": [],   # Sprint 9 suggestions-queue hook
+            "suggestions": suggestions,
         }
 
     def scan_all(self) -> None:
@@ -804,6 +831,11 @@ class Orchestrator:
             payload["paused"] = self._paused
             payload["disabled_niches"] = sorted(self._disabled_niches)
             payload["llm_budget"] = self.llm_budget.status()
+            # Sprint 9: surface the audit cadence + the auditor's own budget so
+            # the /improvements page can show a "next audit in Xm" countdown.
+            payload["audit_interval_seconds"] = cfg_get(
+                self.config, "audit_interval_seconds", 3600)
+            payload["audit_budget"] = self.audit_budget.status()
             payload["pulse_at"] = time.time()
             self.memory.set_system_state("dashboard_pulse", payload)
         except Exception:  # noqa: BLE001 — liveness snapshot is best-effort
@@ -900,6 +932,11 @@ class Orchestrator:
         # Daily following-status digest (system channel).
         scheduler.every(24 * 3600, self._emit_following_status,
                         name="following_status", run_immediately=False)
+        # Sprint 9: the self-improvement audit cycle, once per hour by default.
+        # Read-only relative to the prediction pipeline; surfaces suggestions to
+        # the dashboard's /improvements queue.
+        scheduler.every(cfg_get(self.config, "audit_interval_seconds", 3600),
+                        self._run_audit, name="audit", run_immediately=False)
         mode = "LIVE" if self.venue.is_live() else "PAPER"
         log.info("onus4 starting: venue=%s mode=%s niches=%s interval=%ss",
                  self.venue.name, mode, list(self.niches), interval)
@@ -983,6 +1020,24 @@ class Orchestrator:
 
     def _pulse(self) -> None:
         self.reporter.pulse(self._pulse_payload())
+
+    # -------------------------------------------------- self-improvement (S9)
+    def _run_audit(self) -> None:
+        """Wiring: dispatch the hourly audit cycle. All logic lives in
+        ``audit.auditor`` — the orchestrator only decides when to fire and logs
+        the result. Never lets an audit failure touch the trading loop."""
+        if self._paused:
+            return
+        if not cfg_get(self.config, "audit_enabled", True):
+            return
+        try:
+            result = self.auditor.run_audit_cycle(niches=list(self.niches.keys()))
+            log.info("audit cycle: audited=%d new=%d resurfaced=%d obsoleted=%d "
+                     "(skipped=%s empty=%s)",
+                     result.audited, result.new_suggestions, result.resurfaced,
+                     result.obsoleted, result.skipped, result.empty)
+        except Exception:  # noqa: BLE001 — an audit failure must not crash the bot
+            log.exception("audit cycle failed")
 
 
 def _parse_close(raw) -> float | None:

@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}Suggestion{% endblock %}
+{% block content %}
+
+<div style="margin-bottom:.8rem;"><a href="/improvements" class="muted-note">← back to queue</a></div>
+
+{% if not suggestion %}
+<div class="card"><span class="text-bad">Suggestion not found.</span></div>
+{% else %}
+
+<div class="card" style="margin-bottom:1rem;">
+  <div style="display:flex; align-items:center; gap:.6rem; flex-wrap:wrap; margin-bottom:.5rem;">
+    <span class="sev-badge {{ severity_class[suggestion.severity] }}">S{{ suggestion.severity }}</span>
+    <span class="cat-badge">{{ suggestion.category }}</span>
+    <h1 style="font-size:1.25rem; font-weight:700; margin:0;">{{ suggestion.title }}</h1>
+  </div>
+  <div class="muted-note" style="display:flex; gap:1.2rem; flex-wrap:wrap;">
+    <span>status: <span class="text-info">{{ suggestion.status }}</span></span>
+    <span>affected niche: {{ suggestion.affected_niche or 'cross-cutting' }}</span>
+    <span>module: {{ suggestion.affected_module or '—' }}</span>
+    {% if suggestion.times_resurfaced %}<span class="text-warn">resurfaced {{ suggestion.times_resurfaced }}×</span>{% endif %}
+    <span>first seen: {{ suggestion.first_seen_at }}</span>
+    <span>last seen: {{ suggestion.last_seen_at }}</span>
+  </div>
+</div>
+
+<div class="card" style="margin-bottom:1rem;">
+  <div class="section-title">Description</div>
+  <div style="white-space:pre-wrap; line-height:1.5;">{{ suggestion.description }}</div>
+</div>
+
+<div class="card" style="margin-bottom:1rem;">
+  <div class="section-title">Suggested action</div>
+  <div style="white-space:pre-wrap; line-height:1.5;">{{ suggestion.suggested_action or '—' }}</div>
+</div>
+
+{% if suggestion.evidence_summary %}
+<div class="card" style="margin-bottom:1rem;">
+  <div class="section-title">Evidence summary</div>
+  <div style="white-space:pre-wrap; line-height:1.5;">{{ suggestion.evidence_summary }}</div>
+</div>
+{% endif %}
+
+{% if suggestion.evidence_markets %}
+<div class="card" style="margin-bottom:1rem;">
+  <div class="section-title">Evidence markets</div>
+  <ul style="margin:0; padding-left:1.1rem; font-family:'JetBrains Mono',monospace;">
+    {% for m in suggestion.evidence_markets %}
+    <li><a href="/predictions/{{ m }}">{{ m }}</a></li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+{% if suggestion.cursor_prompt_draft %}
+<div class="card" style="margin-bottom:1rem;">
+  <div class="section-title" style="display:flex; justify-content:space-between; align-items:center;">
+    <span>Draft Cursor prompt</span>
+    <button class="btn" onclick="copyPrompt()">Copy to clipboard</button>
+  </div>
+  <pre id="cursor-prompt" style="white-space:pre-wrap; background:var(--surface-2); padding:.8rem; border-radius:8px; overflow:auto; font-family:'JetBrains Mono',monospace; font-size:.8rem;">{{ suggestion.cursor_prompt_draft }}</pre>
+</div>
+{% endif %}
+
+{# ---- Status controls ---- #}
+<div class="card" style="margin-bottom:1rem;">
+  <div class="section-title">Triage</div>
+  <span id="imp-result-{{ suggestion.suggestion_id }}" class="muted-note" style="display:block; margin-bottom:.5rem;"></span>
+  {% set base = "/api/improvements/" ~ suggestion.suggestion_id ~ "/status" %}
+  <div style="display:flex; gap:.4rem; flex-wrap:wrap; margin-bottom:.7rem;">
+    {% for st in ["open","in_progress","applied","dismissed"] %}
+    <form hx-post="{{ base }}" hx-target="#imp-result-{{ suggestion.suggestion_id }}" hx-swap="innerHTML" style="display:inline;">
+      <input type="hidden" name="status" value="{{ st }}">
+      <button class="btn {% if st == 'dismissed' %}btn-danger{% elif st == 'applied' %}btn-good{% endif %}" type="submit">{{ st }}</button>
+    </form>
+    {% endfor %}
+  </div>
+  <form hx-post="{{ base }}" hx-target="#imp-result-{{ suggestion.suggestion_id }}" hx-swap="innerHTML"
+        style="display:flex; gap:.5rem; align-items:flex-start; flex-wrap:wrap;">
+    <input type="hidden" name="status" value="obsolete">
+    <input class="inp" name="note" placeholder="reason it's obsolete / fixed" style="flex:1; min-width:240px;">
+    <button class="btn" type="submit">Mark obsolete</button>
+  </form>
+  {% if suggestion.notes_from_human %}
+  <div class="muted-note" style="margin-top:.6rem;">Operator note: {{ suggestion.notes_from_human }}</div>
+  {% endif %}
+  {% if suggestion.obsoleted_reason %}
+  <div class="muted-note" style="margin-top:.6rem;">Obsoleted ({{ suggestion.obsoleted_at }}): {{ suggestion.obsoleted_reason }}</div>
+  {% endif %}
+</div>
+
+<script>
+  function copyPrompt() {
+    var el = document.getElementById("cursor-prompt");
+    if (!el) return;
+    navigator.clipboard.writeText(el.textContent).then(function () {
+      var btn = event.target; var old = btn.textContent;
+      btn.textContent = "Copied!"; setTimeout(function () { btn.textContent = old; }, 1500);
+    });
+  }
+</script>
+{% endif %}
+{% endblock %}

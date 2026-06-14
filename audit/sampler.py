@@ -1,0 +1,479 @@
+"""Audit sampling + cheap deterministic heuristics.
+
+Two responsibilities, both feeding the AuditorAI:
+
+1. ``select_audit_sample`` — pick the *interesting* predictions for this cycle
+   (auditing some to improve all) plus a small random control set, so the
+   expensive LLM pass looks at signal, not the firehose.
+2. ``find_heuristic_suggestions`` — deterministic patterns (H1-H5) that don't
+   need an LLM at all. They give the auditor a head start and catch issues the
+   LLM might miss; the LLM then augments, dedupes, and contextualizes them.
+
+Reads ``store/`` (memory + ledger) only — no niche code, no LLM. Niche-agnostic:
+a third niche is sampled and heuristic-checked with zero changes here.
+"""
+
+from __future__ import annotations
+
+import logging
+import random
+import time
+
+from audit.suggestion import Suggestion
+
+log = logging.getLogger(__name__)
+
+# The AI "raising its hand" about an upstream bug in its own reasoning text.
+DIAGNOSTIC_KEYWORDS = (
+    "wrong", "misresolved", "mis-resolved", "wrong account", "wrong handle",
+    "placeholder", "stub", "provisional", "broken", "incorrect account",
+    "wrong chess.com", "stale", "bug",
+)
+
+# The audit categories a prediction can be flagged under (see module docstring
+# in the sprint brief). CONTROL is the random catch-all.
+AUDIT_CATEGORIES = (
+    "HIGH_CONFIDENCE", "LOW_CONFIDENCE_AI_OVERRIDE", "QUANT_NEAR_FLOOR",
+    "AI_FLAGGED_QUANT_BUG", "NEW_SUBJECT", "DATA_WISHLIST_HEAVY",
+)
+
+
+def _subject_of(metadata: dict) -> str:
+    for key in ("player_a", "team_a", "subject_a", "subject"):
+        v = (metadata or {}).get(key)
+        if v:
+            return str(v)
+    return ""
+
+
+def _market_type_of(metadata: dict) -> str:
+    return str((metadata or {}).get("market_type")
+               or (metadata or {}).get("match_type") or "unknown")
+
+
+def _has_keyword(text: str) -> bool:
+    low = (text or "").lower()
+    return any(k in low for k in DIAGNOSTIC_KEYWORDS)
+
+
+def _classify(c: dict, *, new_subject: bool, wishlist_heavy: bool) -> list[str]:
+    """The category tags a single (merged) candidate prediction earns."""
+    tags: list[str] = []
+    quant = c.get("quant_prob")
+    final = c.get("final_prob")
+    conf = c.get("confidence")
+    ai_conf = c.get("ai_confidence")
+    if conf is not None and conf > 0.5:
+        tags.append("HIGH_CONFIDENCE")
+    if (quant is not None and final is not None
+            and abs(final - quant) > 0.05
+            and (ai_conf is None or ai_conf < 0.4)):
+        tags.append("LOW_CONFIDENCE_AI_OVERRIDE")
+    if quant is not None and (quant < 0.01 or quant > 0.99):
+        tags.append("QUANT_NEAR_FLOOR")
+    if _has_keyword(c.get("ai_rationale")):
+        tags.append("AI_FLAGGED_QUANT_BUG")
+    if new_subject:
+        tags.append("NEW_SUBJECT")
+    if wishlist_heavy:
+        tags.append("DATA_WISHLIST_HEAVY")
+    return tags
+
+
+def _merge_candidates(ledger_rows: list[dict], mem_rows: list[dict]) -> dict:
+    """Merge the ledger feed (AI reasoning, confidence) with the memory feed
+    (metadata, settled outcome) by market_id. Latest row per market wins (both
+    feeds are newest-first)."""
+    by_id: dict[str, dict] = {}
+    for r in ledger_rows:
+        mid = r.get("market_id")
+        if not mid or mid in by_id:
+            continue
+        by_id[mid] = {
+            "market_id": mid,
+            "niche": r.get("niche"),
+            "quant_prob": r.get("quant_prob"),
+            "final_prob": r.get("final_prob"),
+            "confidence": r.get("confidence"),
+            "ai_confidence": r.get("ai_confidence"),
+            "ai_rationale": r.get("ai_rationale") or "",
+            "model_name": r.get("model_name"),
+            "outcome_yes": r.get("outcome_yes"),
+            "features_json": r.get("features_json"),
+        }
+    for r in mem_rows:
+        mid = r.get("market_id")
+        if not mid:
+            continue
+        d = by_id.setdefault(mid, {"market_id": mid, "niche": r.get("niche")})
+        meta = r.get("metadata") or {}
+        d.setdefault("quant_prob", r.get("model_prob"))
+        if d.get("final_prob") is None:
+            d["final_prob"] = r.get("ai_adjusted_prob")
+        d["implied_prob"] = r.get("implied_prob")
+        d["decision"] = r.get("decision")
+        d["pass_reason"] = r.get("pass_reason")
+        d["settled"] = bool(r.get("settled"))
+        if d.get("outcome_yes") is None:
+            d["outcome_yes"] = r.get("outcome_yes")
+        d["title"] = r.get("title")
+        d["subject"] = _subject_of(meta)
+        d["market_type"] = _market_type_of(meta)
+    return by_id
+
+
+def select_audit_sample(memory, ledger, niches: list[str],
+                        per_niche_n: int = 5,
+                        lookback_hours: int = 1,
+                        rng: random.Random | None = None) -> list[dict]:
+    """Choose interesting predictions for this audit cycle.
+
+    For each niche, return up to ``per_niche_n`` predictions per heuristic
+    category (HIGH_CONFIDENCE, LOW_CONFIDENCE_AI_OVERRIDE, QUANT_NEAR_FLOOR,
+    AI_FLAGGED_QUANT_BUG, NEW_SUBJECT, DATA_WISHLIST_HEAVY) plus a small random
+    CONTROL set. Predictions audited in the last 24h are deprioritized (kept only
+    to fill a category that would otherwise be empty)."""
+    rng = rng or random.Random()
+    since = time.time() - lookback_hours * 3600.0
+    try:
+        recently_audited = memory.recently_audited_market_ids(24.0)
+    except Exception:  # noqa: BLE001 — sampling must never crash the cycle
+        recently_audited = set()
+
+    selected: dict[str, dict] = {}
+
+    for niche in niches:
+        try:
+            ledger_rows = ledger.recent_predictions_with_ai(
+                niche, since=since, limit=500)
+        except Exception:  # noqa: BLE001
+            ledger_rows = []
+        try:
+            mem_rows = memory.get_recent_predictions(
+                niche, lookback_hours=lookback_hours, limit=500)
+        except Exception:  # noqa: BLE001
+            mem_rows = []
+        candidates = _merge_candidates(ledger_rows, mem_rows)
+        if not candidates:
+            continue
+
+        # Per-market_type wishlist pressure for DATA_WISHLIST_HEAVY.
+        wishlist_by_type = _wishlist_pressure(memory, niche)
+        # Subjects with no settled calibration sample → NEW_SUBJECT.
+        new_subject_flags = _new_subject_flags(memory, niche, candidates)
+
+        # Bucket candidates by category.
+        buckets: dict[str, list[dict]] = {cat: [] for cat in AUDIT_CATEGORIES}
+        for mid, c in candidates.items():
+            mt = c.get("market_type", "unknown")
+            wishlist_heavy = wishlist_by_type.get(mt, 0) >= 3
+            new_subject = new_subject_flags.get(mid, False)
+            for tag in _classify(c, new_subject=new_subject,
+                                 wishlist_heavy=wishlist_heavy):
+                buckets[tag].append(c)
+
+        for cat, items in buckets.items():
+            # Prefer not-recently-audited; fall back to all if a category is
+            # otherwise empty (we'd rather re-audit than miss a category).
+            fresh = [c for c in items
+                     if c["market_id"] not in recently_audited]
+            pool = fresh or items
+            rng.shuffle(pool)
+            for c in pool[:per_niche_n]:
+                _record(selected, c, cat)
+
+        # CONTROL: a small random set so issues that trip no heuristic still get
+        # eyes on them.
+        control_pool = [c for mid, c in candidates.items()
+                        if mid not in selected
+                        and mid not in recently_audited]
+        rng.shuffle(control_pool)
+        for c in control_pool[:per_niche_n]:
+            _record(selected, c, "CONTROL")
+
+    return list(selected.values())
+
+
+def _record(selected: dict, c: dict, category: str) -> None:
+    mid = c["market_id"]
+    rec = selected.get(mid)
+    if rec is None:
+        rec = {
+            "market_id": mid,
+            "niche": c.get("niche"),
+            "audit_category": category,
+            "audit_reasons": [category],
+            "subject": c.get("subject", ""),
+            "market_type": c.get("market_type", "unknown"),
+            "quant_prob": c.get("quant_prob"),
+            "final_prob": c.get("final_prob"),
+            "confidence": c.get("confidence"),
+            "ai_confidence": c.get("ai_confidence"),
+            "implied_prob": c.get("implied_prob"),
+            "decision": c.get("decision"),
+            "pass_reason": c.get("pass_reason"),
+            "ai_rationale": (c.get("ai_rationale") or "")[:600],
+            "settled": c.get("settled"),
+            "outcome_yes": c.get("outcome_yes"),
+            "title": c.get("title"),
+        }
+        selected[mid] = rec
+    elif category not in rec["audit_reasons"]:
+        rec["audit_reasons"].append(category)
+
+
+def _wishlist_pressure(memory, niche: str) -> dict:
+    """market_type -> number of pending data-wishlist items, for the niche."""
+    counts: dict[str, int] = {}
+    try:
+        pending = memory.get_pending_data_requests()
+    except Exception:  # noqa: BLE001
+        return counts
+    for req in pending:
+        if req.get("niche") and req.get("niche") != niche:
+            continue
+        mid = req.get("market_id")
+        if not mid:
+            continue
+        try:
+            market = memory.get_market(mid)
+        except Exception:  # noqa: BLE001
+            market = None
+        mt = _market_type_of((market or {}).get("metadata", {}))
+        counts[mt] = counts.get(mt, 0) + 1
+    return counts
+
+
+def _new_subject_flags(memory, niche: str, candidates: dict) -> dict:
+    flags: dict[str, bool] = {}
+    for mid, c in candidates.items():
+        subject = c.get("subject", "")
+        if not subject:
+            flags[mid] = False
+            continue
+        try:
+            hist = memory.get_subject_history(niche, subject, limit=1)
+        except Exception:  # noqa: BLE001
+            hist = []
+        flags[mid] = not hist
+    return flags
+
+
+# ======================================================================
+# Heuristic (LLM-free) suggestions — H1-H5
+# ======================================================================
+def find_heuristic_suggestions(memory, ledger) -> list[Suggestion]:
+    """Cheap, deterministic patterns that don't need an LLM call."""
+    findings: list[Suggestion] = []
+    now = time.time()
+    try:
+        recent = ledger.recent_predictions_with_ai(
+            None, since=now - 7 * 86400, limit=5000)
+    except Exception:  # noqa: BLE001 — heuristics are best-effort
+        recent = []
+
+    findings += _h1_model_cant_predict(recent, now)
+    findings += _h2_ai_fighting_quant(recent)
+    findings += _h3_never_resolving_subjects(memory)
+    findings += _h4_unreliable_data_source(recent)
+    findings += _h5_ai_raising_hand(recent, now)
+    return findings
+
+
+def _h1_model_cant_predict(recent: list[dict], now: float) -> list[Suggestion]:
+    """A model with confidence < 0.10 on > 90% of recent predictions is
+    admitting it can't predict — missing features or a wrong-shaped model."""
+    day = [r for r in recent if (r.get("created_at") or 0) >= now - 86400]
+    by_model: dict[str, list[dict]] = {}
+    for r in day:
+        m = r.get("model_name")
+        if m:
+            by_model.setdefault(m, []).append(r)
+    out = []
+    for model, rows in by_model.items():
+        if len(rows) < 10:
+            continue
+        floored = sum(1 for r in rows
+                      if (r.get("confidence") or 0) < 0.10)
+        if floored / len(rows) > 0.90:
+            out.append(Suggestion.create(
+                category="architecture", severity=3,
+                title=f"model {model} floors confidence on nearly every market",
+                description=(
+                    f"Model '{model}' reported confidence < 0.10 on "
+                    f"{floored}/{len(rows)} recent predictions (>90%). The model "
+                    "is effectively admitting it cannot predict this market "
+                    "type: either required features are missing or the model is "
+                    "wrong-shaped for the niche."),
+                evidence_markets=[r.get("market_id") for r in rows[:5]],
+                evidence_summary=(f"{floored}/{len(rows)} predictions by {model} "
+                                  "in the last 24h had confidence < 0.10."),
+                suggested_action=(
+                    "Inspect the model's required_features vs what's actually "
+                    "present at predict time; either wire the missing feed or "
+                    "rethink the model's shape."),
+                affected_module=model))
+    return out
+
+
+def _h2_ai_fighting_quant(recent: list[dict]) -> list[Suggestion]:
+    """An AI prompt used > 50 times with avg |final-quant| shift > 0.04 is
+    consistently fighting the quant — structural error in the quant or prompt."""
+    by_niche: dict[str, list[float]] = {}
+    by_niche_ids: dict[str, list[str]] = {}
+    for r in recent:
+        q, f = r.get("quant_prob"), r.get("final_prob")
+        n = r.get("niche")
+        if q is None or f is None or not n:
+            continue
+        by_niche.setdefault(n, []).append(abs(f - q))
+        by_niche_ids.setdefault(n, []).append(r.get("market_id"))
+    out = []
+    for niche, shifts in by_niche.items():
+        if len(shifts) <= 50:
+            continue
+        avg = sum(shifts) / len(shifts)
+        if avg > 0.04:
+            out.append(Suggestion.create(
+                category="prompt", severity=4,
+                title=f"AI consistently fights the {niche} quant baseline",
+                description=(
+                    f"Across {len(shifts)} {niche} predictions the AI moved the "
+                    f"quant probability by an average of {avg:.3f} (>0.04). When "
+                    "the AI persistently overrides the quant, the quant (or the "
+                    "researcher prompt) likely has a structural error."),
+                evidence_markets=[m for m in by_niche_ids[niche][:5] if m],
+                evidence_summary=(f"avg |final-quant| = {avg:.3f} over "
+                                  f"{len(shifts)} {niche} predictions."),
+                suggested_action=(
+                    f"Review the {niche} quant model and "
+                    f"niches/{niche}/niche.py researcher prompt for a systematic "
+                    "bias the AI is correcting by hand."),
+                affected_niche=niche,
+                affected_module=f"niches/{niche}/niche.py"))
+    return out
+
+
+def _h3_never_resolving_subjects(memory) -> list[Suggestion]:
+    """A subject predicted on > 5 times with no settled calibration sample —
+    possibly wasting cycles on markets that never resolve cleanly."""
+    out = []
+    try:
+        niches = memory.get_known_niches() if hasattr(memory, "get_known_niches") \
+            else []
+    except Exception:  # noqa: BLE001
+        niches = []
+    if not niches:
+        # Fall back to scanning recent predictions across the usual niches.
+        niches = ["chess", "cs2"]
+    for niche in niches:
+        try:
+            preds = memory.get_recent_predictions(
+                niche, lookback_hours=24 * 30, limit=2000)
+        except Exception:  # noqa: BLE001
+            continue
+        by_subject: dict[str, list[str]] = {}
+        for p in preds:
+            subj = _subject_of(p.get("metadata") or {})
+            if subj:
+                by_subject.setdefault(subj, []).append(p.get("market_id"))
+        for subject, mids in by_subject.items():
+            if len(mids) <= 5:
+                continue
+            try:
+                hist = memory.get_subject_history(niche, subject, limit=1)
+            except Exception:  # noqa: BLE001
+                hist = []
+            if hist:
+                continue
+            out.append(Suggestion.create(
+                category="config", severity=2,
+                title=f"{niche} subject '{subject}' predicted often, never settles",
+                description=(
+                    f"'{subject}' has been predicted on {len(mids)} times in "
+                    f"{niche} with zero settled outcomes on record. The bot may "
+                    "be spending cycles on markets that never resolve cleanly "
+                    "(or settlements aren't being captured)."),
+                evidence_markets=[m for m in mids[:5] if m],
+                evidence_summary=(f"{len(mids)} predictions on '{subject}', 0 "
+                                  "settled calibration samples."),
+                suggested_action=(
+                    "Confirm these markets actually resolve and that the "
+                    "settlement poller captures them; if they don't, deprioritize "
+                    "the subject/market type."),
+                affected_niche=niche))
+    return out
+
+
+def _h4_unreliable_data_source(recent: list[dict]) -> list[Suggestion]:
+    """A niche where the prediction features come back empty in > 30% of
+    predictions — the underlying data source is unreliable."""
+    by_niche_total: dict[str, int] = {}
+    by_niche_empty: dict[str, int] = {}
+    by_niche_ids: dict[str, list[str]] = {}
+    for r in recent:
+        n = r.get("niche")
+        if not n:
+            continue
+        by_niche_total[n] = by_niche_total.get(n, 0) + 1
+        feats = (r.get("features_json") or "").strip()
+        if feats in ("", "{}", "null"):
+            by_niche_empty[n] = by_niche_empty.get(n, 0) + 1
+            by_niche_ids.setdefault(n, []).append(r.get("market_id"))
+    out = []
+    for niche, total in by_niche_total.items():
+        if total < 10:
+            continue
+        empty = by_niche_empty.get(niche, 0)
+        rate = empty / total
+        if rate > 0.30:
+            out.append(Suggestion.create(
+                category="data_source", severity=3,
+                title=f"{niche} predictions frequently have no features",
+                description=(
+                    f"{empty}/{total} ({rate:.0%}) of recent {niche} predictions "
+                    "carried empty feature sets — the data source feeding the "
+                    "model is unreliable. Either fix the integration or downgrade "
+                    "its weight in confidence scoring."),
+                evidence_markets=[m for m in by_niche_ids.get(niche, [])[:5]
+                                  if m],
+                evidence_summary=(f"{rate:.0%} of {niche} predictions had empty "
+                                  "features_json."),
+                suggested_action=(
+                    f"Audit the {niche} data-source integration for silent "
+                    "fetch failures; add health-gating so an empty feed lowers "
+                    "confidence instead of producing a blind prediction."),
+                affected_niche=niche))
+    return out
+
+
+def _h5_ai_raising_hand(recent: list[dict], now: float) -> list[Suggestion]:
+    """The AI's reasoning text mentions diagnostic keywords in > 3 predictions
+    in the last hour — it's raising its hand about an upstream bug."""
+    hour = [r for r in recent if (r.get("created_at") or 0) >= now - 3600]
+    by_niche: dict[str, list[str]] = {}
+    for r in hour:
+        if _has_keyword(r.get("ai_rationale")):
+            by_niche.setdefault(r.get("niche") or "system", []).append(
+                r.get("market_id"))
+    out = []
+    for niche, mids in by_niche.items():
+        if len(mids) <= 3:
+            continue
+        out.append(Suggestion.create(
+            category="code", severity=4,
+            title=f"AI flagging upstream bug across {niche} predictions",
+            description=(
+                f"In the last hour the AI used diagnostic language "
+                f"(wrong/misresolved/stub/provisional/...) in {len(mids)} "
+                f"{niche} predictions. That concentration almost always points "
+                "at a single upstream bug the AI keeps working around."),
+            evidence_markets=[m for m in mids[:5] if m],
+            evidence_summary=(f"{len(mids)} {niche} AI rationales in the last "
+                              "hour contained diagnostic keywords."),
+            suggested_action=(
+                "Read the cited rationales; they usually name the broken "
+                "component (e.g. a misresolved player handle). Fix it upstream "
+                "rather than per-prediction."),
+            affected_niche=(niche if niche != "system" else None)))
+    return out

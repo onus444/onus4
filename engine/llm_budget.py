@@ -32,8 +32,29 @@ def _utc_date() -> str:
 
 
 class LLMBudget:
-    def __init__(self, config, on_halt=None, on_warn=None) -> None:
+    """Tracks spend against a NAMED set of config ceilings.
+
+    The default keys are the shared prediction/discovery budget. Sprint 9 adds a
+    second, fully isolated instance for the hourly auditor by pointing it at the
+    ``audit_*`` config keys — two instances never share counters, so exhausting
+    one can't affect the other (the budget-isolation invariant)."""
+
+    def __init__(self, config, on_halt=None, on_warn=None, *,
+                 budget_key: str = "llm_daily_budget_usd",
+                 calls_day_key: str = "llm_max_calls_per_day",
+                 calls_cycle_key: str = "llm_max_calls_per_scan_cycle",
+                 default_budget: float = 2.00,
+                 default_calls_day: int = 200,
+                 default_calls_cycle: int = 5) -> None:
         self.config = config
+        # Which config attribute each ceiling reads from. Defaulted so existing
+        # callers (the prediction budget) keep their exact behavior.
+        self._budget_key = budget_key
+        self._calls_day_key = calls_day_key
+        self._calls_cycle_key = calls_cycle_key
+        self._default_budget = default_budget
+        self._default_calls_day = default_calls_day
+        self._default_calls_cycle = default_calls_cycle
         self._lock = threading.Lock()
         self._day = _utc_date()
         self._calls_today = 0
@@ -66,9 +87,12 @@ class LLMBudget:
         """True when another LLM call is within all ceilings."""
         with self._lock:
             self._roll_day_locked()
-            max_cycle = cfg_get(self.config, "llm_max_calls_per_scan_cycle", 5)
-            max_day = cfg_get(self.config, "llm_max_calls_per_day", 200)
-            budget = cfg_get(self.config, "llm_daily_budget_usd", 2.00)
+            max_cycle = cfg_get(self.config, self._calls_cycle_key,
+                                self._default_calls_cycle)
+            max_day = cfg_get(self.config, self._calls_day_key,
+                              self._default_calls_day)
+            budget = cfg_get(self.config, self._budget_key,
+                             self._default_budget)
             if self._cycle_calls >= max_cycle:
                 return False
             if self._calls_today >= max_day:
@@ -76,6 +100,19 @@ class LLMBudget:
             if self._cost_today >= budget:
                 return self._note_halt_locked()
             return True
+
+    def exhausted(self) -> bool:
+        """True when the DAILY ceilings (calls or dollars) are spent — the
+        cycle-level safety net is ignored, since the auditor runs one logical
+        pass per cycle and asks this at the top of that pass. Used by the
+        AuditorAI to skip a whole cycle cleanly."""
+        with self._lock:
+            self._roll_day_locked()
+            max_day = cfg_get(self.config, self._calls_day_key,
+                              self._default_calls_day)
+            budget = cfg_get(self.config, self._budget_key,
+                             self._default_budget)
+            return self._calls_today >= max_day or self._cost_today >= budget
 
     def _note_halt_locked(self) -> bool:
         fire = self._on_halt is not None and not self._halted_notified
@@ -99,7 +136,7 @@ class LLMBudget:
             self._cycle_calls += 1
             self._calls_today += 1
             self._cost_today += float(est_cost or 0.0)
-            budget = cfg_get(self.config, "llm_daily_budget_usd", 2.00)
+            budget = cfg_get(self.config, self._budget_key, self._default_budget)
             if (not self._warned_80 and budget > 0
                     and self._cost_today >= 0.8 * budget):
                 self._warned_80 = True
@@ -113,7 +150,7 @@ class LLMBudget:
             return self._status_locked()
 
     def _status_locked(self) -> dict:
-        budget = cfg_get(self.config, "llm_daily_budget_usd", 2.00)
+        budget = cfg_get(self.config, self._budget_key, self._default_budget)
         return {
             "day": self._day,
             "calls_today": self._calls_today,

@@ -30,9 +30,23 @@ def templates(request):
 
 def render(request, name: str, context: dict):
     """Render a template (request-first, the modern Starlette signature). The
-    context still carries ``request`` for templates that reference it."""
-    context = {"request": request, **context}
+    context still carries ``request`` for templates that reference it.
+
+    ``nav_improvements`` (the open severity-4/5 suggestion count) is injected for
+    every page so the top-nav badge is available everywhere without each route
+    computing it. Best-effort — a missing/old DB yields 0."""
+    context = {"request": request,
+               "nav_improvements": _nav_improvements_count(request),
+               **context}
     return templates(request).TemplateResponse(request, name, context)
+
+
+def _nav_improvements_count(request) -> int:
+    from dashboard.data import improvements_reader as imp
+    try:
+        return imp.get_high_severity_count(cfg(request).memory_path)
+    except Exception:  # noqa: BLE001 — the nav badge must never break a page
+        return 0
 
 
 def _epoch(value):

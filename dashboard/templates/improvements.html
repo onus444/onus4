@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}Improvements{% endblock %}
+{% block content %}
+
+<h1 style="font-size:1.4rem; font-weight:700;">Self-improvement queue</h1>
+<div class="muted-note" style="margin:.2rem 0 1rem;">
+  The hourly auditor surfaces concrete ways the system could predict better.
+  Triage them here — high-severity items carry a ready-to-paste Cursor prompt.
+</div>
+
+{# ---- Header: counts + last audit ---- #}
+<div class="card" style="margin-bottom:1rem; display:flex; flex-wrap:wrap; gap:1.5rem 2rem; align-items:center;">
+  <div class="hero-item">
+    <span class="kv-label">Open</span>
+    <span class="v">{{ counts.open_total }}</span>
+  </div>
+  <div class="hero-item">
+    <span class="kv-label">By severity</span>
+    <span class="v" style="display:flex; gap:.3rem;">
+      {% for s in [5,4,3,2,1] %}
+        <span class="sev-badge {{ severity_class[s] }}" title="severity {{ s }}">{{ counts.by_severity[s] }}</span>
+      {% endfor %}
+    </span>
+  </div>
+  <div class="hero-item">
+    <span class="kv-label">Last audit</span>
+    <span class="v">
+      {% if last_audit %}{{ last_audit.completed_at }}
+        <span class="muted-note">· {{ last_audit.new_suggestions or 0 }} new, {{ last_audit.resurfaced or 0 }} resurfaced, {{ last_audit.obsoleted or 0 }} obsolete</span>
+      {% else %}<span class="muted-note">no audit run yet</span>{% endif %}
+    </span>
+  </div>
+  {% if last_audit and last_audit.started_at %}
+  <div class="hero-item">
+    <span class="kv-label">Next audit</span>
+    <span class="v" id="next-audit"
+          data-last="{{ last_audit.completed_at or last_audit.started_at }}"
+          data-interval="{{ audit_interval }}">~{{ (audit_interval // 60) }}m cadence</span>
+  </div>
+  {% endif %}
+</div>
+
+{# ---- Filters ---- #}
+<form method="get" action="/improvements" class="card"
+      style="margin-bottom:1rem; display:flex; flex-wrap:wrap; gap:.6rem; align-items:flex-end;">
+  <label style="display:flex; flex-direction:column; gap:.2rem;">
+    <span class="kv-label">Status</span>
+    <select class="inp" name="status">
+      {% for s in ["open","all","in_progress","applied","dismissed","obsolete"] %}
+      <option value="{{ s }}" {% if filters.status == s %}selected{% endif %}>{{ s }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label style="display:flex; flex-direction:column; gap:.2rem;">
+    <span class="kv-label">Niche</span>
+    <select class="inp" name="niche">
+      <option value="">all</option>
+      {% for n in niches %}<option value="{{ n }}" {% if filters.niche == n %}selected{% endif %}>{{ n }}</option>{% endfor %}
+      <option value="cross" {% if filters.niche == 'cross' %}selected{% endif %}>cross-cutting</option>
+    </select>
+  </label>
+  <label style="display:flex; flex-direction:column; gap:.2rem;">
+    <span class="kv-label">Category</span>
+    <select class="inp" name="category">
+      <option value="">all</option>
+      {% for cat in categories %}<option value="{{ cat }}" {% if filters.category == cat %}selected{% endif %}>{{ cat }}</option>{% endfor %}
+    </select>
+  </label>
+  <label style="display:flex; flex-direction:column; gap:.2rem;">
+    <span class="kv-label">Min severity</span>
+    <select class="inp" name="severity">
+      <option value="">any</option>
+      {% for s in [5,4,3,2,1] %}<option value="{{ s }}" {% if filters.severity == s %}selected{% endif %}>{{ s }}+</option>{% endfor %}
+    </select>
+  </label>
+  <button class="btn" type="submit">Apply</button>
+</form>
+
+{# ---- List ---- #}
+{% if not suggestions %}
+<div class="card"><span class="muted-note">
+  No suggestions match. {% if filters.status == 'open' %}If the system is good,
+  the auditor objectively has little to say — that's the goal.{% endif %}
+</span></div>
+{% endif %}
+
+{% for s in suggestions %}
+<div class="card card-hover" style="margin-bottom:.7rem;">
+  <div style="display:flex; align-items:center; gap:.6rem; flex-wrap:wrap;">
+    <span class="sev-badge {{ severity_class[s.severity] }}" title="severity {{ s.severity }}">S{{ s.severity }}</span>
+    <span class="cat-badge">{{ s.category }}</span>
+    <a href="/improvements/{{ s.suggestion_id }}" style="font-weight:600; font-size:1rem;">{{ s.title }}</a>
+    {% if s.status != 'open' %}<span class="muted-note">[{{ s.status }}]</span>{% endif %}
+  </div>
+  <div class="muted-note" style="margin:.35rem 0;">
+    affected: {{ s.affected_module or s.affected_niche or 'cross-cutting' }}
+    {% if s.times_resurfaced %}· <span class="text-warn">resurfaced {{ s.times_resurfaced }}×</span>{% endif %}
+  </div>
+  {% if s.evidence_markets %}
+  <div class="muted-note" style="font-family:'JetBrains Mono',monospace;">
+    Evidence:
+    {% for m in s.evidence_markets[:3] %}<a href="/predictions/{{ m }}">{{ m }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+    {% if s.evidence_markets|length > 3 %}(+{{ s.evidence_markets|length - 3 }} more){% endif %}
+  </div>
+  {% endif %}
+  <div style="margin-top:.5rem; display:flex; gap:.4rem; flex-wrap:wrap;">
+    <a class="btn" href="/improvements/{{ s.suggestion_id }}">View detail</a>
+    {% include "components/improvement_actions.html" %}
+  </div>
+</div>
+{% endfor %}
+
+<script>
+  // "Next audit in Xm" countdown from the last audit + cadence.
+  (function () {
+    var el = document.getElementById("next-audit");
+    if (!el) return;
+    function tick() {
+      var last = Date.parse(el.dataset.last);
+      var interval = parseInt(el.dataset.interval || "3600", 10) * 1000;
+      if (isNaN(last)) return;
+      var remaining = (last + interval) - Date.now();
+      if (remaining <= 0) { el.textContent = "due now"; return; }
+      var m = Math.floor(remaining / 60000), s = Math.floor((remaining % 60000) / 1000);
+      el.textContent = "in " + m + "m " + s + "s";
+    }
+    tick(); setInterval(tick, 1000);
+  })();
+</script>
+{% endblock %}

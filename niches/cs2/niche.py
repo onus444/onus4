@@ -64,6 +64,16 @@ Your output is structured via the record_decision tool. You will:
   granularity is a known weakness of the match-level Elo model. Recommend per-map data
   in your wishlist if it's not already configured.
 
+You have access to a web_search tool, but you must use it sparingly and
+intentionally. Each call has a per-purpose rate limit. Only call it when:
+- (event_registration) You need to confirm whether a specific team/player is in a
+  near-term event and the data source can't otherwise resolve this.
+- (roster_change) Recent news about a team roster change (stand-in, transfer,
+  suspension, visa issue) would materially change the prediction.
+- (breaking_news) A current event in the last 24-48h might affect this market.
+Always pass the 'purpose' parameter. Do not use web_search for general research
+or background reading — the system has dedicated data sources for that.
+
 If the quant prediction is already solid, return delta=0 and say so.
 """
 
