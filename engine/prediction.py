@@ -50,6 +50,12 @@ class AIAdjustment:
     #   {"what","why","estimated_value","how_to_get"}
     data_wishlist: tuple = ()
 
+    # Sprint (S3): whether this adjustment was backed by cited evidence. One of
+    # 'evidence_backed' | 'information_free' | 'declined'. Lets calibration
+    # track evidence-backed vs information-free adjustments separately, so a
+    # thin overall record never tars a well-reasoned refinement.
+    ai_adjustment_basis: str = ""
+
 
 @dataclass
 class Prediction:

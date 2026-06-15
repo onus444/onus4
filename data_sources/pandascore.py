@@ -131,6 +131,58 @@ class PandaScoreSource(DataSource):
     def health_query(self) -> dict:
         return {"kind": "matches", "game": "cs2", "per_page": 1}
 
+    # ----------------------------------------------------- team resolution
+    def search_teams(self, name: str, game: str = "cs2") -> list[dict]:
+        """Search PandaScore teams by name (powers the CS2 team-alias resolver
+        and the diagnostic). Returns a list of ``{id, name, acronym, slug}``;
+        empty when no key is configured or nothing matches. Never raises."""
+        if not self.has_key or not name:
+            return []
+        path_game = _GAME_PATHS.get(str(game).lower(), "csgo")
+        url = f"{self.base_url}/{path_game}/teams"
+        try:
+            data = self._get_json(url, params={"search[name]": name,
+                                               "per_page": 10})
+        except Exception as exc:  # noqa: BLE001 — a dead lookup ≠ a crash
+            log.info("pandascore: team search for %r failed: %s", name, exc)
+            return []
+        out = []
+        for t in data or []:
+            if isinstance(t, dict) and t.get("name"):
+                out.append({"id": t.get("id"), "name": t.get("name"),
+                            "acronym": t.get("acronym"), "slug": t.get("slug")})
+        return out
+
+    # ------------------------------------------------------- diagnostics
+    def get_plan_info(self) -> dict:
+        """Best-effort plan / rate-limit info from response headers (PandaScore
+        exposes ``X-Rate-Limit-*``). Returns ``{name, rate_limit}``; values are
+        'unknown' when headers are absent or no key is configured."""
+        if not self.has_key:
+            return {"name": "no_key", "rate_limit": "unknown"}
+        url = f"{self.base_url}/csgo/teams"
+        try:
+            resp = self._session.get(url, params={"per_page": 1}, timeout=15.0)
+            resp.raise_for_status()
+        except Exception as exc:  # noqa: BLE001
+            return {"name": "unknown", "rate_limit": "unknown",
+                    "error": str(exc)[:200]}
+        h = resp.headers
+        return {
+            "name": h.get("X-Plan", "unknown"),
+            "rate_limit": (h.get("X-Rate-Limit-Limit")
+                           or h.get("RateLimit-Limit") or "unknown"),
+            "rate_limit_remaining": (h.get("X-Rate-Limit-Remaining")
+                                     or h.get("RateLimit-Remaining")),
+        }
+
+    def get_cs2_matches(self, starts_after=None, per_page: int = 10
+                        ) -> list[dict]:
+        """Upcoming CS2 matches (normalized records). Thin wrapper over ``get``
+        for the diagnostic script; honors the keyless fallback (returns [])."""
+        return self.get({"kind": "upcoming", "game": "cs2",
+                         "per_page": int(per_page)})
+
 
 def _parse_iso(raw) -> float:
     if not raw:

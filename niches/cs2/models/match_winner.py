@@ -43,9 +43,23 @@ class Cs2MatchWinnerModel(QuantModel):
     def optional_features(self) -> list[str]:
         return ["form_a", "form_b"]
 
-    def predict(self, market, metadata, context) -> Prediction:
-        teams = resolve_teams(market.title, metadata, self.cs_cfg)
+    def predict(self, market, metadata, context):
+        metadata = metadata or {}
         matches = context.get("matches") or []
+        # S4: alias resolution. When a resolver is wired, canonicalize team
+        # names through the curated alias map / match feed / PandaScore before
+        # pricing. If neither team resolves confidently, ABSTAIN (return None)
+        # rather than price off the wrong (or no) data — the AI can refine.
+        resolver = context.get("team_resolver")
+        if resolver is not None:
+            canon = self._resolve_aliases(market, metadata, resolver)
+            if canon is None:
+                log.info("cs2 match_winner: abstaining — teams unresolved "
+                         "for %s", market.market_id)
+                return None
+            metadata = {**metadata, "team_a": canon[0], "team_b": canon[1]}
+
+        teams = resolve_teams(market.title, metadata, self.cs_cfg)
         if teams is None or not matches:
             return self._uninformed(market, "teams unresolved or no match feed")
         team_a, team_b = teams
@@ -79,6 +93,25 @@ class Cs2MatchWinnerModel(QuantModel):
                 "form_b": features.get("form_b") is not None,
             },
             historical_brier=brier, settled_sample_size=n)
+
+    def _resolve_aliases(self, market, metadata, resolver):
+        """Canonicalize both team names via the resolver. Returns
+        ``(team_a, team_b)`` canonical names, or None to abstain when either
+        team can't be resolved confidently."""
+        a_name = metadata.get("team_a")
+        b_name = metadata.get("team_b")
+        if not (a_name and b_name):
+            parsed = resolve_teams(getattr(market, "title", "") or "",
+                                   metadata, self.cs_cfg)
+            if parsed is not None:
+                a_name, b_name = parsed
+        if not (a_name and b_name):
+            return None
+        res_a = resolver.resolve(a_name)
+        res_b = resolver.resolve(b_name)
+        if res_a is None or res_b is None:
+            return None
+        return res_a["canonical_name"], res_b["canonical_name"]
 
     def _uninformed(self, market, reason: str) -> Prediction:
         mid = getattr(market, "mid", None)

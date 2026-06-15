@@ -26,6 +26,11 @@ from typing import Optional
 
 from config import cfg_get
 from data_sources import all_sources, get_source
+from engine.calibration_memory import (
+    build_calibration_memory_text,
+    classify_adjustment_basis,
+)
+from engine.confidence import compute_overall_confidence
 from engine.prediction import AIAdjustment, Prediction
 from venues.base import Market
 
@@ -265,6 +270,7 @@ class AIOrchestrator:
             )
         prediction.ai_adjustment = adjustment
         prediction.final_prob = adjustment.applied_prob
+        self._finalize_confidence(prediction, adjustment)
         # Cache successful research (never cache an errored run — we want to
         # retry those once the budget/transient issue clears).
         if (self.memory is not None and cache_key is not None
@@ -346,6 +352,7 @@ class AIOrchestrator:
             "reasoning_human": adj.reasoning_human,
             "evidence_used": list(adj.evidence_used),
             "data_wishlist": list(adj.data_wishlist),
+            "ai_adjustment_basis": adj.ai_adjustment_basis,
         }
 
     def _apply_cached(self, prediction, cached: dict):
@@ -368,10 +375,51 @@ class AIOrchestrator:
             reasoning_human=str(cached.get("reasoning_human", "")),
             evidence_used=tuple(cached.get("evidence_used", ())),
             data_wishlist=tuple(cached.get("data_wishlist", ())),
+            ai_adjustment_basis=str(cached.get("ai_adjustment_basis", "")),
         )
         prediction.ai_adjustment = adj
         prediction.final_prob = adj.applied_prob
+        self._finalize_confidence(prediction, adj)
         return prediction
+
+    def _finalize_confidence(self, prediction: Prediction,
+                             adjustment: AIAdjustment) -> None:
+        """S3: aggregate the quant + AI confidence into the reported value.
+
+        The quant's ``confidence`` was being reported verbatim — and the cold-
+        start geometric mean floored it to ~0.05 even when the AI had
+        materially refined the call. This blends in the AI's confidence
+        (weighted by how much real work it did) and records the method in
+        ``confidence_components`` so the choice stays auditable. An errored AI
+        run leaves the quant confidence untouched."""
+        if adjustment is None or adjustment.error:
+            return
+        quant_confidence = float(prediction.confidence)
+        magnitude = abs(adjustment.applied_prob - prediction.quant_prob)
+        final, components = compute_overall_confidence(
+            quant_confidence=quant_confidence,
+            ai_confidence=adjustment.confidence,
+            ai_adjustment_magnitude=magnitude,
+            evidence_quality=self._evidence_quality(adjustment),
+        )
+        components["ai_adjustment_basis"] = adjustment.ai_adjustment_basis
+        prediction.confidence = final
+        # Preserve the quant's named breakdown; layer the aggregation on top.
+        merged = dict(prediction.confidence_components or {})
+        merged.update(components)
+        prediction.confidence_components = merged
+
+    @staticmethod
+    def _evidence_quality(adjustment: AIAdjustment) -> float:
+        """Map the AI's cited evidence + data lookups to a 0-1 quality signal.
+
+        More distinct evidence items and real source/web lookups → higher
+        quality. Saturates quickly (3+ evidence items is already strong)."""
+        n_evidence = len(adjustment.evidence_used or ())
+        n_sources = len(adjustment.sources_queried or ())
+        signal = min(1.0, n_evidence / 3.0) * 0.7 + min(1.0, n_sources / 2.0) * 0.3
+        # Floor at the neutral 0.5 default when nothing was cited.
+        return max(0.5, signal) if (n_evidence or n_sources) else 0.5
 
     # ------------------------------------------------------------------
     def _run(self, prediction: Prediction, market: Market,
@@ -662,6 +710,7 @@ class AIOrchestrator:
         niche = prediction.niche
         subject = self._subject(prediction, market)
         try:
+            recent_calibration = memory.get_recent_calibration(niche, n=20)
             context = {
                 "subject": subject,
                 "past_markets_similar":
@@ -671,7 +720,13 @@ class AIOrchestrator:
                     memory.get_learnings(niche, subject)[:8] if subject else [],
                 "useful_data_patterns":
                     memory.get_useful_data_patterns(niche)[:6],
-                "recent_calibration": memory.get_recent_calibration(niche, n=20),
+                "recent_calibration": recent_calibration,
+                # S3: the calibration record is GATED — informational below the
+                # minimum sample size, prescriptive only once it is statistically
+                # meaningful. Prevents a thin record (e.g. n=13) from being
+                # treated as a hard "never adjust" constraint.
+                "calibration_guidance":
+                    build_calibration_memory_text(recent_calibration),
             }
         except Exception as exc:  # noqa: BLE001 — context is best-effort
             log.info("ai_orchestrator: memory context failed: %s", exc)
@@ -769,6 +824,17 @@ class AIOrchestrator:
             applied = min(max(applied, 1e-4), 1 - 1e-4)
             clamped = abs(applied - requested) > 1e-9
 
+        evidence_used = tuple(
+            str(e)[:200] for e in (decision.get("evidence_used") or [])
+            if e)[:12]
+        # S3: classify whether this was an evidence-backed refinement, an
+        # information-free deviation, or restraint (declined). In standalone
+        # mode there is no quant baseline to deviate from, so basis is N/A.
+        basis = ""
+        if not standalone:
+            basis = classify_adjustment_basis(
+                evidence_used, abs(applied - quant))
+
         return AIAdjustment(
             requested_prob=requested,
             applied_prob=applied,
@@ -783,11 +849,10 @@ class AIOrchestrator:
             human_action_description=str(
                 decision.get("human_action_description", ""))[:2000],
             reasoning_human=str(decision.get("reasoning_human", ""))[:2000],
-            evidence_used=tuple(
-                str(e)[:200] for e in (decision.get("evidence_used") or [])
-                if e)[:12],
+            evidence_used=evidence_used,
             data_wishlist=tuple(self._clean_wishlist(
                 decision.get("data_wishlist") or [])),
+            ai_adjustment_basis=basis,
         )
 
     @staticmethod

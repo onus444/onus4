@@ -91,3 +91,63 @@ def compute_confidence(
         overall=overall,
         notes=notes,
     )
+
+
+def compute_overall_confidence(
+    quant_confidence: float,
+    ai_confidence: float | None,
+    ai_adjustment_magnitude: float,
+    evidence_quality: float = 0.5,
+) -> tuple[float, dict]:
+    """Aggregate the quant + AI confidence signals into one reported value.
+
+    The S3 fix (auditor): reported confidence was the geometric mean of the
+    quant's independent components (``compute_confidence.overall``), which
+    floored to ~0.05 on cold start (calibration=0.5, sample_size=0) regardless
+    of how much the AI had refined the estimate. ``ai_confidence`` (0.15-0.6)
+    was therefore decoupled from the number used for decisioning.
+
+    The new contract: reported confidence is the BEST honest estimate of how
+    much faith to put in the prediction, considering all inputs.
+
+      * When the AI made a meaningful adjustment (|Δ| ≥ 0.03) it has done real
+        epistemic work — its confidence dominates, blended toward evidence
+        quality.
+      * When the AI deferred (small/zero adjustment) the quant's confidence is
+        the floor, but the AI's confidence still passes through as a lower-bound
+        signal instead of being punished to ~0.
+
+    Returns ``(confidence, components)`` where ``components`` records every
+    input and the ``aggregation_method`` used (so the choice is auditable).
+    """
+    components: dict = {
+        "quant_confidence": round(float(quant_confidence), 4),
+        "ai_confidence": (round(float(ai_confidence), 4)
+                          if ai_confidence is not None else None),
+        "ai_adjustment_magnitude": round(float(ai_adjustment_magnitude), 4),
+        "evidence_quality": round(float(evidence_quality), 4),
+    }
+
+    # AI never ran (or declined to refine) — the quant number stands.
+    if ai_confidence is None:
+        components["aggregation_method"] = "quant_only"
+        return _clamp_unit(quant_confidence), components
+
+    # The AI materially refined the estimate → weight its confidence heavily,
+    # blended toward the quality of the evidence it actually cited.
+    if ai_adjustment_magnitude >= 0.03:
+        weighted = (ai_confidence * 0.6
+                    + quant_confidence * 0.2
+                    + evidence_quality * 0.2)
+        components["aggregation_method"] = "ai_refined"
+        return _clamp_unit(weighted), components
+
+    # The AI deferred to the quant — but its honest "I'm at least this sure"
+    # is still a real signal. The old geometric mean punished this to ~0.
+    overall = max(quant_confidence, ai_confidence * 0.5)
+    components["aggregation_method"] = "ai_deferred_with_floor"
+    return _clamp_unit(overall), components
+
+
+def _clamp_unit(x: float) -> float:
+    return max(0.0, min(1.0, float(x)))

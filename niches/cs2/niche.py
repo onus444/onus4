@@ -19,6 +19,7 @@ from niches.cs2.config import Cs2Config
 from niches.cs2.models.map_winner import Cs2MapWinnerModel
 from niches.cs2.models.match_winner import Cs2MatchWinnerModel
 from niches.cs2.models.total_maps import Cs2TotalMapsModel
+from niches.cs2.team_resolver import CS2TeamResolver
 from venues.base import Market
 
 log = logging.getLogger(__name__)
@@ -255,12 +256,52 @@ class Cs2Niche(Niche):
     def _build_context(self) -> dict:
         """Shared handles the models predict against — the recent-match feed and
         the memory handle. Fetched once per prediction (source-cached)."""
+        matches = self._match_history("cs2")
         return {
             "memory": self.memory,
-            "matches": self._match_history("cs2"),
+            "matches": matches,
             "cs_cfg": self.cs_cfg,
             "niche_name": "cs2",
+            "team_resolver": self._build_team_resolver(matches),
         }
+
+    def _build_team_resolver(self, matches: list[dict]) -> CS2TeamResolver:
+        """The CS2 team-alias resolver (S4), seeded with the canonical team
+        names present in the current match feed so exact/fuzzy verification
+        needs no extra network call. PandaScore (when keyed) backs the live
+        fuzzy fallback. Mirrors how the chess niche owns its player resolver."""
+        feed_teams: set[str] = set()
+        for m in matches or []:
+            for key in ("team_a", "team_b"):
+                v = m.get(key)
+                if v:
+                    feed_teams.add(str(v))
+        return CS2TeamResolver(memory=self.memory,
+                               pandascore=get_source("pandascore"),
+                               known_teams=feed_teams)
+
+    def bootstrap_team_resolver_v1(self) -> dict:
+        """Register the ``cs2_team_resolver_v1`` capability so the orchestrator's
+        capability re-evaluation flow sweeps and re-predicts every followed CS2
+        market exactly once after the team-alias resolver lands (S4).
+
+        Before the resolver, exact-string matching discarded real data when
+        teams were listed under aliases (TDK = "tropa do kingui", Coalesce =
+        "ex-coalesce", ...), so the quant abstained with a 0.50 prior.
+        Re-evaluating wires that data back in (or yields a clean abstention).
+
+        Pure capability registration — no data is fetched (the resolver's data
+        layers are the curated alias map + the live match feed). Idempotent via
+        the capability ledger: returns ``complete`` only the first time, so the
+        re-eval + system embed fire exactly once.
+
+        Returns ``{"status": "complete"|"already_complete",
+        "capability": "cs2_team_resolver_v1"}``."""
+        cap = {"capability": "cs2_team_resolver_v1"}
+        if (self.memory is not None
+                and self.memory.has_capability("cs2_team_resolver_v1", "cs2")):
+            return {"status": "already_complete", **cap}
+        return {"status": "complete", **cap}
 
     def backtest(self, limit: int = 200) -> dict:
         matches = self._match_history("cs2")

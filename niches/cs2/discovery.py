@@ -16,8 +16,19 @@ import re
 from typing import Optional
 
 from discovery.market_discovery import DiscoveredMarket, NicheDiscovery
+from niches.cs2.ticker_parser import parse_cs2_ticker
 
 log = logging.getLogger(__name__)
+
+
+def _maybe_float(v):
+    """Best-effort float (total-maps threshold is a digit string like '2')."""
+    if v is None:
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
 
 
 class Cs2Discovery(NicheDiscovery):
@@ -144,7 +155,11 @@ class Cs2Discovery(NicheDiscovery):
     def extract_metadata(self, market: dict) -> Optional[dict]:
         title = (market.get("title") or "").strip()
         if not title:
-            return None
+            # S2 fix: a missing title is exactly the symptom the auditor saw
+            # (title=null, subject="", market_type="unknown"). Don't bail —
+            # derive metadata from the ticker structure instead.
+            ticker = market.get("ticker") or market.get("market_id") or ""
+            return self._metadata_from_ticker(ticker, title)
 
         m = self._MAP_WINNER_RE.match(title)
         if m:
@@ -193,14 +208,60 @@ class Cs2Discovery(NicheDiscovery):
                 "matched_by": "regex_plain_vs",
             }
 
+        # S2 fix: the title regexes didn't match — fall back to the ticker
+        # structure (KXCS2GAME-{date}{teams}-{subject}). This is what was
+        # leaving subject="", title=null, market_type="unknown" on real CS2
+        # markets whose teams ARE extractable from the ticker.
+        ticker = market.get("ticker") or market.get("market_id") or ""
+        return self._metadata_from_ticker(ticker, title)
+
+    def _metadata_from_ticker(self, ticker: str, title: str) -> dict:
+        """Structured metadata from a CS2 ticker when the title didn't parse.
+
+        Populates ``subject``/``title``/``market_type`` (the fields that were
+        coming back empty) plus ``team_a``/``team_b`` so downstream models and
+        the dashboard see a real matchup. An unparseable ticker is SURFACED
+        (warning + ``recent_errors``) rather than silently defaulting."""
+        parsed = parse_cs2_ticker(ticker)
+        if parsed is None:
+            log.warning("cs2 ticker not parseable: %s", ticker)
+            self._record_parse_failure(ticker, title)
+            return {
+                "match_type": "unknown",
+                "market_type": "unknown",
+                "subject": "",
+                "team_a": None,
+                "team_b": None,
+                "game": "CS2",
+                "tournament": None,
+                "matched_by": "ticker_unparseable",
+            }
         return {
-            "match_type": "unknown",
-            "team_a": None,
-            "team_b": None,
+            "match_type": parsed["market_type"],
+            "market_type": parsed["market_type"],
+            "subject": parsed["subject"],
+            "team_a": parsed["subject"] or None,
+            "team_b": parsed["opponent"],
+            # Prefer Kalshi's title when present; otherwise the derived one so
+            # the field is never null.
+            "title": title or parsed["title"],
+            "threshold": _maybe_float(parsed.get("threshold")),
+            "map_number": parsed.get("map_number"),
             "game": "CS2",
             "tournament": None,
-            "matched_by": "regex_no_match",
+            "matched_by": "ticker_parser",
         }
+
+    def _record_parse_failure(self, ticker: str, title: str) -> None:
+        if self.memory is None:
+            return
+        try:
+            self.memory.record_recent_error(
+                "warning", "niches.cs2.discovery",
+                f"cs2 ticker not parseable: {ticker}",
+                context={"ticker": ticker, "title": title})
+        except Exception:  # noqa: BLE001 — observability must never crash discovery
+            log.debug("cs2 discovery: record_recent_error failed", exc_info=True)
 
     # ----------------------------------------------------------- helpers
     def _claim(self, m: dict, claimed: dict[str, DiscoveredMarket],
