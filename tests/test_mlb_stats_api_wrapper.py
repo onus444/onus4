@@ -113,10 +113,24 @@ def test_caching_avoids_repeat_library_calls(source, monkeypatch):
 
 # ----------------------------------------------------------- health
 def test_health_check_healthy(monkeypatch):
+    # Probes a permanent team lookup, not today's schedule — an empty slate
+    # (All-Star break) must not degrade the source.
     monkeypatch.setattr(mod, "statsapi", FakeStatsAPI())
     health = MLBStatsAPISource().health_check()
     assert health.healthy is True
-    assert "games today" in health.detail
+    assert "team lookup OK" in health.detail
+
+
+def test_health_check_healthy_when_no_games_today(monkeypatch):
+    # The regression this fix targets: a day with zero scheduled games is a
+    # valid in-season state and must stay healthy, because the probe no longer
+    # depends on the schedule at all.
+    class NoGamesToday(FakeStatsAPI):
+        def schedule(self, **params):
+            return []
+    monkeypatch.setattr(mod, "statsapi", NoGamesToday())
+    health = MLBStatsAPISource().health_check()
+    assert health.healthy is True
 
 
 def test_health_check_unhealthy_without_library(monkeypatch):
@@ -132,8 +146,19 @@ def test_health_check_unhealthy_without_library(monkeypatch):
 
 def test_health_check_unhealthy_on_api_error(monkeypatch):
     class Broken:
-        def schedule(self, **kwargs):
+        def lookup_team(self, name):
             raise RuntimeError("network down")
     monkeypatch.setattr(mod, "statsapi", Broken())
     health = MLBStatsAPISource().health_check()
     assert health.healthy is False
+    assert "network down" in health.detail
+
+
+def test_health_check_unhealthy_on_empty_lookup(monkeypatch):
+    class EmptyLookup(FakeStatsAPI):
+        def lookup_team(self, name):
+            return []
+    monkeypatch.setattr(mod, "statsapi", EmptyLookup())
+    health = MLBStatsAPISource().health_check()
+    assert health.healthy is False
+    assert "empty" in health.detail

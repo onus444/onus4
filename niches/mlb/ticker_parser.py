@@ -10,14 +10,16 @@ slightly-changed ticker returns a ``market_type='unknown'`` dict with a
 Observed Kalshi MLB ticker conventions (verify against the live catalog as it
 evolves):
 
-    KXMLBGAME-{YYMMMDD}{AWAY}{HOME}-{SUBJECT}     daily game winner
-    KXMLBSERIES-{YYMMMDD}{AWAY}{HOME}-{SUBJECT}   series winner (3-4 games)
-    KXMLBTOTALRUNS-{YYMMMDD}{AWAY}{HOME}-{THRESH} over/under total runs
-    KXMLBPLAYOFF-{YYMMMDD}{AWAY}{HOME}-{SUBJECT}  playoff game/series winner
-    KXMLBWORLDSERIES-{SUBJECT}                    season-long large field
+    KXMLBGAME-{YYMMMDD}{HHMM}{AWAY}{HOME}-{SUBJECT}     daily game winner
+    KXMLBSERIES-{YYMMMDD}{AWAY}{HOME}-{SUBJECT}         series winner (3-4 games)
+    KXMLBTOTALRUNS-{YYMMMDD}{HHMM}{AWAY}{HOME}-{THRESH} over/under total runs
+    KXMLBPLAYOFF-{YYMMMDD}{HHMM}{AWAY}{HOME}-{SUBJECT}  playoff game/series winner
+    KXMLBWORLDSERIES-{SUBJECT}                          season-long large field
 
-where ``{YYMMMDD}`` is e.g. ``26JUN15`` and ``{AWAY}{HOME}`` are concatenated
-2-3 letter team short codes (e.g. ``LADNYM`` → away LAD, home NYM).
+where ``{YYMMMDD}`` is e.g. ``26JUN15``, ``{HHMM}`` is the 4-digit UTC start time
+(e.g. ``1410``; present on per-game tickers, absent on season-long series ones),
+and ``{AWAY}{HOME}`` are concatenated 2-3 letter team short codes (e.g.
+``CLEMIL`` → away CLE, home MIL).
 """
 
 from __future__ import annotations
@@ -34,10 +36,17 @@ _MONTHS = {
     "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
 }
 
+# Real Kalshi MLB game/totals tickers carry a 4-digit UTC start time between the
+# date and the team codes (``26JUN18`` + ``1410`` + ``CLEMIL``). It's optional in
+# the pattern so the older time-less convention (and series/playoff tickers, which
+# omit it) still parse. Team codes allow digits defensively — some Kalshi sports
+# series use numeric club identifiers; greedy time wins the 4-digit prefix.
 _DATE_TEAMS_SUBJECT = re.compile(
-    r"^(?P<date>\d{2}[A-Z]{3}\d{2})(?P<teams>[A-Z]+)-(?P<subject>[A-Z0-9.]+)$")
+    r"^(?P<date>\d{2}[A-Z]{3}\d{2})(?P<time>\d{4})?"
+    r"(?P<teams>[A-Z0-9]+)-(?P<subject>[A-Z0-9.]+)$")
 _DATE_TEAMS_THRESHOLD = re.compile(
-    r"^(?P<date>\d{2}[A-Z]{3}\d{2})(?P<teams>[A-Z]+)-(?P<threshold>[\d.]+)$")
+    r"^(?P<date>\d{2}[A-Z]{3}\d{2})(?P<time>\d{4})?"
+    r"(?P<teams>[A-Z0-9]+)-(?P<threshold>[\d.]+)$")
 
 # series prefix → (market_type, parser)
 _GAME_PREFIXES = {
@@ -130,6 +139,7 @@ def parse_mlb_ticker(ticker: str) -> dict:
             "team_b": home,
             "threshold": threshold,
             "game_date": _parse_date(m.group("date")),
+            "game_time_utc": m.group("time"),
             "series": series,
             "matched_by": "ticker_totalruns",
         }
@@ -159,6 +169,7 @@ def parse_mlb_ticker(ticker: str) -> dict:
         "team_b": opponent,
         "is_home": subject == home,
         "game_date": _parse_date(m.group("date")),
+        "game_time_utc": m.group("time"),
         "series": series,
         "matched_by": f"ticker_{market_type}",
     }

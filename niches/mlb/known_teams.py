@@ -22,8 +22,8 @@ _TEAMS: list[tuple[int, str, str, list[str]]] = [
     (108, "Los Angeles Angels", "LAA",
      ["angels", "la angels", "anaheim angels", "los angeles angels of anaheim",
       "halos", "ana"]),
-    (109, "Arizona Diamondbacks", "ARI",
-     ["diamondbacks", "dbacks", "d-backs", "arizona", "az", "snakes"]),
+    (109, "Arizona Diamondbacks", "AZ",
+     ["diamondbacks", "dbacks", "d-backs", "arizona", "ari", "snakes"]),
     (110, "Baltimore Orioles", "BAL",
      ["orioles", "baltimore", "o's", "os", "birds"]),
     (111, "Boston Red Sox", "BOS",
@@ -48,8 +48,8 @@ _TEAMS: list[tuple[int, str, str, list[str]]] = [
      ["nationals", "washington", "nats", "was", "wsn"]),
     (121, "New York Mets", "NYM",
      ["mets", "ny mets", "new york mets", "amazins", "metropolitans"]),
-    (133, "Athletics", "OAK",
-     ["athletics", "oakland athletics", "oakland", "a's", "as", "ath",
+    (133, "Athletics", "ATH",
+     ["athletics", "oakland athletics", "oakland", "a's", "as", "oak",
       "sacramento athletics"]),
     (134, "Pittsburgh Pirates", "PIT",
      ["pirates", "pittsburgh", "bucs", "buccos"]),
@@ -116,3 +116,10 @@ def known_team(alias: str) -> tuple[int, str, str] | None:
     if not alias:
         return None
     return KNOWN_TEAMS.get(alias.lower().strip())
+
+
+def valid_short_codes() -> set[str]:
+    """The set of every canonical Kalshi short code for MLB teams. A pure
+    derivation from the team table (never a second source of truth) — used by
+    the ticker parser's team-string splitter."""
+    return set(KNOWN_SHORTS)

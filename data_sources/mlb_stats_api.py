@@ -145,8 +145,16 @@ class MLBStatsAPISource(DataSource):
         }
 
     def health_check(self) -> SourceHealth:
-        """Cheap probe: fetch today's schedule and time it. Unhealthy (never
-        raising) when the library is missing or the API is unreachable."""
+        """Probe that we can reach the Stats API and parse a response.
+
+        Deliberately does NOT probe today's schedule: an empty schedule is a
+        rare but perfectly valid in-season state (All-Star break, scheduled
+        off-days), and the old schedule probe also degraded the whole source
+        whenever ``statsapi.schedule`` raised transiently. Instead we look up a
+        fixed, permanent team (the Yankees) — a tiny, reliable call that
+        exercises the exact library path the models use. Never raises: a missing
+        library or unreachable API degrades the source (healthy=False) so the
+        MLB niche abstains rather than crashing."""
         if statsapi is None:
             return SourceHealth(
                 self.name, False, 0.0,
@@ -154,11 +162,17 @@ class MLBStatsAPISource(DataSource):
                        "MLB-StatsAPI`; MLB niche abstains until present")
         start = time.time()
         try:
-            games = self.get_schedule(datetime.now().strftime("%Y-%m-%d"))
+            teams = statsapi.lookup_team("New York Yankees")
             ms = (time.time() - start) * 1000
-            return SourceHealth(self.name, True, ms,
-                                detail=f"{len(games)} games today",
-                                last_success_at=time.time())
+            if not teams:
+                return SourceHealth(
+                    self.name, False, ms,
+                    detail="Yankees lookup returned empty — Stats API reachable "
+                           "but returning no data (possible API change)")
+            return SourceHealth(
+                self.name, True, ms,
+                detail=f"team lookup OK (NYY id={teams[0].get('id')})",
+                last_success_at=time.time())
         except Exception as exc:  # noqa: BLE001 — health checks must not raise
             ms = (time.time() - start) * 1000
             return SourceHealth(self.name, False, ms, detail=str(exc)[:200])

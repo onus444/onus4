@@ -153,6 +153,23 @@ class MLBNiche(Niche):
                          "all 30 teams)")
         return {"status": "complete", **cap}
 
+    def bootstrap_ticker_parser_v2(self) -> dict:
+        """Signal the fixed Kalshi ticker parser (now consuming the 4-digit UTC
+        start time real KXMLBGAME tickers carry). Registering the capability has
+        the orchestrator sweep every followed/pending MLB market once and
+        re-classify it — the markets the old regex left as ``unknown`` reclassify
+        to head-to-head and start receiving real predictions. Idempotent via the
+        capability ledger (fires exactly once, on first completion)."""
+        return {"status": "complete", "capability": "mlb_ticker_parser_v2"}
+
+    def bootstrap_stats_api_health_v2(self) -> dict:
+        """Signal the corrected mlb_stats_api health probe (team-lookup based, no
+        longer degrading on an empty daily slate). Registering it re-evaluates
+        followed MLB markets once so fresh predictions become the relevant sample
+        for the auditor's capability-floor. Idempotent via the capability
+        ledger."""
+        return {"status": "complete", "capability": "mlb_stats_api_health_v2"}
+
     def backtest(self, limit: int = 200) -> dict:
         """No historical backtest harness yet — MLB calibration accrues from live
         daily settlements (~15/day). Returns an explicit empty result so the

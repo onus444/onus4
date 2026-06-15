@@ -74,3 +74,61 @@ def test_unknown_series_prefix():
 
 def test_empty_ticker():
     assert parse_mlb_ticker("")["market_type"] == "unknown"
+
+
+# --------------------------------------------------- real Kalshi ticker format
+# Live KXMLBGAME tickers carry a 4-digit UTC start time between the date and the
+# team codes (26JUN18 + 1410 + CLEMIL). These are the actual strings observed in
+# the running discovery log.
+def test_parse_match_winner_real_tickers():
+    cases = [
+        ("KXMLBGAME-26JUN181410CLEMIL-MIL", "MIL", "CLE", "MIL"),
+        ("KXMLBGAME-26JUN181335TORBOS-TOR", "TOR", "TOR", "BOS"),
+        ("KXMLBGAME-26JUN171540LAAAZ-LAA", "LAA", "LAA", "AZ"),
+        ("KXMLBGAME-26JUN162005MINTEX-MIN", "MIN", "MIN", "TEX"),
+        ("KXMLBGAME-26JUN151840MIAPHI-MIA", "MIA", "MIA", "PHI"),
+    ]
+    for ticker, subject, away, home in cases:
+        result = parse_mlb_ticker(ticker)
+        assert result is not None, f"failed to parse {ticker}"
+        assert result["market_type"] == "match_winner", ticker
+        assert result["subject_team"] == subject, ticker
+        assert result["away_team"] == away, ticker
+        assert result["home_team"] == home, ticker
+
+
+def test_parse_captures_utc_time():
+    result = parse_mlb_ticker("KXMLBGAME-26JUN181410CLEMIL-MIL")
+    assert result["game_time_utc"] == "1410"
+    assert result["game_date"] == "2026-06-18"
+
+
+def test_parse_handles_two_and_three_letter_codes():
+    # LAAAZ → LAA + AZ (3 + 2)
+    result = parse_mlb_ticker("KXMLBGAME-26JUN171540LAAAZ-LAA")
+    assert result["away_team"] == "LAA"
+    assert result["home_team"] == "AZ"
+
+    # SFATL → SF + ATL (2 + 3)
+    result = parse_mlb_ticker("KXMLBGAME-26JUN171915SFATL-ATL")
+    assert result["away_team"] == "SF"
+    assert result["home_team"] == "ATL"
+
+
+def test_total_runs_real_ticker_with_time():
+    result = parse_mlb_ticker("KXMLBTOTALRUNS-26JUN181410CLEMIL-8.5")
+    assert result["market_type"] == "total_runs"
+    assert result["away_team"] == "CLE"
+    assert result["home_team"] == "MIL"
+    assert result["threshold"] == 8.5
+    assert result["game_time_utc"] == "1410"
+
+
+def test_parse_returns_unknown_on_malformed():
+    cases = [
+        "KXMLBGAME-malformed",
+        "KXMLBGAME-26JUN18-MIL",
+        "KXMLBGAME-26JUN181410XYZABC-MIL",  # XYZ/ABC are not real teams
+    ]
+    for ticker in cases:
+        assert parse_mlb_ticker(ticker)["market_type"] == "unknown", ticker
