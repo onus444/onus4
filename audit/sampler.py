@@ -191,7 +191,34 @@ def select_audit_sample(memory, ledger, niches: list[str],
         for c in control_pool[:per_niche_n]:
             _record(selected, c, "CONTROL")
 
+    # STARTUP_DECISIONS (Sprint 11 §E): decisions committed during the most
+    # recent startup ritual deserve closer examination — they're the bot's
+    # coherent best-guess view at session-start, not a rolling estimate.
+    for c in _startup_decision_candidates(memory):
+        _record(selected, c, "STARTUP_DECISIONS")
+
     return list(selected.values())
+
+
+def _startup_decision_candidates(memory) -> list[dict]:
+    """Minimal candidate dicts for the markets the most recent startup ritual
+    committed decisions on. Niche-agnostic: reads the latest startup audit."""
+    try:
+        audit = memory.get_latest_startup_audit()
+    except Exception:  # noqa: BLE001 — best-effort
+        return []
+    if not audit:
+        return []
+    made = (audit.get("step_4_decisions") or {}).get("decisions_made", []) or []
+    out: list[dict] = []
+    for d in made:
+        mid = d.get("market_id")
+        if not mid:
+            continue
+        out.append({"market_id": mid, "niche": d.get("niche"),
+                    "final_prob": d.get("probability"),
+                    "title": d.get("market_id")})
+    return out
 
 
 def _record(selected: dict, c: dict, category: str) -> None:
@@ -278,6 +305,8 @@ def find_heuristic_suggestions(memory, ledger) -> list[Suggestion]:
     findings += _h4_unreliable_data_source(recent)
     findings += _h5_ai_raising_hand(recent, now)
     findings += _h6_decision_quality_drift(memory)
+    findings += _h7_startup_portfolio_churn(memory)
+    findings += _h8_stale_decisions(memory)
     return findings
 
 
@@ -514,6 +543,124 @@ def _h6_decision_quality_drift(memory) -> list[Suggestion]:
                 "until calibration catches up."),
             affected_niche=niche))
     return out
+
+
+# H7: how many recent startup rituals to average churn over, and the rotation
+# fraction that signals an unstable priority model / too-thin niche.
+_H7_MIN_AUDITS = 2
+_H7_CHURN_FRACTION = 0.50
+
+# H8: a niche with more than this many followed markets whose standing decisions
+# are older than this many days (unresolved, never refreshed) signals the refresh
+# logic is too conservative.
+_H8_STALE_DAYS = 7
+_H8_MIN_STALE = 5
+
+
+def _h7_startup_portfolio_churn(memory) -> list[Suggestion]:
+    """If recent startup rituals have rotated >50% of the followed portfolio,
+    the priority model is unstable or the niches lack enough good markets.
+    Niche-agnostic: reads the startup_audits step-3 portfolio actions only."""
+    try:
+        audits = memory.get_startup_audits(limit=5)
+    except Exception:  # noqa: BLE001 — heuristic is best-effort
+        return []
+    fractions: list[float] = []
+    for a in audits:
+        portfolio = a.get("step_3_portfolio") or {}
+        kept = len(portfolio.get("kept", []) or [])
+        rotated = (len(portfolio.get("unfollowed", []) or [])
+                   + len(portfolio.get("added", []) or []))
+        total = kept + rotated
+        if total <= 0:
+            continue
+        fractions.append(rotated / total)
+    if len(fractions) < _H7_MIN_AUDITS:
+        return []
+    avg = sum(fractions) / len(fractions)
+    if avg < _H7_CHURN_FRACTION:
+        return []
+    return [Suggestion.create(
+        category="architecture", severity=3,
+        title="startup rituals rotate most of the followed portfolio",
+        description=(
+            f"Across the last {len(fractions)} startup rituals, an average of "
+            f"{avg:.0%} of the followed portfolio was rotated (dropped or newly "
+            "added) each wake-up. That much churn suggests the priority model is "
+            "unstable between runs, or the niches don't have enough consistently "
+            "good markets to follow."),
+        evidence_summary=(f"avg startup rotation fraction {avg:.0%} over "
+                          f"{len(fractions)} rituals (>= {_H7_CHURN_FRACTION:.0%})."),
+        suggested_action=(
+            "Inspect discovery/market_prioritizer scoring stability and the "
+            "per-niche max_predictions_per_cycle; if a niche genuinely lacks "
+            "good markets, an honestly-empty followed list is fine."),
+        affected_module="discovery/market_prioritizer.py")]
+
+
+def _h8_stale_decisions(memory) -> list[Suggestion]:
+    """A niche with >5 followed markets whose standing decisions are >7 days old
+    (unresolved, never refreshed) signals the refresh logic is too conservative.
+    Niche-agnostic: iterates the niches memory has seen and reads decisions."""
+    out: list[Suggestion] = []
+    try:
+        niches = (memory.get_known_niches()
+                  if hasattr(memory, "get_known_niches") else [])
+    except Exception:  # noqa: BLE001
+        niches = []
+    if not niches:
+        niches = ["chess", "cs2"]
+    cutoff = time.time() - _H8_STALE_DAYS * 86400.0
+    for niche in niches:
+        try:
+            followed = memory.get_followed_markets(niche)
+        except Exception:  # noqa: BLE001
+            continue
+        stale_ids: list[str] = []
+        for row in followed:
+            mid = row.get("market_id")
+            if not mid:
+                continue
+            try:
+                decision = memory.get_latest_decision(mid)
+            except Exception:  # noqa: BLE001
+                decision = None
+            if not decision or decision.get("resolved_at"):
+                continue
+            age = _decision_epoch(decision.get("decided_at"))
+            if age is not None and age < cutoff:
+                stale_ids.append(mid)
+        if len(stale_ids) <= _H8_MIN_STALE:
+            continue
+        out.append(Suggestion.create(
+            category="config", severity=2,
+            title=f"{niche} has stale standing decisions never refreshed",
+            description=(
+                f"{len(stale_ids)} followed {niche} markets carry an unresolved "
+                f"standing decision older than {_H8_STALE_DAYS} days that has "
+                "never been refreshed. Either the markets aren't resolving, or "
+                "the decision-refresh cadence is too conservative to keep the "
+                "bot's committed calls current as new information arrives."),
+            evidence_markets=stale_ids[:5],
+            evidence_summary=(f"{len(stale_ids)} {niche} standing decisions older "
+                              f"than {_H8_STALE_DAYS}d, unrefreshed."),
+            suggested_action=(
+                "Review engine/decision_maker refresh triggers (refresh delta / "
+                "steady-state hours) and confirm these markets actually resolve."),
+            affected_niche=niche,
+            affected_module="engine/decision_maker.py"))
+    return out
+
+
+def _decision_epoch(decided_at) -> float | None:
+    """Epoch of an ISO ``%Y-%m-%dT%H:%M:%SZ`` decision timestamp, or None."""
+    if not decided_at:
+        return None
+    try:
+        epoch = time.mktime(time.strptime(str(decided_at), "%Y-%m-%dT%H:%M:%SZ"))
+        return epoch - time.timezone
+    except (ValueError, TypeError):
+        return None
 
 
 def _h5_ai_raising_hand(recent: list[dict], now: float) -> list[Suggestion]:

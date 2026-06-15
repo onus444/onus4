@@ -64,6 +64,34 @@ class PrioritizedMarket:
     reasoning: str          # one line: "data 1.00 · time 1.00 · vol 0.30 · ..."
 
 
+@dataclass
+class ScoredMarket:
+    """The minimal, niche-agnostic score view the startup reassessment and the
+    mid-session rotation reason over. A flat dataclass (not a full
+    PrioritizedMarket) so callers — and tests — never need a DiscoveredMarket."""
+    market_id: str
+    score: float
+    market_type: object = None   # a MarketType, or None
+    closes_at: str = ""
+    title: str = ""
+
+    @classmethod
+    def from_prioritized(cls, pm: "PrioritizedMarket", niche=None
+                         ) -> "ScoredMarket":
+        m = pm.market
+        market_type = None
+        fn = getattr(niche, "classify_market_type", None)
+        if callable(fn):
+            try:
+                market_type = fn(getattr(m, "series_ticker", "") or "", m)
+            except Exception:  # noqa: BLE001 — classification is best-effort
+                market_type = None
+        return cls(market_id=getattr(m, "market_id", ""), score=pm.score,
+                   market_type=market_type,
+                   closes_at=getattr(m, "closes_at", "") or "",
+                   title=getattr(m, "title", "") or "")
+
+
 class MarketPrioritizer:
     """Ranks discovered markets by research-ability. Only the top-N per niche
     get the full prediction pipeline; the rest are tracked but not predicted on."""
@@ -244,6 +272,123 @@ class MarketPrioritizer:
         if mt is not None:
             bits.append(f"type {mt.value}×{mult:.1f}")
         return " · ".join(bits)
+
+
+class PortfolioRotation:
+    """Manages mid-session portfolio rotation (Sprint 11 §C).
+
+    The followed list has a fixed max-N (enforced by the prioritizer). A new
+    high-scoring market can DISPLACE an existing follow when its score exceeds
+    the LOWEST displaceable follow's score by at least ``displacement_margin``.
+
+    Purely score-based and niche-agnostic: it takes the niche NAME only to scope
+    the followed list, and never branches on which niche it is. Constraints honor
+    the bot's commitments — a market with a recent unresolved standing decision,
+    or one closing soon, is never displaced — and at most
+    ``rotation_per_cycle_max`` displacements happen per niche per scan cycle.
+    """
+
+    def __init__(self, memory, config) -> None:
+        self.memory = memory
+        self.displacement_margin = cfg_get(
+            config, "rotation_displacement_margin", 0.10)
+        self.protected_decision_hours = cfg_get(
+            config, "rotation_protected_decision_hours", 24)
+        self.protected_closing_hours = cfg_get(
+            config, "rotation_protected_closing_hours", 24)
+        self.per_cycle_max = cfg_get(config, "rotation_per_cycle_max", 2)
+        # niche -> displacements already done this scan cycle.
+        self._done_this_cycle: dict[str, int] = {}
+
+    def start_cycle(self) -> None:
+        """Reset the per-cycle displacement budget (called once per scan cycle)."""
+        self._done_this_cycle = {}
+
+    def consider_displacement(self, niche: str, candidate,
+                              now: Optional[float] = None) -> Optional[dict]:
+        """Decide whether ``candidate`` (a ScoredMarket-like object exposing
+        ``market_id`` and ``score``) should displace an existing follow. On
+        displacement it persists the swap (+ a rotation row) and returns a dict
+        describing it; otherwise returns None."""
+        now = now if now is not None else time.time()
+        if self._done_this_cycle.get(niche, 0) >= self.per_cycle_max:
+            return None
+        try:
+            followed = self.memory.get_followed_markets(niche)
+        except Exception:  # noqa: BLE001
+            return None
+        cand_id = getattr(candidate, "market_id", None)
+        if not cand_id:
+            return None
+        if any(r.get("market_id") == cand_id for r in followed):
+            return None
+
+        # The lowest-scoring follow we're allowed to drop.
+        displaceable: list[tuple] = []
+        for r in followed:
+            mid = r.get("market_id")
+            score = r.get("priority_score")
+            if not mid or score is None:
+                continue
+            if self._is_protected(mid, r, now):
+                continue
+            displaceable.append((float(score), mid, r))
+        if not displaceable:
+            return None
+        displaceable.sort(key=lambda t: t[0])
+        low_score, low_mid, low_row = displaceable[0]
+        if float(candidate.score) - low_score < self.displacement_margin:
+            return None
+
+        rationale = (f"{cand_id} (score {float(candidate.score):.2f}) displaced "
+                     f"{low_mid} (score {low_score:.2f}) — margin "
+                     f">= {self.displacement_margin:.2f}")
+        self.memory.mark_unfollowed(low_mid, f"displaced by {cand_id} (rotation)")
+        self.memory.mark_following(cand_id, niche,
+                                   f"displaced {low_mid} (rotation)")
+        try:
+            self.memory.record_portfolio_rotation(
+                niche=niche, dropped_market_id=low_mid,
+                dropped_market_score=low_score, added_market_id=cand_id,
+                added_market_score=float(candidate.score), rationale=rationale,
+                origin="mid_session")
+        except Exception:  # noqa: BLE001 — rotation logging is best-effort
+            log.debug("rotation: record failed", exc_info=True)
+        self._done_this_cycle[niche] = self._done_this_cycle.get(niche, 0) + 1
+        return {"niche": niche, "dropped_market_id": low_mid,
+                "dropped_score": low_score, "added_market_id": cand_id,
+                "added_score": float(candidate.score), "rationale": rationale,
+                "dropped_closes_at": low_row.get("closes_at"),
+                "added_closes_at": getattr(candidate, "closes_at", "")}
+
+    def _is_protected(self, market_id: str, row: dict, now: float) -> bool:
+        """A follow is protected from displacement when it carries a recent
+        unresolved standing decision (we committed to it; honor that) or closes
+        within the protected window (too late to be worth dropping)."""
+        try:
+            decision = self.memory.get_latest_decision(market_id)
+        except Exception:  # noqa: BLE001
+            decision = None
+        if decision and decision.get("resolved_at") is None:
+            age = _decision_age_hours(decision.get("decided_at"))
+            if age is not None and age < self.protected_decision_hours:
+                return True
+        hours = _hours_to_close(row.get("closes_at", ""), now)
+        if hours is not None and hours < self.protected_closing_hours:
+            return True
+        return False
+
+
+def _decision_age_hours(decided_at) -> Optional[float]:
+    """Hours since an ISO ``%Y-%m-%dT%H:%M:%SZ`` decision timestamp, or None."""
+    if not decided_at:
+        return None
+    try:
+        epoch = time.mktime(time.strptime(str(decided_at), "%Y-%m-%dT%H:%M:%SZ"))
+        epoch -= time.timezone
+    except (ValueError, TypeError):
+        return None
+    return max(0.0, (time.time() - epoch) / 3600.0)
 
 
 def _hours_to_close(closes_at, now: float) -> Optional[float]:

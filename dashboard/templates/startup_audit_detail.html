@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}Startup #{{ startup_id }}{% endblock %}
+{% block content %}
+
+{% if not audit %}
+  <div class="empty">
+    <div class="big">Startup ritual not found</div>
+    <div>No record of startup <span class="mono">#{{ startup_id }}</span>.</div>
+    <div style="margin-top:.6rem;"><a class="link" href="/startup-audits">← startup audits</a></div>
+  </div>
+{% else %}
+
+<div style="display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:.6rem;">
+  <h1 style="font-size:1.4rem; font-weight:700;">Startup ritual #{{ startup_id }}</h1>
+  <a href="/startup-audits" class="link muted-note">← all startup audits</a>
+</div>
+<div class="muted-note" style="margin:.3rem 0 1rem;">
+  Started {{ audit.started_at | relative }} ·
+  completed in {{ '%.1fs' | format(audit.duration_seconds or 0) }} ·
+  pid {{ audit.process_pid or '—' }}
+</div>
+
+{% set cap = audit.step_1_capabilities %}
+{% set portfolio = audit.step_3_portfolio %}
+{% set decisions = audit.step_4_decisions %}
+
+{# ---- Step 1: capability census + deltas ---- #}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">1 · Capability census</div>
+  <div class="muted-note">{{ cap.summary or 'no census recorded' }}</div>
+  {% set credits = cap.current.anthropic_credits_available if cap.current else none %}
+  {% if credits and credits.status == 'exhausted' %}
+    <div class="resolution-banner verdict-wrong" style="margin-top:.6rem; padding:.5rem .7rem; border-radius:6px; background:var(--surface-2);">
+      🛑 Anthropic credits EXHAUSTED at this startup — predictions ran quant-only.
+    </div>
+  {% endif %}
+  <div style="display:grid; grid-template-columns:1fr 1fr; gap:1rem; margin-top:.7rem;" class="grid-collapse">
+    <div>
+      <div class="kv-label">Gained ({{ cap.deltas_added | length }})</div>
+      {% if cap.deltas_added %}<ul class="mono" style="margin:.3rem 0;">{% for d in cap.deltas_added %}<li class="text-good">+ {{ d }}</li>{% endfor %}</ul>
+      {% else %}<div class="muted-note">none</div>{% endif %}
+    </div>
+    <div>
+      <div class="kv-label">Lost ({{ cap.deltas_removed | length }})</div>
+      {% if cap.deltas_removed %}<ul class="mono" style="margin:.3rem 0;">{% for d in cap.deltas_removed %}<li class="text-bad">− {{ d }}</li>{% endfor %}</ul>
+      {% else %}<div class="muted-note">none</div>{% endif %}
+    </div>
+  </div>
+</div>
+
+{# ---- Step 2: data source health ---- #}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">2 · Data source health</div>
+  {% if audit.step_2_data_sources %}
+    <table class="data"><thead><tr><th>Source</th><th>Status</th><th data-num>Latency</th></tr></thead>
+      <tbody>
+        {% for name, h in audit.step_2_data_sources.items() %}
+          {% if h is mapping %}
+          <tr>
+            <td class="mono">{{ name }}</td>
+            <td>{% if h.status == 'healthy' %}<span class="text-good">healthy</span>
+                {% elif h.status == 'degraded' %}<span class="text-bad">degraded</span>
+                {% else %}<span class="text-bad">{{ h.status }}</span>{% endif %}</td>
+            <td class="mono">{% if h.latency_ms is defined %}{{ h.latency_ms }} ms{% else %}—{% endif %}</td>
+          </tr>
+          {% endif %}
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}<div class="muted-note">no health check recorded</div>{% endif %}
+</div>
+
+{# ---- Step 3: portfolio reassessment ---- #}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">3 · Portfolio reassessment</div>
+  <div class="muted-note">
+    kept {{ portfolio.kept | length }} · unfollowed {{ portfolio.unfollowed | length }} · added {{ portfolio.added | length }}
+  </div>
+  {% if portfolio.unfollowed %}
+    <div class="kv-label" style="margin-top:.6rem;">Dropped</div>
+    <ul class="mono" style="margin:.3rem 0;">{% for u in portfolio.unfollowed %}<li class="text-bad">− <a class="link" href="/predictions/{{ u.market_id }}">{{ u.market_id }}</a> ({{ u.reason }})</li>{% endfor %}</ul>
+  {% endif %}
+  {% if portfolio.added %}
+    <div class="kv-label" style="margin-top:.6rem;">Added</div>
+    <ul class="mono" style="margin:.3rem 0;">{% for a in portfolio.added %}<li class="text-good">+ <a class="link" href="/predictions/{{ a.market_id }}">{{ a.market_id }}</a> (score {{ '%.2f' | format(a.score or 0) }})</li>{% endfor %}</ul>
+  {% endif %}
+</div>
+
+{# ---- Step 4: definitive decisions ---- #}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">4 · Definitive decisions</div>
+  <div class="muted-note">made {{ decisions.decisions_made | length }} · skipped {{ decisions.decisions_skipped | length }}</div>
+  {% if decisions.decisions_made %}
+    <table class="data" style="margin-top:.5rem;"><thead><tr><th>Market</th><th>Call</th><th data-num>Prob</th></tr></thead>
+      <tbody>
+        {% for d in decisions.decisions_made %}
+          <tr onclick="location.href='/predictions/{{ d.market_id }}'" style="cursor:pointer;">
+            <td class="mono">{{ d.market_id }}</td>
+            <td><span class="badge {{ 'badge-paper' if d.direction == 'YES' else 'badge-live' }}">{{ d.direction }}</span></td>
+            <td class="mono">{{ d.probability | pct }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+</div>
+
+{# ---- Step 5: auditor priming ---- #}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">5 · Auditor priming</div>
+  <div class="muted-note">status: {{ audit.step_5_audit_prime.status or '—' }}</div>
+</div>
+
+{% endif %}
+{% endblock %}

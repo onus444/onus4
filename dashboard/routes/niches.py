@@ -16,6 +16,11 @@ router = APIRouter()
 def _niche_payload(request: Request, name: str) -> dict:
     c = ctx.cfg(request)
     watching = mem.get_active_predictions(c.memory_path, name, status="all")
+    # Sprint 11: attach each market's standing decision (its current
+    # authoritative call) so the Followed tab can show a DECISION column.
+    standing = mem.get_standing_decisions_by_market(c.memory_path, name)
+    for row in watching:
+        row["standing_decision"] = standing.get(row.get("market_id"))
     followed = [m for m in watching if m.get("following")]
     settled = mem.get_settled_markets(c.memory_path, name, limit=60)
     # Sprint 10 §A: the Settled tab also shows the bot's resolved decisions —

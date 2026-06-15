@@ -22,6 +22,13 @@
     {% elif m.decision == 'PASS' %}<span class="chip chip-pass" title="{{ m.pass_reason }}">PASS</span>
     {% else %}<span class="text-muted">—</span>{% endif %}
   </td>
+  <td data-sort="{{ m.standing_decision.probability if m.standing_decision else 0 }}">
+    {% if m.standing_decision %}
+      <span class="badge {{ 'badge-paper' if m.standing_decision.direction == 'YES' else 'badge-live' }}"
+            title="standing decision committed {{ m.standing_decision.decided_at | relative }}">{{ m.standing_decision.direction }}</span>
+      <span class="mono">{{ m.standing_decision.probability | prob }}</span>
+    {% else %}<span class="text-muted">—</span>{% endif %}
+  </td>
   <td class="text-muted" data-sort="{{ m.predicted_at }}">{{ m.predicted_at | relative }}</td>
   <td class="text-right">
     {% if m.kalshi_url %}

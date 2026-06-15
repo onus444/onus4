@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Startup audits{% endblock %}
+{% block content %}
+
+<div style="display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:.6rem;">
+  <h1 style="font-size:1.4rem; font-weight:700;">Startup audits</h1>
+  <a href="/" class="link muted-note">← home</a>
+</div>
+<div class="muted-note" style="margin:.3rem 0 1rem;">
+  Every deliberate wake-up sequence the bot has run. Each row is one process start:
+  capability census, data-source health, portfolio reassessment, definitive
+  decisions, auditor priming. Patterns over time become visible here.
+</div>
+
+<div class="card">
+  {% if audits %}
+    <table class="data" data-sortable>
+      <thead>
+        <tr>
+          <th>Started</th><th data-num>Duration</th>
+          <th data-num>Decisions</th><th data-num>Rotated</th>
+          <th data-num>Caps ±</th><th>Mode</th><th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for a in audits %}
+          <tr onclick="location.href='/startup-audits/{{ a.startup_id }}'" style="cursor:pointer;">
+            <td class="text-muted" data-sort="{{ a.started_at }}">{{ a.started_at | relative }}</td>
+            <td class="mono" data-sort="{{ a.duration_seconds or 0 }}">{{ '%.1fs' | format(a.duration_seconds or 0) }}</td>
+            <td class="mono">{{ a.decisions_made }}{% if a.decisions_skipped %} <span class="text-muted">(+{{ a.decisions_skipped }} skip)</span>{% endif %}</td>
+            <td class="mono">{{ a.unfollowed + a.added }}</td>
+            <td class="mono">
+              {% if a.deltas_added %}<span class="text-good">+{{ a.deltas_added }}</span>{% endif %}
+              {% if a.deltas_removed %}<span class="text-bad">−{{ a.deltas_removed }}</span>{% endif %}
+              {% if not a.deltas_added and not a.deltas_removed %}<span class="text-muted">0</span>{% endif %}
+            </td>
+            <td>{{ a.step_1_capabilities.current.mode if a.step_1_capabilities.current else '—' }}</td>
+            <td class="text-right"><span class="link">view →</span></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <div class="empty">
+      <div class="big">No startup rituals recorded yet</div>
+      <div>This populates the first time the bot runs <span class="mono">python cli.py run</span>.</div>
+    </div>
+  {% endif %}
+</div>
+
+{% endblock %}

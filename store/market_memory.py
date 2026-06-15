@@ -1359,8 +1359,14 @@ class MarketMemory:
         web_search_calls: Optional[list] = None,
         data_wishlist: Optional[list] = None,
         market_state: Optional[dict] = None,
+        origin: str = "scheduled",
     ) -> int:
-        """Insert an immutable decision snapshot; returns its decision_id."""
+        """Insert an immutable decision snapshot; returns its decision_id.
+
+        ``origin`` (Sprint 11) records what triggered the snapshot
+        ('startup_ritual' | 'scheduled' | 'rotation_trigger' | 'auditor_trigger'
+        | 'manual') so the dashboard can badge a standing decision and the
+        refresh cadence can treat a fresh startup decision specially."""
         with self._lock:
             cur = self._conn.execute(
                 "INSERT INTO market_decisions "
@@ -1368,8 +1374,8 @@ class MarketMemory:
                 "confidence, confidence_components_json, quant_prob, quant_model, "
                 "ai_adjusted_prob, ai_confidence, ai_reasoning, evidence_used_json, "
                 "web_search_calls_json, data_wishlist_json, "
-                "market_state_at_decision_json) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "market_state_at_decision_json, origin) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (market_id, niche, _now_iso(), direction, float(probability),
                  float(confidence),
                  json.dumps(confidence_components or {}, default=str),
@@ -1377,7 +1383,8 @@ class MarketMemory:
                  ai_reasoning, json.dumps(list(evidence_used or []), default=str),
                  json.dumps(list(web_search_calls or []), default=str),
                  json.dumps(list(data_wishlist or []), default=str),
-                 json.dumps(market_state or {}, default=str)))
+                 json.dumps(market_state or {}, default=str),
+                 str(origin or "scheduled")))
             self._conn.commit()
             return int(cur.lastrowid)
 
@@ -1509,6 +1516,166 @@ class MarketMemory:
             "WHERE mp.niche=? AND LOWER(d.metadata_json) LIKE ?",
             (niche, f"%{subject.lower()}%"))
         return int(rows[0]["n"]) if rows else 0
+
+    # ============================================================ Sprint 11
+    # The startup ritual + portfolio-management persistence. A startup audit is
+    # the record of one deliberate wake-up sequence; a capability snapshot lets
+    # deltas be computed across runs; a portfolio rotation is one follow/unfollow
+    # churn event (startup reassessment or mid-session displacement). The store
+    # stays ignorant of what a ritual *means* — it persists plain dicts/values.
+    def save_startup_audit(self, record) -> int:
+        """Persist a StartupAuditRecord (duck-typed: any object exposing the
+        startup-audit fields). Returns the new startup_id and stamps it on the
+        record so the caller can associate snapshots/decisions with it."""
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO startup_audits "
+                "(started_at, completed_at, duration_seconds, "
+                "step_1_capabilities_json, step_2_data_sources_json, "
+                "step_3_portfolio_json, step_4_decisions_json, "
+                "step_5_audit_prime_json, process_pid, notes) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (getattr(record, "started_at", "") or _now_iso(),
+                 getattr(record, "completed_at", None),
+                 getattr(record, "duration_seconds", None),
+                 json.dumps(getattr(record, "step_1_capabilities", {}) or {},
+                            default=str),
+                 json.dumps(getattr(record, "step_2_data_sources", {}) or {},
+                            default=str),
+                 json.dumps(getattr(record, "step_3_portfolio", {}) or {},
+                            default=str),
+                 json.dumps(getattr(record, "step_4_decisions", {}) or {},
+                            default=str),
+                 json.dumps(getattr(record, "step_5_audit_prime", {}) or {},
+                            default=str),
+                 getattr(record, "process_pid", None),
+                 getattr(record, "notes", "") or ""))
+            self._conn.commit()
+            startup_id = int(cur.lastrowid)
+        try:
+            record.startup_id = startup_id
+        except Exception:  # noqa: BLE001 — record may be read-only; best-effort
+            pass
+        return startup_id
+
+    @staticmethod
+    def _startup_audit_row(r: sqlite3.Row) -> dict:
+        d = dict(r)
+        for raw, key in (("step_1_capabilities_json", "step_1_capabilities"),
+                         ("step_2_data_sources_json", "step_2_data_sources"),
+                         ("step_3_portfolio_json", "step_3_portfolio"),
+                         ("step_4_decisions_json", "step_4_decisions"),
+                         ("step_5_audit_prime_json", "step_5_audit_prime")):
+            try:
+                d[key] = json.loads(d.get(raw) or "{}")
+            except (json.JSONDecodeError, ValueError):
+                d[key] = {}
+        return d
+
+    def get_startup_audits(self, limit: int = 50) -> list[dict]:
+        """Every startup ritual the bot has run, newest first."""
+        rows = self._query(
+            "SELECT * FROM startup_audits ORDER BY startup_id DESC LIMIT ?",
+            (int(max(1, limit)),))
+        return [self._startup_audit_row(r) for r in rows]
+
+    def get_startup_audit(self, startup_id: int) -> Optional[dict]:
+        rows = self._query(
+            "SELECT * FROM startup_audits WHERE startup_id=? LIMIT 1",
+            (int(startup_id),))
+        return self._startup_audit_row(rows[0]) if rows else None
+
+    def get_latest_startup_audit(self) -> Optional[dict]:
+        rows = self._query(
+            "SELECT * FROM startup_audits ORDER BY startup_id DESC LIMIT 1")
+        return self._startup_audit_row(rows[0]) if rows else None
+
+    def save_capability_snapshot(self, snapshot: dict,
+                                 associated_startup_id: Optional[int] = None,
+                                 associated_shutdown_id: Optional[int] = None
+                                 ) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO capability_snapshots "
+                "(taken_at, snapshot_json, associated_startup_id, "
+                "associated_shutdown_id) VALUES (?,?,?,?)",
+                (_now_iso(), json.dumps(snapshot or {}, default=str),
+                 associated_startup_id, associated_shutdown_id))
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def get_last_shutdown_capability_snapshot(self) -> Optional[dict]:
+        """The most recent capability snapshot, whatever stamped it (start or
+        shutdown). The startup census diffs against this to find deltas — None
+        on the very first run (no prior snapshot)."""
+        rows = self._query(
+            "SELECT snapshot_json FROM capability_snapshots "
+            "ORDER BY snapshot_id DESC LIMIT 1")
+        if not rows:
+            return None
+        try:
+            return json.loads(rows[0]["snapshot_json"] or "{}")
+        except (json.JSONDecodeError, ValueError):
+            return None
+
+    def list_capabilities_added(self) -> list[str]:
+        """Every capability marked online (``name (niche)``) — the census's
+        'capabilities_marked_added' inventory line."""
+        rows = self._query(
+            "SELECT name, niche FROM capabilities ORDER BY added_at DESC")
+        return [f"{r['name']} ({r['niche']})" for r in rows]
+
+    def record_portfolio_rotation(self, niche: str,
+                                  dropped_market_id: Optional[str],
+                                  dropped_market_score: Optional[float],
+                                  added_market_id: Optional[str],
+                                  added_market_score: Optional[float],
+                                  rationale: str = "",
+                                  origin: str = "mid_session") -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO portfolio_rotations "
+                "(occurred_at, niche, dropped_market_id, dropped_market_score, "
+                "added_market_id, added_market_score, rationale, origin) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (_now_iso(), niche, dropped_market_id, dropped_market_score,
+                 added_market_id, added_market_score, str(rationale)[:500],
+                 origin))
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def get_portfolio_rotations(self, niche: Optional[str] = None,
+                                limit: int = 100) -> list[dict]:
+        sql = "SELECT * FROM portfolio_rotations"
+        params: list = []
+        if niche:
+            sql += " WHERE niche=?"
+            params.append(niche)
+        sql += " ORDER BY occurred_at DESC, rotation_id DESC LIMIT ?"
+        params.append(int(max(1, limit)))
+        return [dict(r) for r in self._query(sql, tuple(params))]
+
+    def recent_high_severity_suggestion_market_ids(
+        self, hours: float = 1.0, min_severity: int = 4,
+    ) -> set:
+        """Markets cited as evidence by an OPEN, high-severity suggestion seen in
+        the last ``hours`` — the auditor-triggered decision-refresh signal
+        (Sprint 11 §D). Niche-agnostic; reads only the suggestions table."""
+        cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                               time.gmtime(time.time() - hours * 3600.0))
+        rows = self._query(
+            "SELECT evidence_markets_json FROM improvement_suggestions "
+            "WHERE status IN ('open','in_progress') AND severity>=? "
+            "AND last_seen_at >= ?", (int(min_severity), cutoff))
+        out: set = set()
+        for r in rows:
+            try:
+                for m in json.loads(r["evidence_markets_json"] or "[]"):
+                    if m:
+                        out.add(str(m))
+            except (json.JSONDecodeError, ValueError):
+                continue
+        return out
 
     # --------------------------------------------------------------- helpers
     @staticmethod

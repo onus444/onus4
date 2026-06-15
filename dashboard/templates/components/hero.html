@@ -44,6 +44,17 @@
       {% else %}nominal{% endif %}
     </span>
   </div>
+  {% if hero.startup %}
+  <div class="hero-item">
+    <span class="kv-label">Startup</span>
+    <span class="v">
+      <a class="link" href="/startup-audits/{{ hero.startup.startup_id }}"
+         title="{{ hero.startup.summary }}">
+        {{ hero.startup.started_at | relative }}</a>
+      <span class="muted-note">· {{ hero.startup.summary }}</span>
+    </span>
+  </div>
+  {% endif %}
   <div class="hero-item" style="margin-left:auto;">
     <span class="kv-label">Orchestrator pulse</span>
     <span class="v">

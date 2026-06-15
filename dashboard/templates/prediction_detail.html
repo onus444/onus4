@@ -45,6 +45,40 @@
   <a class="link muted-note" href="/niche/{{ market.niche }}">← {{ market.niche }}</a>
 </div>
 
+{# ---- STANDING DECISION (Sprint 11): the bot's authoritative call ---- #}
+{% if standing_decision %}
+{% set d = standing_decision %}
+<div class="card standing-decision-panel" style="margin-top:1rem; border-color: var(--{{ 'good' if d.correct else ('bad' if d.correct is false else 'info') }});">
+  <div class="section-title">Standing decision</div>
+  <div class="standing-decision-header" style="display:flex; align-items:center; gap:.8rem; flex-wrap:wrap;">
+    <span class="badge {{ 'badge-paper' if d.direction == 'YES' else 'badge-live' }}" style="font-size:1.1rem;">{{ d.direction }}</span>
+    <span class="kv-value">{{ d.probability | pct }}</span>
+    <span class="muted-note">conf {{ d.confidence | prob }}</span>
+    {% if d.origin == 'startup_ritual' %}<span class="chip" title="committed during the startup ritual">startup</span>
+    {% elif d.origin == 'scheduled' %}<span class="chip" title="6-hourly refresh">6h-refresh</span>
+    {% elif d.origin == 'rotation_trigger' %}<span class="chip">rotation</span>
+    {% elif d.origin == 'auditor_trigger' %}<span class="chip">auditor</span>
+    {% elif d.origin %}<span class="chip">{{ d.origin }}</span>{% endif %}
+  </div>
+  <div class="standing-decision-context muted-note" style="margin-top:.35rem;">
+    Committed {{ d.decided_at | relative }}
+  </div>
+  {% if d.ai_reasoning %}
+    <div class="standing-decision-reasoning" style="margin-top:.6rem;">{{ d.ai_reasoning }}</div>
+  {% endif %}
+  {% if d.resolved_at %}
+    <div class="resolution-banner verdict-{{ 'correct' if d.correct else 'wrong' }}"
+         style="margin-top:.7rem; padding:.5rem .7rem; border-radius:6px; background:var(--surface-2);">
+      Resolved {{ d.resolved_at | relative }}: outcome was {{ d.resolved_outcome }}.
+      Bot was {{ '✅ correct' if d.correct else '❌ wrong' }}.
+      {% if d.brier_contribution is not none %}Brier contribution: {{ '%.3f' | format(d.brier_contribution) }}.{% endif %}
+    </div>
+  {% else %}
+    <div class="awaiting-banner" style="margin-top:.7rem;">⏳ awaiting market resolution</div>
+  {% endif %}
+</div>
+{% endif %}
+
 {# ---- Probability panel ---- #}
 <div style="display:grid; grid-template-columns:1fr 1.4fr; gap:1rem; margin-top:1rem;" class="grid-collapse">
   {{ confidence_breakdown(ledger_pred.get('confidence_components') if ledger_pred else none,

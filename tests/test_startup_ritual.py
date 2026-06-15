@@ -1,0 +1,115 @@
+"""Sprint 11 Part A: the startup ritual end-to-end (with stub collaborators).
+
+The ritual is built with injected closures so it can be exercised without the
+whole orchestrator — all five steps run, each step's error is contained, the
+record is persisted, and the total duration is capped.
+"""
+
+import pytest
+
+from config.global_config import GlobalConfig
+from core.startup_ritual import StartupRitual
+from discovery.market_discovery import DiscoveredMarket
+from discovery.market_prioritizer import ScoredMarket
+from engine.decision_maker import DecisionMaker
+from niches.base import MarketType
+from store.market_memory import MarketMemory
+
+
+@pytest.fixture
+def memory(tmp_path):
+    mem = MarketMemory(str(tmp_path / "mem.sqlite"))
+    yield mem
+    mem.close()
+
+
+@pytest.fixture
+def config():
+    cfg = GlobalConfig()
+    cfg.ai_enabled = False
+    return cfg
+
+
+def _follow(memory, market_id="KX-1", niche="chess"):
+    memory.upsert_market(DiscoveredMarket(
+        market_id=market_id, event_ticker="E", series_ticker="KXCHESS",
+        title="A vs B", niche=niche,
+        metadata={"player_a": "A", "market_type": "match_winner"}))
+    memory.mark_following(market_id, niche, "followed")
+
+
+def _build(memory, config, *, census=None, health=None, pool=None,
+           predict=None, audit=None, niches=None):
+    return StartupRitual(
+        memory=memory, decision_maker=DecisionMaker(memory, config),
+        niches=niches if niches is not None else {"chess": object()},
+        config=config,
+        census_fn=census or (lambda: {"niches": ["chess"], "data_sources": []}),
+        health_fn=health or (lambda: {}),
+        pool_fn=pool or (lambda n: []),
+        predict_view_fn=predict or (lambda row, niche: None),
+        audit_prime_fn=audit or (lambda: {"status": "queued"}))
+
+
+def test_all_five_steps_run_and_record_persisted(memory, config):
+    _follow(memory, "KX-1")
+    pool = [ScoredMarket("KX-1", 0.6, MarketType.HEAD_TO_HEAD)]
+    view = {"market_id": "KX-1", "niche": "chess", "probability": 0.62,
+            "confidence": 0.3}
+    ritual = _build(memory, config,
+                    census=lambda: {"niches": ["chess"], "data_sources": ["x"],
+                                    "models_by_niche": {"chess": ["m"]}},
+                    pool=lambda n: pool,
+                    predict=lambda row, niche: view)
+    record = ritual.run()
+
+    assert record.startup_id is not None
+    assert record.step_1_capabilities.get("summary")
+    assert record.step_2_data_sources == {}
+    assert record.step_5_audit_prime == {"status": "queued"}
+    # The followed market got a startup decision.
+    made = record.step_4_decisions["decisions_made"]
+    assert [d["market_id"] for d in made] == ["KX-1"]
+    # Persisted and retrievable.
+    saved = memory.get_latest_startup_audit()
+    assert saved["startup_id"] == record.startup_id
+    assert saved["step_4_decisions"]["decisions_made"][0]["market_id"] == "KX-1"
+    # The decision itself carries origin='startup_ritual'.
+    decision = memory.get_latest_decision("KX-1")
+    assert decision["origin"] == "startup_ritual"
+
+
+def test_step_error_is_contained(memory, config):
+    """A step that raises is logged and recorded, but later steps still run."""
+    def boom():
+        raise RuntimeError("health probe exploded")
+
+    ritual = _build(memory, config, health=boom)
+    record = ritual.run()
+    assert "error" in record.step_2_data_sources
+    # Step 5 still ran despite step 2 blowing up.
+    assert record.step_5_audit_prime == {"status": "queued"}
+    assert record.completed_at is not None
+
+
+def test_duration_is_recorded_and_capped(memory, config):
+    config.startup_max_duration_seconds = 0     # cap immediately
+    ritual = _build(memory, config)
+    record = ritual.run()
+    assert isinstance(record.duration_seconds, float)
+    # With a 0s cap the ritual stops before step 1 and notes it.
+    assert "capped" in (record.notes or "")
+    assert record.step_1_capabilities == {}
+
+
+def test_reporter_receives_startup_audit(memory, config):
+    sent = {}
+
+    class _Rep:
+        def emit_startup_audit(self, record):
+            sent["record"] = record
+
+    ritual = _build(memory, config)
+    ritual.reporter = _Rep()
+    record = ritual.run()
+    assert sent["record"] is record

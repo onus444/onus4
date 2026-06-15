@@ -63,12 +63,32 @@ class DecisionMaker:
             return confidence >= min_conf
 
         probability = float(_get(latest_prediction, "probability", 0.5) or 0.5)
-        refresh_hours = cfg_get(self.config, "decision_refresh_hours", 24)
         refresh_delta = cfg_get(self.config, "decision_refresh_delta", 0.05)
         age_h = _age_hours(last.get("decided_at"))
+
+        # Sprint 11 §D: the first scheduled refresh AFTER a startup-committed
+        # decision comes sooner than the steady-state cadence, so a fresh session
+        # confirms its startup call promptly (4h vs 24h). A startup decision is a
+        # snapshot of the bot's best guess at boot; one early confirm is healthy.
+        if str(last.get("origin") or "") == "startup_ritual":
+            post_startup_hours = cfg_get(
+                self.config, "decision_refresh_initial_post_startup_hours", 4)
+            if age_h is not None and age_h >= post_startup_hours:
+                return True
+
+        # Steady state: re-snapshot at most every ``refresh_hours`` and only when
+        # the probability has actually moved by >= the refresh delta.
+        refresh_hours = cfg_get(
+            self.config, "decision_refresh_steady_state_hours",
+            cfg_get(self.config, "decision_refresh_hours", 24))
         if (age_h is not None and age_h >= refresh_hours
                 and abs(probability - float(last.get("probability", 0.5)))
                 >= refresh_delta):
+            return True
+
+        # The auditor surfaced a high-severity suggestion touching this market in
+        # the last hour — new context worth a fresh snapshot (Sprint 11 §D).
+        if self._auditor_flagged_recently(market_id):
             return True
 
         # Materially changed reasoning: the AI cites evidence the last decision
@@ -82,13 +102,28 @@ class DecisionMaker:
             return True
         return False
 
-    def commit_decision(self, market, prediction):
+    def _auditor_flagged_recently(self, market_id: str) -> bool:
+        """True when an open high-severity auditor suggestion cited this market
+        within the last hour. Best-effort — a store without the suggestions table
+        (older DB) simply never triggers this path."""
+        fn = getattr(self.memory, "recent_high_severity_suggestion_market_ids",
+                     None)
+        if not callable(fn):
+            return False
+        try:
+            return market_id in fn(hours=1.0, min_severity=4)
+        except Exception:  # noqa: BLE001 — refresh signal is best-effort
+            return False
+
+    def commit_decision(self, market, prediction, origin: str = "scheduled"):
         """Snapshot the current state into market_decisions. Returns the
         decision_id, or None when we abstain (confidence below the floor, or a
         declined prediction) — we never fake a call with nothing behind it.
 
-        The snapshot is immutable: never updated, only superseded by a future
-        decision on the same market."""
+        ``origin`` records what triggered the snapshot (Sprint 11): the scheduled
+        6-hourly committer passes the default 'scheduled'; the startup ritual
+        passes 'startup_ritual'. The snapshot is immutable: never updated, only
+        superseded by a future decision on the same market."""
         confidence = float(_get(prediction, "confidence", 0.0) or 0.0)
         decline = _get(prediction, "decline_reason", "")
         if decline or confidence < _ABSTAIN_CONFIDENCE:
@@ -115,6 +150,7 @@ class DecisionMaker:
             web_search_calls=_get(prediction, "web_search_calls", []),
             data_wishlist=_get(prediction, "data_wishlist", []),
             market_state=self._market_state(market, prediction),
+            origin=origin,
         )
 
     @staticmethod

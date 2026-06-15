@@ -161,6 +161,20 @@ def _rel_time(t: float | None) -> str:
     return fmt_relative(from_epoch(t))
 
 
+def _to_epoch(value) -> float | None:
+    """Normalize an ISO-UTC string or epoch number to a float epoch, or None."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    import datetime
+    try:
+        return datetime.datetime.fromisoformat(
+            str(value).replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
 class _WebhookClient:
     """One webhook URL: sliding-window rate limiter + priority sub-queues +
     daemon drain thread.
@@ -357,6 +371,8 @@ class DiscordReporter:
     EMIT_GUARDIAN = True
     EMIT_ERRORS = True
     EMIT_DAILY_SUMMARY = True
+    EMIT_STARTUP = True
+    EMIT_ROTATION = True
 
     def __init__(self, config) -> None:
         self.config = config
@@ -376,6 +392,8 @@ class DiscordReporter:
         self.EMIT_ERRORS = cfg_get(config, "discord_emit_errors", True)
         self.EMIT_DAILY_SUMMARY = cfg_get(config, "discord_emit_daily_summary",
                                           True)
+        self.EMIT_STARTUP = cfg_get(config, "discord_emit_startup", True)
+        self.EMIT_ROTATION = cfg_get(config, "discord_emit_rotation", True)
         self.system_webhook = (cfg_get(config, "discord_system_webhook", "")
                                or cfg_get(config, "discord_webhook_url", ""))
         self.niche_webhooks: dict = dict(
@@ -1170,6 +1188,80 @@ class DiscordReporter:
                                      for s in suggestions[:3]), False))
         self.send_to_system(self._embed("📅 onus4 — Daily Summary", fields, INFO),
                             priority=MessagePriority.LOW)
+
+    def emit_startup_audit(self, record) -> None:
+        """SYSTEM channel: one embed summarizing the startup ritual (Sprint 11).
+        Surfaces capability deltas, portfolio rotation, decisions committed, and
+        — prominently — an exhausted-credits warning so the operator knows the
+        moment the bot wakes up degraded."""
+        if not self.EMIT_STARTUP:
+            log.info("startup ritual complete in %.1fs — %s (suppressed from "
+                     "Discord)", getattr(record, "duration_seconds", 0.0) or 0.0,
+                     record.summary() if hasattr(record, "summary") else "")
+            return
+        step1 = getattr(record, "step_1_capabilities", {}) or {}
+        step3 = getattr(record, "step_3_portfolio", {}) or {}
+        step4 = getattr(record, "step_4_decisions", {}) or {}
+        added = step1.get("deltas_added", []) or []
+        removed = step1.get("deltas_removed", []) or []
+        current = step1.get("current", {}) or {}
+        credits = current.get("anthropic_credits_available") or {}
+        color = INFO
+        fields: list[tuple[str, str, bool]] = [
+            ("Duration",
+             f"{getattr(record, 'duration_seconds', 0.0) or 0.0:.1f}s", True),
+            ("Mode", str(current.get("mode", "?")), True),
+            ("Decisions committed",
+             str(len(step4.get("decisions_made", []) or [])), True),
+        ]
+        if isinstance(credits, dict) and credits.get("status") == "exhausted":
+            color = BAD
+            fields.append((
+                "🛑 Anthropic credits", "EXHAUSTED — predictions will run "
+                "quant-only until credits are restored", False))
+        if step1.get("summary"):
+            fields.append(("Capability census", step1["summary"], False))
+        if added:
+            fields.append(("🆕 Gained",
+                           "\n".join(f"• {d}" for d in added[:8]), False))
+        if removed:
+            color = WARN if color == INFO else color
+            fields.append(("⚠️ Lost",
+                           "\n".join(f"• {d}" for d in removed[:8]), False))
+        unfollowed = step3.get("unfollowed", []) or []
+        added_mkts = step3.get("added", []) or []
+        if unfollowed or added_mkts:
+            lines = [f"− {u.get('market_id')} ({u.get('reason', '')})"
+                     for u in unfollowed[:5]]
+            lines += [f"+ {a.get('market_id')} ({a.get('reason', '')})"
+                      for a in added_mkts[:5]]
+            fields.append(("Portfolio rotation", "\n".join(lines) or "—", False))
+        skipped = step4.get("decisions_skipped", []) or []
+        if skipped:
+            fields.append(("Decisions skipped", str(len(skipped)), True))
+        self.send_to_system(self._embed(
+            "🌅 onus4 — Startup ritual complete", fields, color),
+            priority=MessagePriority.HIGH)
+
+    def portfolio_rotation(self, niche: str, rotation: dict) -> None:
+        """NICHE channel: a mid-session displacement happened (Sprint 11 §C)."""
+        if not self.EMIT_ROTATION or not rotation:
+            return
+        dropped_closes = _rel_time(_to_epoch(rotation.get("dropped_closes_at")))
+        added_closes = _rel_time(_to_epoch(rotation.get("added_closes_at")))
+        fields = [
+            ("Dropped",
+             f"{rotation.get('dropped_market_id', '—')}\n"
+             f"(score {float(rotation.get('dropped_score', 0.0)):.2f}, "
+             f"closes {dropped_closes})", False),
+            ("Added",
+             f"{rotation.get('added_market_id', '—')}\n"
+             f"(score {float(rotation.get('added_score', 0.0)):.2f}, "
+             f"closes {added_closes})", False),
+        ]
+        self.send_to_niche(niche, self._embed(
+            f"🔄 Portfolio rotation ({niche})", fields, EDGE,
+            footer_niche=niche), priority=MessagePriority.NORMAL)
 
     def data_wishlist(self, niche: str, item: dict, market_id: str = "",
                       prediction_time: float | None = None) -> None:

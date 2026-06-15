@@ -110,6 +110,7 @@ def build_hero(request) -> dict:
         # No snapshot yet: anchor on the configured paper balance + realized P&L.
         bankroll = c.paper_starting_balance + led.realized_pnl(c.ledger_path)
     return {
+        "startup": _startup_indicator(c),
         "mode": snap.get("mode", "PAPER"),
         "venue": snap.get("venue", "paper"),
         "bankroll": bankroll,
@@ -124,6 +125,27 @@ def build_hero(request) -> dict:
         "pulse_dot": _pulse_dot(pulse_at),
         "llm_budget": snap.get("llm_budget", {}) or {},
         "has_snapshot": bool(snap),
+    }
+
+
+def _startup_indicator(c) -> dict | None:
+    """The home hero's STARTUP chip (Sprint 11): when the last ritual ran and a
+    compact 'N decisions made, M markets rotated' status. None until the first
+    ritual fires."""
+    audit = mem.get_latest_startup_audit(c.memory_path)
+    if not audit:
+        return None
+    step3 = audit.get("step_3_portfolio") or {}
+    step4 = audit.get("step_4_decisions") or {}
+    decisions = len(step4.get("decisions_made", []) or [])
+    rotated = (len(step3.get("unfollowed", []) or [])
+               + len(step3.get("added", []) or []))
+    return {
+        "startup_id": audit.get("startup_id"),
+        "started_at": audit.get("started_at"),
+        "decisions_made": decisions,
+        "markets_rotated": rotated,
+        "summary": f"{decisions} decisions made, {rotated} markets rotated",
     }
 
 
@@ -146,6 +168,9 @@ def build_niche_card(request, niche: str) -> dict:
         "sparkline": spark,
         "disabled": niche in (snap.get("disabled_niches", []) or []),
         "last_scan": last_scans.get(niche),
+        # Once the startup ritual has fired, an un-scanned niche reads "awaiting
+        # first scan" rather than "not scanned yet" (Sprint 11 §B).
+        "started_up": mem.get_latest_startup_audit(c.memory_path) is not None,
     }
 
 

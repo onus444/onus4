@@ -46,6 +46,9 @@ def prediction_detail(request: Request, market_id: str):
             }
 
     decisions = mem.get_decisions_for_market(c.memory_path, market_id)
+    # The standing decision (Sprint 11): the bot's current authoritative call,
+    # rendered prominently at the top of the page. Newest committed snapshot.
+    standing_decision = decisions[0] if decisions else None
     searches = mem.get_web_searches_for_market(c.memory_path, market_id)
 
     return ctx.render(request, "prediction_detail.html", {
@@ -62,5 +65,6 @@ def prediction_detail(request: Request, market_id: str):
         "subjects": subjects,
         "settlement": settlement,
         "decisions": decisions,
+        "standing_decision": standing_decision,
         "searches": searches,
     })

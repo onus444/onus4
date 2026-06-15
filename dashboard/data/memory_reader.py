@@ -378,6 +378,67 @@ def get_track_record(path: str) -> list[dict]:
     return out
 
 
+def get_standing_decision(path: str, market_id: str) -> Optional[dict]:
+    """The bot's CURRENT standing decision on a market (Sprint 11): the most
+    recent committed snapshot, resolved or not. None when none committed yet."""
+    rows = _q(path, "SELECT * FROM market_decisions WHERE market_id = ? "
+              "ORDER BY decided_at DESC, decision_id DESC LIMIT 1", (market_id,))
+    return _decision_dict(rows[0]) if rows else None
+
+
+def get_standing_decisions_by_market(path: str, niche: str) -> dict:
+    """Latest standing decision per market for a niche, keyed by market_id — the
+    Followed tab's DECISION column (Sprint 11). One pass: the newest decision per
+    market wins (rows arrive newest-first)."""
+    rows = _q(path, "SELECT * FROM market_decisions WHERE niche = ? "
+              "ORDER BY decided_at DESC, decision_id DESC", (niche,))
+    out: dict[str, dict] = {}
+    for r in rows:
+        mid = r["market_id"]
+        if mid not in out:
+            out[mid] = _decision_dict(r)
+    return out
+
+
+def _startup_audit_dict(row: sqlite3.Row) -> dict:
+    d = dict(row)
+    for raw, key in (("step_1_capabilities_json", "step_1_capabilities"),
+                     ("step_2_data_sources_json", "step_2_data_sources"),
+                     ("step_3_portfolio_json", "step_3_portfolio"),
+                     ("step_4_decisions_json", "step_4_decisions"),
+                     ("step_5_audit_prime_json", "step_5_audit_prime")):
+        d[key] = _parse_meta(d.get(raw))
+    return d
+
+
+def get_startup_audits(path: str, limit: int = 50) -> list[dict]:
+    """Every startup ritual the bot has run, newest first (Sprint 11)."""
+    rows = _q(path, "SELECT * FROM startup_audits ORDER BY startup_id DESC "
+              "LIMIT ?", (int(max(1, limit)),))
+    return [_startup_audit_dict(r) for r in rows]
+
+
+def get_startup_audit(path: str, startup_id: int) -> Optional[dict]:
+    rows = _q(path, "SELECT * FROM startup_audits WHERE startup_id = ? LIMIT 1",
+              (int(startup_id),))
+    return _startup_audit_dict(rows[0]) if rows else None
+
+
+def get_latest_startup_audit(path: str) -> Optional[dict]:
+    """The most recent startup ritual — the home hero's STARTUP indicator."""
+    rows = _q(path, "SELECT * FROM startup_audits ORDER BY startup_id DESC "
+              "LIMIT 1")
+    return _startup_audit_dict(rows[0]) if rows else None
+
+
+def get_portfolio_rotations(path: str, limit: int = 50) -> list[dict]:
+    """Recent portfolio rotations (startup + mid-session), newest first."""
+    rows = _q(path, "SELECT * FROM portfolio_rotations "
+              "ORDER BY occurred_at DESC, rotation_id DESC LIMIT ?",
+              (int(max(1, limit)),))
+    return [dict(r) for r in rows]
+
+
 def get_system_state(path: str, key: str = "dashboard_pulse") -> Optional[dict]:
     """The orchestrator's latest liveness snapshot (None if it hasn't written
     one yet — i.e. the bot has never run against this database)."""

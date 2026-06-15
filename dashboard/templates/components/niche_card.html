@@ -43,6 +43,8 @@
   {% endif %}
 
   <div class="muted-note" style="margin-top:.7rem;">
-    {% if card.last_scan %}last scan {{ card.last_scan | relative }}{% else %}not scanned yet{% endif %}
+    {% if card.last_scan %}last scan {{ card.last_scan | relative }}
+    {% elif card.started_up %}awaiting first scan
+    {% else %}not scanned yet{% endif %}
   </div>
 </a>

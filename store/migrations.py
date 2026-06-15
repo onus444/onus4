@@ -556,6 +556,68 @@ def _mem_015_web_search_calls(conn: sqlite3.Connection) -> None:
     """)
 
 
+@MEMORY.register(16, "startup_ritual")
+def _mem_016_startup_ritual(conn: sqlite3.Connection) -> None:
+    """Sprint 11: the startup ritual + portfolio-management persistence.
+
+    ``startup_audits`` records every deliberate wake-up sequence (the five-step
+    ritual) so the operator can see, after the fact, what the bot did to prepare
+    for a session. ``capability_snapshots`` stores the capability census at each
+    start/shutdown so deltas (gained/lost capabilities) can be computed across
+    runs. ``portfolio_rotations`` is the audit trail of follow/unfollow churn —
+    both the startup reassessment and mid-session displacements.
+
+    The ``origin`` column on ``market_decisions`` records WHAT triggered a
+    decision snapshot ('startup_ritual' | 'scheduled' | 'rotation_trigger' |
+    'auditor_trigger' | 'manual'); existing rows default to 'scheduled'.
+    Idempotent throughout — new tables IF NOT EXISTS, the ALTER PRAGMA-guarded."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS startup_audits (
+            startup_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            started_at TEXT NOT NULL,
+            completed_at TEXT,
+            duration_seconds REAL,
+            step_1_capabilities_json TEXT,
+            step_2_data_sources_json TEXT,
+            step_3_portfolio_json TEXT,
+            step_4_decisions_json TEXT,
+            step_5_audit_prime_json TEXT,
+            process_pid INTEGER,
+            notes TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_startup_audits_recent
+            ON startup_audits(started_at DESC);
+
+        CREATE TABLE IF NOT EXISTS capability_snapshots (
+            snapshot_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            taken_at TEXT NOT NULL,
+            snapshot_json TEXT NOT NULL,
+            associated_startup_id INTEGER,
+            associated_shutdown_id INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_capability_snapshots_recent
+            ON capability_snapshots(taken_at DESC);
+
+        CREATE TABLE IF NOT EXISTS portfolio_rotations (
+            rotation_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            occurred_at TEXT NOT NULL,
+            niche TEXT NOT NULL,
+            dropped_market_id TEXT,
+            dropped_market_score REAL,
+            added_market_id TEXT,
+            added_market_score REAL,
+            rationale TEXT,
+            origin TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_portfolio_rotations_recent
+            ON portfolio_rotations(occurred_at DESC);
+    """)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(market_decisions)")}
+    if "origin" not in cols:
+        conn.execute("ALTER TABLE market_decisions "
+                     "ADD COLUMN origin TEXT DEFAULT 'scheduled'")
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

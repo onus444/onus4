@@ -326,6 +326,40 @@ class GlobalConfig:
         self.decision_emit_to_discord = True      # settlement embeds (push event)
 
         # ------------------------------------------------------------------
+        # Startup ritual + portfolio management (Sprint 11)
+        # ------------------------------------------------------------------
+        # The deliberate five-step wake-up sequence the bot runs ONCE before the
+        # scheduler's main loop: capability census, data-source health, portfolio
+        # reassessment, definitive decisions, auditor priming. Each step is
+        # observable in the terminal, recorded to startup_audits, and visible on
+        # the dashboard. Any step can be disabled independently.
+        self.startup_ritual_enabled = True
+        self.startup_data_source_health_check_enabled = True
+        self.startup_force_decisions = True
+        self.startup_audit_prime = True
+        self.startup_max_duration_seconds = 180   # cap; partial result if hit
+
+        # Portfolio rotation: a new high-scoring market can displace a lower-
+        # scoring follow mid-session, but never one we recently committed to or
+        # one closing soon, and at most N per scan cycle.
+        self.rotation_enabled = True
+        self.rotation_displacement_margin = 0.10
+        self.rotation_protected_decision_hours = 24
+        self.rotation_protected_closing_hours = 24
+        self.rotation_per_cycle_max = 2
+
+        # Decision refresh cadence (Sprint 11 §D): the first refresh after a
+        # startup-committed decision is sooner than steady state, so a fresh
+        # session confirms its boot call promptly.
+        self.decision_refresh_initial_post_startup_hours = 4
+        self.decision_refresh_steady_state_hours = 24
+        # decision_refresh_delta is shared with Sprint 10 (defined above).
+
+        # Discord push gates for the Sprint 11 events.
+        self.discord_emit_startup = True       # startup-ritual summary embed
+        self.discord_emit_rotation = True      # portfolio-rotation embeds
+
+        # ------------------------------------------------------------------
         # Niches
         # ------------------------------------------------------------------
         self.enabled_niches = ["chess", "cs2"]

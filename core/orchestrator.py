@@ -13,6 +13,7 @@ import time
 from config import cfg_get
 from core.guardian import Guardian
 from core.scheduler import Scheduler
+from core.startup_ritual import StartupRitual
 from core.settlement_poller import SettlementPoller
 from data_sources import register_source
 from data_sources.chesscom import ChessComSource
@@ -25,7 +26,8 @@ from data_sources.pandascore import PandaScoreSource
 from audit.auditor import AuditorAI
 from audit.web_search import WebSearch
 from discovery.market_discovery import DiscoveryCoordinator
-from discovery.market_prioritizer import MarketPrioritizer, _hours_to_close
+from discovery.market_prioritizer import (MarketPrioritizer, PortfolioRotation,
+                                          ScoredMarket, _hours_to_close)
 from discovery.niche_market_matcher import NicheMarketMatcher
 from edge.edge_engine import EdgeEngine
 from engine.ai_orchestrator import AIOrchestrator
@@ -110,6 +112,10 @@ class Orchestrator:
         # Sprint 5: rank discovered markets so only the top-N per niche get the
         # full prediction + AI researcher pipeline ("deep, not wide").
         self.prioritizer = MarketPrioritizer(config, memory=self.memory)
+        # Sprint 11 §C: mid-session portfolio rotation. Niche-agnostic, score-
+        # based: a new high-scoring market can displace a lower-scoring follow
+        # (never one with a recent unresolved decision or one closing soon).
+        self.rotation = PortfolioRotation(self.memory, config)
         # Sprint 10 §A: crystallizes rolling predictions into definitive,
         # immutable decision snapshots (the unit of track-record analysis). Pure
         # logic lives in engine/decision_maker; the orchestrator only schedules it
@@ -230,7 +236,39 @@ class Orchestrator:
         self.reporter.prioritization_complete(niche_name, len(discovered), top)
         log.info("prioritize(%s): %d/%d markets prioritized this cycle",
                  niche_name, len(top), len(discovered))
+        # Sprint 11 §C: mid-session rotation. High-scoring candidates NOT already
+        # followed (and not in this cycle's top-N) may displace a lower-scoring
+        # existing follow by a meaningful margin. The rotation object owns the
+        # constraints (protected decisions, soon-closing, per-cycle cap).
+        self._consider_rotations(niche_name, niche, prioritized, top)
         return [self._market_from_discovered(pm.market) for pm in top]
+
+    def _consider_rotations(self, niche_name: str, niche, prioritized: list,
+                            top: list) -> None:
+        """Offer each high-scoring un-followed candidate to the rotation engine,
+        emitting an embed when a displacement occurs. Best-effort and decoupled
+        from the prediction path — a rotation failure never affects the scan."""
+        if not cfg_get(self.config, "rotation_enabled", True):
+            return
+        min_score = cfg_get(self.config, "priority_min_score", 0.25)
+        top_ids = {pm.market.market_id for pm in top}
+        for pm in prioritized:
+            if pm.score <= min_score or pm.market.market_id in top_ids:
+                continue
+            candidate = ScoredMarket.from_prioritized(pm, niche)
+            try:
+                result = self.rotation.consider_displacement(niche_name,
+                                                             candidate)
+            except Exception:  # noqa: BLE001 — rotation must not break the scan
+                log.exception("rotation: consider_displacement failed for %s",
+                              candidate.market_id)
+                continue
+            if result:
+                log.info("rotation(%s): %s", niche_name, result.get("rationale"))
+                try:
+                    self.reporter.portfolio_rotation(niche_name, result)
+                except Exception:  # noqa: BLE001 — reporting must not break scan
+                    log.exception("rotation: portfolio_rotation emit failed")
 
     def _predictable(self, dm) -> bool:
         """Skip only markets we genuinely can't research yet: closing too soon.
@@ -859,6 +897,8 @@ class Orchestrator:
         # the per-cycle safety net (discovery batches + a few AI predictions),
         # after which the cycle degrades to quant-only/keyword-only.
         self.llm_budget.start_cycle()
+        # Reset the per-cycle portfolio-rotation budget (Sprint 11 §C).
+        self.rotation.start_cycle()
         interval = max(1, cfg_get(self.config, "discovery_interval_scans", 6))
         # Discovery on the first scan and every N scans thereafter.
         if not self._discovered or (self._scan_count - 1) % interval == 0:
@@ -1038,6 +1078,15 @@ class Orchestrator:
             self._recheck_pending_data()
         except Exception:  # noqa: BLE001 — startup recheck must not block the loop
             log.exception("startup pending-data recheck failed")
+        # Sprint 11: the deliberate five-step wake-up sequence — capability
+        # census, data-source health, portfolio reassessment, definitive
+        # decisions, auditor priming — runs ONCE here, right before the main
+        # loop. Recorded to startup_audits and surfaced on the dashboard. A
+        # ritual failure is contained and must never block the scheduler.
+        try:
+            self.run_startup_ritual()
+        except Exception:  # noqa: BLE001 — startup ritual must not block the loop
+            log.exception("startup ritual failed")
         self.reporter.pulse(self._pulse_payload())
         # Sprint 7 §5/§6 + Sprint 8 fix: build the data sources the bot keeps
         # asking for (titled-player crosswalk, Titled Tuesday history) in
@@ -1130,6 +1179,160 @@ class Orchestrator:
                      result.obsoleted, result.skipped, result.empty)
         except Exception:  # noqa: BLE001 — an audit failure must not crash the bot
             log.exception("audit cycle failed")
+
+    # ============================================ startup ritual (Sprint 11)
+    # The deliberate, observable five-step wake-up sequence. The orchestrator is
+    # the dependency-injection container: it hands the StartupRitual bound
+    # closures for the four data-producing steps and the memory/decision-maker/
+    # reporter it persists through. The ritual owns the control flow; each step
+    # here is thin wiring over modules that already exist.
+    def run_startup_ritual(self):
+        """Build and run the startup ritual once, before the scheduler starts.
+        Returns the StartupAuditRecord (or None when disabled)."""
+        if not cfg_get(self.config, "startup_ritual_enabled", True):
+            return None
+        import os
+        ritual = StartupRitual(
+            memory=self.memory, decision_maker=self.decision_maker,
+            niches=self.niches, config=self.config,
+            census_fn=self._startup_capability_census,
+            health_fn=self._startup_data_source_health,
+            pool_fn=self._startup_portfolio_pool,
+            predict_view_fn=self._startup_predict_view,
+            audit_prime_fn=self._startup_audit_prime,
+            reporter=self.reporter, process_pid=os.getpid())
+        return ritual.run()
+
+    def data_sources_loaded(self) -> list:
+        """Every globally-registered data source instance (Sprint 11)."""
+        from data_sources import all_sources
+        return list(all_sources().values())
+
+    def _check_anthropic_credits(self) -> dict:
+        """Minimal probe for Anthropic credit availability. Catches the 400
+        'credit balance too low' error explicitly so an exhausted balance is
+        surfaced on the dashboard and in the startup embed. Never raises."""
+        if not cfg_get(self.config, "ai_enabled", True):
+            return {"status": "disabled", "available": None}
+        try:
+            import anthropic
+            client = anthropic.Anthropic()
+            client.messages.create(
+                model=cfg_get(self.config, "ai_model", "claude-opus-4-8"),
+                max_tokens=1, messages=[{"role": "user", "content": "ok"}])
+            return {"status": "ok", "available": True}
+        except Exception as exc:  # noqa: BLE001 — a probe failure ≠ a crash
+            msg = str(exc).lower()
+            if "credit balance" in msg or ("400" in msg and "credit" in msg):
+                return {"status": "exhausted", "available": False,
+                        "error": str(exc)[:200]}
+            return {"status": "error", "available": None,
+                    "error": str(exc)[:200]}
+
+    def _startup_capability_census(self) -> dict:
+        """Step 1 inventory: every capability the system currently has."""
+        sources = self.data_sources_loaded()
+        return {
+            "data_sources": [s.name for s in sources],
+            "niches": list(self.niches.keys()),
+            "models_by_niche": {
+                n: list(getattr(self.niches[n], "models", {}).keys())
+                for n in self.niches},
+            "ai_orchestrator_enabled": cfg_get(self.config, "ai_enabled", True),
+            "web_search_enabled": cfg_get(self.config, "web_search_enabled",
+                                          True),
+            "anthropic_credits_available": self._check_anthropic_credits(),
+            "capabilities_marked_added": self.memory.list_capabilities_added(),
+            "discord_webhooks_configured": [
+                n for n, w in (cfg_get(self.config, "discord_niche_webhooks",
+                                       {}) or {}).items() if w],
+            "process_lock_acquired": True,
+            "venue": self.venue.name,
+            "mode": "LIVE" if self.venue.is_live() else "PAPER",
+        }
+
+    def _startup_data_source_health(self) -> dict:
+        """Step 2: probe each registered data source with its cheap health
+        check. A failed/degraded source is reported, never fatal."""
+        results: dict[str, dict] = {}
+        for source in self.data_sources_loaded():
+            try:
+                health = source.health_check()
+                status = "healthy" if getattr(health, "healthy", False) \
+                    else "degraded"
+                results[source.name] = {
+                    "status": status,
+                    "latency_ms": round(getattr(health, "latency_ms", 0.0), 1),
+                    "detail": (getattr(health, "detail", "") or "")[:200],
+                }
+                log.info("startup: data source %s: %s", source.name, status)
+            except Exception as exc:  # noqa: BLE001 — never crash startup
+                results[source.name] = {"status": "failed",
+                                        "error": str(exc)[:200]}
+                log.warning("startup: data source %s: failed (%s)",
+                            source.name, exc)
+        return results
+
+    def _startup_portfolio_pool(self, niche_name: str) -> list:
+        """Step 3 input: a freshly discovered + prioritized score pool for the
+        niche, as flat ScoredMarket views (the reassessment is purely score-
+        based and never touches DiscoveredMarket internals)."""
+        niche = self.niches.get(niche_name)
+        if niche is None:
+            return []
+        # Re-run discovery so the pool reflects markets added since last run.
+        try:
+            self._discovery_pass()
+        except Exception:  # noqa: BLE001 — fall back to whatever's cached
+            log.exception("startup: discovery pass failed for %s", niche_name)
+        discovered = self._discovered.get(niche_name, [])
+        if not discovered:
+            return []
+        prioritized = self.prioritizer.prioritize(discovered, niche)
+        return [ScoredMarket.from_prioritized(pm, niche) for pm in prioritized]
+
+    def _startup_predict_view(self, row: dict, niche):
+        """Step 4 worker: run a fresh predict + AI pass on a followed market and
+        return the DecisionMaker's view of it (or None to skip)."""
+        market_id = row.get("market_id")
+        if not market_id:
+            return None
+        market = self._market_from_memory_row(row)
+        try:
+            prediction = self.quant.predict(niche, market)
+            if prediction is None:
+                prediction = self.ai.orchestrate_standalone(market, niche=niche)
+            else:
+                prediction = self.ai.orchestrate(prediction, market,
+                                                 niche=niche, mode="researcher")
+        except Exception:  # noqa: BLE001 — caught and reported by the ritual
+            log.exception("startup: predict pipeline failed for %s", market_id)
+            raise
+        if prediction is None:
+            return None
+        try:
+            self.ledger.record_prediction(prediction)
+        except Exception:  # noqa: BLE001 — persistence best-effort
+            log.exception("startup: record_prediction failed for %s", market_id)
+        return self._decision_view(market_id)
+
+    def _startup_audit_prime(self) -> dict:
+        """Step 5: kick one immediate audit cycle in a daemon thread so the
+        dashboard has fresh suggestions on session start. Non-blocking."""
+        import threading
+
+        def _run() -> None:
+            try:
+                result = self.auditor.run_audit_cycle(
+                    niches=list(self.niches.keys()))
+                log.info("startup audit: audited=%d new=%d",
+                         getattr(result, "audited", 0),
+                         getattr(result, "new_suggestions", 0))
+            except Exception:  # noqa: BLE001 — a primed audit must not crash boot
+                log.exception("startup audit failed")
+
+        threading.Thread(target=_run, name="startup-audit", daemon=True).start()
+        return {"status": "queued"}
 
 
 def _parse_close(raw) -> float | None:
