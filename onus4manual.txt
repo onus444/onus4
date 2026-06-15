@@ -5,10 +5,8 @@ git add .
 git commit -m "push name"
 git push -u origin main
 
-
-git fetch origin
-git branch -r
 git checkout main
+git fetch origin
 git merge origin/claude/branch-name
 git push origin main
 
