@@ -385,6 +385,14 @@ class AIOrchestrator:
         tools = [self._fetch_tool_definition()]
         if cfg_get(self.config, "ai_web_search_enabled", True):
             tools.append(self._web_search_tool_definition())
+        # Sprint 14: register any niche-specific research tools (e.g. MLB's
+        # weather/injuries/splits). Dispatch is generic — a registry keyed by
+        # tool name — so the orchestrator stays niche-agnostic.
+        niche_tools = self._niche_research_tools(niche)
+        for spec in niche_tools.values():
+            definition = spec.get("definition") if isinstance(spec, dict) else None
+            if definition:
+                tools.append(definition)
         messages = [{"role": "user",
                      "content": self._build_prompt(prediction, market,
                                                    standalone=standalone)}]
@@ -424,6 +432,11 @@ class AIOrchestrator:
                     payload = self._execute_web_search(
                         prediction.niche, subject, q, purpose=purpose,
                         market_id=getattr(market, "market_id", None))
+                elif block.name in niche_tools:
+                    if block.name not in sources_queried:
+                        sources_queried.append(block.name)
+                    payload = self._execute_niche_tool(
+                        niche_tools, block.name, block.input)
                 else:
                     src = str((block.input or {}).get("source", ""))
                     if src and src not in sources_queried:
@@ -700,6 +713,35 @@ class AIOrchestrator:
                 "required": ["source", "query"],
             },
         }
+
+    @staticmethod
+    def _niche_research_tools(niche) -> dict:
+        """The active niche's extra research tools, or {}. Never raises — a
+        broken niche hook degrades to the generic tools only."""
+        if niche is None:
+            return {}
+        try:
+            tools = niche.research_tools()
+        except Exception:  # noqa: BLE001 — a bad hook ≠ a failed prediction
+            log.exception("ai_orchestrator: niche.research_tools() failed")
+            return {}
+        return tools if isinstance(tools, dict) else {}
+
+    @staticmethod
+    def _execute_niche_tool(niche_tools: dict, name: str,
+                            tool_input) -> dict | list:
+        """Dispatch a niche tool call through its registered handler. Generic:
+        looks the handler up by name, never branches on the niche. A missing
+        handler or a handler error degrades to an error payload, never a crash."""
+        spec = niche_tools.get(name) or {}
+        handler = spec.get("handler") if isinstance(spec, dict) else None
+        if handler is None:
+            return {"error": f"no handler registered for tool {name!r}"}
+        try:
+            return handler(dict(tool_input or {}))
+        except Exception as exc:  # noqa: BLE001 — a tool failure ≠ a failed call
+            log.info("ai_orchestrator: niche tool %s failed: %s", name, exc)
+            return {"error": str(exc)[:200]}
 
     @staticmethod
     def _execute_fetch(tool_input: dict) -> dict | list:

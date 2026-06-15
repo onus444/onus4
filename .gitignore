@@ -16,3 +16,4 @@ build/
 .DS_Store
 .kill_switch
 onus4.pid
+.cache/

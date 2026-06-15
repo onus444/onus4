@@ -169,6 +169,19 @@ class Niche(abc.ABC):
         import time
         return time.time()
 
+    # ------------------------------------------------------- AI research tools
+    # Sprint 14: a niche may expose EXTRA, domain-specific research tools to the
+    # AI orchestrator beyond the generic ``fetch_data``/``web_search`` — e.g. MLB
+    # offering get_weather_for_game / get_team_injuries. The orchestrator
+    # registers whatever this returns and dispatches by tool name through a
+    # registry; it NEVER branches on the niche name. Each entry maps a tool name
+    # to ``{"definition": <Anthropic tool schema dict>, "handler":
+    # callable(input_dict) -> JSON-safe result}``. Default: none.
+    def research_tools(self) -> dict:
+        """Extra AI research tools for this niche, keyed by tool name. Default
+        empty — most niches use only the generic fetch_data/web_search tools."""
+        return {}
+
     # --------------------------------------------------------- market type
     # Sprint 10 §B: each niche classifies its markets into the shared MarketType
     # vocabulary so the prioritizer can prefer the shapes that teach the most per

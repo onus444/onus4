@@ -51,6 +51,7 @@ core/orchestrator.py        the main loop (wiring only, no logic)
   │    └─ niche.py, model.py, features.py, config.py   per niche
   ├─ data_sources/          Layer 2 — dumb pipes w/ cache + rate limits
   │    ├─ lichess.py, chesscom.py, esports_hltv.py, pandascore.py
+  │    ├─ mlb_stats_api.py, open_meteo.py, espn_api.py, pybaseball_source.py
   │    ├─ kalshi_catalog.py  series/event/market catalog (discovery feed)
   │    └─ odds/kalshi_odds.py, odds/polymarket_odds.py
   ├─ discovery/             Layer 2.5 — autonomous market discovery
@@ -97,6 +98,19 @@ pytest                       # 76 tests, all offline
 Python ≥ 3.10. With an empty `.env` the system runs paper mode on quant
 models alone (the AI layer degrades gracefully without `ANTHROPIC_API_KEY`;
 set it to enable the orchestrator).
+
+### Data source attribution
+
+All enrichment feeds are free and keyless. Per their terms:
+
+- **Weather data by [Open-Meteo.com](https://open-meteo.com)**, licensed
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- **ESPN** — undocumented public endpoints, used read-only and degraded
+  gracefully on schema drift.
+- **[pybaseball](https://github.com/jldbc/pybaseball)** wraps FanGraphs,
+  Baseball-Reference, and Baseball Savant (Statcast). Install pulls in pandas /
+  beautifulsoup4 / lxml; the first call to many functions is slow, so this
+  source caches to disk under `.cache/pybaseball/`.
 
 ## Usage
 

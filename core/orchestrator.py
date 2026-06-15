@@ -18,9 +18,12 @@ from core.settlement_poller import SettlementPoller
 from data_sources import register_source
 from data_sources.chesscom import ChessComSource
 from data_sources.esports_hltv import EsportsSource
+from data_sources.espn_api import ESPNSource
 from data_sources.kalshi_catalog import KalshiCatalogSource
 from data_sources.lichess import LichessSource
 from data_sources.mlb_stats_api import MLBStatsAPISource
+from data_sources.open_meteo import OpenMeteoSource
+from data_sources.pybaseball_source import PyBaseballSource
 from data_sources.odds.kalshi_odds import KalshiOddsSource
 from data_sources.odds.polymarket_odds import PolymarketOddsSource
 from data_sources.pandascore import PandaScoreSource
@@ -82,6 +85,18 @@ class Orchestrator:
         # results) when the MLB-StatsAPI library isn't installed.
         if cfg_get(config, "enable_mlb", True):
             register_source(MLBStatsAPISource(self.memory, config))
+
+        # Sprint 14: three generic, keyless enrichment sources. They live in the
+        # global registry (so the census/health probes and the AI's fetch_data
+        # tool see them) and are reused by any future outdoor/multi-sport niche;
+        # the MLB niche wires all three densely. Each degrades cleanly when
+        # unreachable or (pybaseball) uninstalled. Gated by their config flags.
+        if cfg_get(config, "open_meteo_enabled", True):
+            register_source(OpenMeteoSource(config))
+        if cfg_get(config, "espn_api_enabled", True):
+            register_source(ESPNSource(config))
+        if cfg_get(config, "pybaseball_enabled", True):
+            register_source(PyBaseballSource(config))
 
         self.niches = build_niches(config)
         # Inject memory so niches can read learnings/history at predict time.

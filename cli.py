@@ -161,6 +161,11 @@ def cmd_health(args) -> int:
     from data_sources.odds.kalshi_odds import KalshiOddsSource
     from data_sources.odds.polymarket_odds import PolymarketOddsSource
     from data_sources.pandascore import PandaScoreSource
+    from data_sources.mlb_stats_api import MLBStatsAPISource
+    from data_sources.open_meteo import OpenMeteoSource
+    from data_sources.espn_api import ESPNSource
+    from data_sources.pybaseball_source import PyBaseballSource
+    from config import cfg_get
     from config.global_config import GlobalConfig
 
     config = GlobalConfig()
@@ -171,6 +176,14 @@ def cmd_health(args) -> int:
     register_source(ChessComSource())
     register_source(EsportsSource())
     register_source(PandaScoreSource(config))
+    if cfg_get(config, "enable_mlb", True):
+        register_source(MLBStatsAPISource(None, config))
+    if cfg_get(config, "open_meteo_enabled", True):
+        register_source(OpenMeteoSource(config))
+    if cfg_get(config, "espn_api_enabled", True):
+        register_source(ESPNSource(config))
+    if cfg_get(config, "pybaseball_enabled", True):
+        register_source(PyBaseballSource(config))
     for name, source in all_sources().items():
         h = source.health_check()
         flag = "OK " if h.healthy else "DOWN"

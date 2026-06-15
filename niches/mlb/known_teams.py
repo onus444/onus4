@@ -86,6 +86,91 @@ _TEAMS: list[tuple[int, str, str, list[str]]] = [
 ]
 
 
+# --------------------------------------------------------------------------
+# Per-team home-stadium context (Sprint 14). DATA, not logic — the niche owns
+# its per-entity context (SRP: stadium coords live HERE, never inside a generic
+# data source). Keyed by MLB Stats API team_id. Fields:
+#   stadium      — venue name
+#   stadium_lat / stadium_lng — decimal-degree coordinates for the weather feed
+#   is_dome      — True for fixed domes AND retractable roofs that are typically
+#                  closed (HOU/ARI/TEX/TOR/MIA/MIL/TB). The model SKIPS the
+#                  weather lookup for these. T-Mobile Park (SEA) is a retractable
+#                  cover that plays open-air, so it stays False (weather matters).
+#   espn_team_id — ESPN's id for this team (different from the Stats API id);
+#                  used by the espn_api injury/depth endpoints. Populated from the
+#                  standard ESPN MLB 1-30 mapping; run
+#                  scripts/discover_espn_team_ids.py in a networked environment to
+#                  re-confirm.
+#
+# NOTE on relocations (as of 2025-26): the Athletics play at Sutter Health Park
+# in West Sacramento (outdoor) through ~2027; the coordinates below reflect that.
+# Tampa Bay's Tropicana Field was storm-damaged in 2024 and the Rays used an
+# outdoor temporary site in 2025 — the canonical dome is kept here; re-confirm if
+# the niche starts seeing wrong weather behavior for TB.
+_TEAM_META: dict[int, dict] = {
+    108: {"stadium": "Angel Stadium", "stadium_lat": 33.8003,
+          "stadium_lng": -117.8827, "is_dome": False, "espn_team_id": 3},
+    109: {"stadium": "Chase Field", "stadium_lat": 33.4453,
+          "stadium_lng": -112.0667, "is_dome": True, "espn_team_id": 29},
+    110: {"stadium": "Oriole Park at Camden Yards", "stadium_lat": 39.2839,
+          "stadium_lng": -76.6217, "is_dome": False, "espn_team_id": 1},
+    111: {"stadium": "Fenway Park", "stadium_lat": 42.3467,
+          "stadium_lng": -71.0972, "is_dome": False, "espn_team_id": 2},
+    112: {"stadium": "Wrigley Field", "stadium_lat": 41.9484,
+          "stadium_lng": -87.6553, "is_dome": False, "espn_team_id": 16},
+    113: {"stadium": "Great American Ball Park", "stadium_lat": 39.0975,
+          "stadium_lng": -84.5069, "is_dome": False, "espn_team_id": 17},
+    114: {"stadium": "Progressive Field", "stadium_lat": 41.4962,
+          "stadium_lng": -81.6852, "is_dome": False, "espn_team_id": 5},
+    115: {"stadium": "Coors Field", "stadium_lat": 39.7559,
+          "stadium_lng": -104.9942, "is_dome": False, "espn_team_id": 27},
+    116: {"stadium": "Comerica Park", "stadium_lat": 42.3390,
+          "stadium_lng": -83.0485, "is_dome": False, "espn_team_id": 6},
+    117: {"stadium": "Daikin Park", "stadium_lat": 29.7572,
+          "stadium_lng": -95.3556, "is_dome": True, "espn_team_id": 18},
+    118: {"stadium": "Kauffman Stadium", "stadium_lat": 39.0517,
+          "stadium_lng": -94.4803, "is_dome": False, "espn_team_id": 7},
+    119: {"stadium": "Dodger Stadium", "stadium_lat": 34.0739,
+          "stadium_lng": -118.2400, "is_dome": False, "espn_team_id": 19},
+    120: {"stadium": "Nationals Park", "stadium_lat": 38.8730,
+          "stadium_lng": -77.0074, "is_dome": False, "espn_team_id": 20},
+    121: {"stadium": "Citi Field", "stadium_lat": 40.7571,
+          "stadium_lng": -73.8458, "is_dome": False, "espn_team_id": 21},
+    133: {"stadium": "Sutter Health Park", "stadium_lat": 38.5803,
+          "stadium_lng": -121.5119, "is_dome": False, "espn_team_id": 11},
+    134: {"stadium": "PNC Park", "stadium_lat": 40.4469,
+          "stadium_lng": -80.0057, "is_dome": False, "espn_team_id": 23},
+    135: {"stadium": "Petco Park", "stadium_lat": 32.7073,
+          "stadium_lng": -117.1566, "is_dome": False, "espn_team_id": 25},
+    136: {"stadium": "T-Mobile Park", "stadium_lat": 47.5914,
+          "stadium_lng": -122.3325, "is_dome": False, "espn_team_id": 12},
+    137: {"stadium": "Oracle Park", "stadium_lat": 37.7786,
+          "stadium_lng": -122.3893, "is_dome": False, "espn_team_id": 26},
+    138: {"stadium": "Busch Stadium", "stadium_lat": 38.6226,
+          "stadium_lng": -90.1928, "is_dome": False, "espn_team_id": 24},
+    139: {"stadium": "Tropicana Field", "stadium_lat": 27.7683,
+          "stadium_lng": -82.6534, "is_dome": True, "espn_team_id": 30},
+    140: {"stadium": "Globe Life Field", "stadium_lat": 32.7473,
+          "stadium_lng": -97.0847, "is_dome": True, "espn_team_id": 13},
+    141: {"stadium": "Rogers Centre", "stadium_lat": 43.6414,
+          "stadium_lng": -79.3894, "is_dome": True, "espn_team_id": 14},
+    142: {"stadium": "Target Field", "stadium_lat": 44.9817,
+          "stadium_lng": -93.2776, "is_dome": False, "espn_team_id": 9},
+    143: {"stadium": "Citizens Bank Park", "stadium_lat": 39.9061,
+          "stadium_lng": -75.1665, "is_dome": False, "espn_team_id": 22},
+    144: {"stadium": "Truist Park", "stadium_lat": 33.8908,
+          "stadium_lng": -84.4678, "is_dome": False, "espn_team_id": 15},
+    145: {"stadium": "Rate Field", "stadium_lat": 41.8299,
+          "stadium_lng": -87.6338, "is_dome": False, "espn_team_id": 4},
+    146: {"stadium": "loanDepot park", "stadium_lat": 25.7780,
+          "stadium_lng": -80.2197, "is_dome": True, "espn_team_id": 28},
+    147: {"stadium": "Yankee Stadium", "stadium_lat": 40.8296,
+          "stadium_lng": -73.9262, "is_dome": False, "espn_team_id": 10},
+    158: {"stadium": "American Family Field", "stadium_lat": 43.0280,
+          "stadium_lng": -87.9712, "is_dome": True, "espn_team_id": 8},
+}
+
+
 def _build() -> dict[str, tuple[int, str, str]]:
     out: dict[str, tuple[int, str, str]] = {}
     for team_id, canonical, short, aliases in _TEAMS:
@@ -123,3 +208,19 @@ def valid_short_codes() -> set[str]:
     derivation from the team table (never a second source of truth) — used by
     the ticker parser's team-string splitter."""
     return set(KNOWN_SHORTS)
+
+
+def team_context(team_id: int) -> dict | None:
+    """Home-stadium context for a team_id: ``{stadium, stadium_lat,
+    stadium_lng, is_dome, espn_team_id}``, or None for an unknown id. Pure
+    lookup, no I/O. This is the niche's per-entity context the enriched
+    match_winner model and the AI research tools consult for weather (stadium
+    coords + dome flag) and injuries (espn_team_id)."""
+    meta = _TEAM_META.get(int(team_id)) if team_id is not None else None
+    return dict(meta) if meta else None
+
+
+def espn_team_id(team_id: int) -> int | None:
+    """ESPN's team id for an MLB Stats API team_id, or None."""
+    ctx = team_context(team_id)
+    return ctx.get("espn_team_id") if ctx else None

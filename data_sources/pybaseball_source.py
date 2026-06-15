@@ -1,0 +1,438 @@
+"""PyBaseball data source — Baseball Reference + FanGraphs + Baseball Savant.
+
+One library (``pybaseball``) wraps three rich, free baseball-analytics sources.
+This wrapper turns its pandas DataFrames into plain JSON-safe dicts so the rest
+of onus4 never sees a DataFrame, and caches aggressively to disk because the
+first call to many pybaseball functions takes 2-5s (HTTP + HTML-table parsing)
+and we don't want every restart to re-pay that.
+
+Single responsibility: provide structured baseball stats and report health. It
+holds NO niche logic — no Kalshi tickers, no KNOWN_TEAMS, no prediction math.
+It speaks team abbreviations and player names the caller supplies. (It is
+baseball-shaped by nature — pybaseball is a baseball library — but it is not
+*MLB-niche*-coupled: it knows nothing about how the MLB niche prices markets.)
+
+Lazy import: ``import pybaseball`` happens INSIDE methods, never at module top,
+so a missing or broken library degrades the source to ``healthy=False`` and
+every accessor returns an empty result — other code paths keep running.
+
+The exact pybaseball function surface (``team_pitching`` vs ``pitching_stats``,
+``park_factors``, ``split_stats``) varies by version, so every call goes through
+``getattr`` and is wrapped: an absent or renamed function degrades to an empty
+result rather than crashing. Verify the surface once the library is installed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import time
+from datetime import datetime
+from typing import Any, Callable, Optional
+
+from config import cfg_get
+from data_sources.base import DataSource, SourceHealth
+
+log = logging.getLogger(__name__)
+
+
+class PyBaseballSource(DataSource):
+    name = "pybaseball_source"
+    description = (
+        "PyBaseball (FanGraphs/Baseball-Reference/Statcast, free, no key). "
+        "Query: {kind:'park_factors', season}, {kind:'team_pitching', "
+        "team_abbr, season}, {kind:'team_batting', team_abbr, season}, "
+        "{kind:'pitcher_advanced', player_name}, or {kind:'splits', team_abbr, "
+        "split_type}. Advanced pitcher stats (FIP, xFIP, SIERA) are far more "
+        "predictive than ERA for short windows."
+    )
+    # The library does its own HTTP; we only gate our own occasional misses.
+    min_request_interval = 0.0
+    cache_ttl = 21600.0
+
+    def __init__(self, config=None) -> None:
+        super().__init__()
+        self.config = config
+        self._ttl_park = cfg_get(config,
+                                 "pybaseball_cache_park_factors_seconds", 86400)
+        self._ttl_team = cfg_get(config,
+                                 "pybaseball_cache_team_stats_seconds", 21600)
+        self._ttl_player = cfg_get(config,
+                                   "pybaseball_cache_player_stats_seconds", 21600)
+        self._ttl_splits = cfg_get(config,
+                                   "pybaseball_cache_splits_seconds", 86400)
+        self._cache_dir = cfg_get(config, "pybaseball_cache_dir",
+                                  os.path.join(".cache", "pybaseball"))
+        # In-process memo on top of the disk cache, so repeat lookups within a
+        # scan cycle don't even touch the filesystem.
+        self._memo: dict[str, tuple[float, Any]] = {}
+
+    # ------------------------------------------------------- lazy import
+    def _pyb(self):
+        """Import pybaseball lazily. None (with a logged warning) when the
+        library is missing or broken — callers degrade to empty results."""
+        try:
+            import pybaseball  # type: ignore
+            return pybaseball
+        except Exception as exc:  # noqa: BLE001 — ImportError or broken transitive dep
+            log.warning("pybaseball not importable: %s", exc)
+            return None
+
+    @property
+    def available(self) -> bool:
+        return self._pyb() is not None
+
+    @staticmethod
+    def _current_season() -> int:
+        return datetime.now().year
+
+    # ------------------------------------------------------- disk cache
+    def _disk_cached(self, key: str, ttl: float, producer: Callable[[], Any]):
+        """Memoize ``producer()`` under ``key`` for ``ttl`` seconds, backed by a
+        JSON file on disk so the cost survives restarts. The producer must
+        return a JSON-safe value (dict/list/scalar)."""
+        now = time.time()
+        hit = self._memo.get(key)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+        path = self._cache_path(key)
+        disk = self._read_disk(path, ttl, now)
+        if disk is not None:
+            self._memo[key] = (now, disk)
+            return disk
+        value = producer()
+        self._memo[key] = (now, value)
+        self._write_disk(path, value)
+        return value
+
+    def _cache_path(self, key: str) -> str:
+        digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+        return os.path.join(self._cache_dir, f"{digest}.json")
+
+    @staticmethod
+    def _read_disk(path: str, ttl: float, now: float):
+        try:
+            if not os.path.exists(path):
+                return None
+            if now - os.path.getmtime(path) >= ttl:
+                return None
+            with open(path, "r", encoding="utf-8") as fh:
+                return json.load(fh)
+        except Exception as exc:  # noqa: BLE001 — a bad cache file is just a miss
+            log.debug("pybaseball: disk cache read failed for %s: %s", path, exc)
+            return None
+
+    def _write_disk(self, path: str, value) -> None:
+        try:
+            os.makedirs(self._cache_dir, exist_ok=True)
+            tmp = f"{path}.tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(value, fh, default=str)
+            os.replace(tmp, path)
+        except Exception as exc:  # noqa: BLE001 — caching is best-effort
+            log.debug("pybaseball: disk cache write failed for %s: %s", path, exc)
+
+    # ------------------------------------------------------- DataFrame helpers
+    @staticmethod
+    def _df_records(df) -> list[dict]:
+        """Convert a pandas DataFrame to a list of JSON-safe dicts. Empty list
+        for None/empty/exotic inputs."""
+        if df is None:
+            return []
+        try:
+            records = df.to_dict(orient="records")
+        except Exception:  # noqa: BLE001 — not a DataFrame, or no .to_dict
+            return []
+        return [_jsonify_row(r) for r in records]
+
+    def _call(self, fn_name: str, *args, **kwargs):
+        """Invoke a pybaseball function by name, defensively. None when the
+        library or the function is unavailable, or the call raised."""
+        pyb = self._pyb()
+        if pyb is None:
+            return None
+        fn = getattr(pyb, fn_name, None)
+        if fn is None:
+            log.info("pybaseball: function %r not available in this version",
+                     fn_name)
+            return None
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001 — a dead call ≠ a crash
+            log.info("pybaseball: %s(%s) failed: %s", fn_name, args, exc)
+            return None
+
+    # ------------------------------------------------------- public accessors
+    def get_park_factors(self, season: int | None = None) -> dict:
+        """``{stadium_or_team: run_factor}`` (≈100 = league average). {} when
+        unavailable. Cached 24h — park factors are stable through the season."""
+        season = season or self._current_season()
+
+        def _produce() -> dict:
+            df = self._call("park_factors", season)
+            recs = self._df_records(df)
+            out: dict[str, float] = {}
+            for r in recs:
+                key = (r.get("Team") or r.get("team") or r.get("Name")
+                       or r.get("venue") or r.get("Venue"))
+                factor = (r.get("Runs") or r.get("runs") or r.get("R")
+                          or r.get("index") or r.get("Index") or r.get("PF"))
+                if key is not None and factor is not None:
+                    out[str(key)] = _to_float(factor)
+            return out
+
+        return self._disk_cached(f"park_factors:{season}", self._ttl_park,
+                                 _produce)
+
+    def get_team_pitching_stats(self, team_abbr: str,
+                                season: int | None = None) -> dict:
+        """Team pitching: FIP, xFIP, SIERA, ERA, K%, BB%, WHIP. {} when absent."""
+        season = season or self._current_season()
+
+        def _produce() -> dict:
+            df = self._call("team_pitching", season) \
+                or self._call("pitching_stats", season)
+            row = _find_team_row(self._df_records(df), team_abbr)
+            if not row:
+                return {}
+            return {
+                "team": team_abbr, "season": season,
+                "ERA": _to_float(row.get("ERA")),
+                "FIP": _to_float(row.get("FIP")),
+                "xFIP": _to_float(row.get("xFIP")),
+                "SIERA": _to_float(row.get("SIERA")),
+                "WHIP": _to_float(row.get("WHIP")),
+                "K_pct": _pct(row.get("K%")),
+                "BB_pct": _pct(row.get("BB%")),
+                "WAR": _to_float(row.get("WAR")),
+            }
+
+        return self._disk_cached(f"team_pitching:{team_abbr}:{season}",
+                                 self._ttl_team, _produce)
+
+    def get_team_batting_stats(self, team_abbr: str,
+                               season: int | None = None) -> dict:
+        """Team batting: OPS, wOBA, wRC+, OBP, SLG. {} when absent."""
+        season = season or self._current_season()
+
+        def _produce() -> dict:
+            df = self._call("team_batting", season) \
+                or self._call("batting_stats", season)
+            row = _find_team_row(self._df_records(df), team_abbr)
+            if not row:
+                return {}
+            return {
+                "team": team_abbr, "season": season,
+                "OPS": _to_float(row.get("OPS")),
+                "OBP": _to_float(row.get("OBP")),
+                "SLG": _to_float(row.get("SLG")),
+                "wOBA": _to_float(row.get("wOBA")),
+                "wRC_plus": _to_float(row.get("wRC+")),
+                "WAR": _to_float(row.get("WAR")),
+            }
+
+        return self._disk_cached(f"team_batting:{team_abbr}:{season}",
+                                 self._ttl_team, _produce)
+
+    def get_pitcher_advanced(self, player_name: str,
+                             season: int | None = None) -> Optional[dict]:
+        """A starter's advanced stats from FanGraphs: FIP, xFIP, SIERA, K%, BB%,
+        ERA. None when unavailable or no name given — the model then skips the
+        FIP refinement and falls back to ERA."""
+        if not player_name:
+            return None
+        season = season or self._current_season()
+
+        def _produce() -> Optional[dict]:
+            df = self._call("pitching_stats", season, season, qual=0) \
+                or self._call("pitching_stats", season)
+            row = _find_name_row(self._df_records(df), player_name)
+            if not row:
+                return None
+            return {
+                "player_name": player_name, "season": season,
+                "ERA": _to_float(row.get("ERA")),
+                "FIP": _to_float(row.get("FIP")),
+                "xFIP": _to_float(row.get("xFIP")),
+                "xERA": _to_float(row.get("xERA")),
+                "SIERA": _to_float(row.get("SIERA")),
+                "K_pct": _pct(row.get("K%")),
+                "BB_pct": _pct(row.get("BB%")),
+                "IP": _to_float(row.get("IP")),
+            }
+
+        return self._disk_cached(
+            f"pitcher_adv:{player_name.lower()}:{season}", self._ttl_player,
+            _produce)
+
+    def get_team_splits(self, team_abbr: str, split_type: str = "platoon",
+                        season: int | None = None) -> dict:
+        """Team splits (platoon vs LHP/RHP, home/away). {} when unavailable —
+        ``split_stats`` is not present in every pybaseball version, so this
+        degrades cleanly. Cached 24h."""
+        season = season or self._current_season()
+
+        def _produce() -> dict:
+            df = self._call("team_batting", season, split=split_type) \
+                if _accepts_split(self._pyb(), "team_batting") else None
+            recs = self._df_records(df)
+            row = _find_team_row(recs, team_abbr)
+            if not row:
+                return {"team": team_abbr, "split_type": split_type,
+                        "available": False}
+            return {"team": team_abbr, "split_type": split_type,
+                    "available": True,
+                    "OPS": _to_float(row.get("OPS")),
+                    "wOBA": _to_float(row.get("wOBA")),
+                    "wRC_plus": _to_float(row.get("wRC+"))}
+
+        return self._disk_cached(f"splits:{team_abbr}:{split_type}:{season}",
+                                 self._ttl_splits, _produce)
+
+    # ------------------------------------------------------- DataSource ABC
+    def fetch(self, query: dict) -> Any:
+        """Generic get() entry (used by the AI's fetch_data tool). Routes each
+        kind to the cached accessor above and tags the result for normalize."""
+        kind = query.get("kind", "park_factors")
+        season = query.get("season")
+        if kind == "park_factors":
+            return {"kind": kind, "data": self.get_park_factors(season)}
+        if kind == "team_pitching":
+            return {"kind": kind,
+                    "data": self.get_team_pitching_stats(
+                        query.get("team_abbr", ""), season)}
+        if kind == "team_batting":
+            return {"kind": kind,
+                    "data": self.get_team_batting_stats(
+                        query.get("team_abbr", ""), season)}
+        if kind == "pitcher_advanced":
+            return {"kind": kind,
+                    "data": self.get_pitcher_advanced(
+                        query.get("player_name", ""), season)}
+        if kind == "splits":
+            return {"kind": kind,
+                    "data": self.get_team_splits(
+                        query.get("team_abbr", ""),
+                        query.get("split_type", "platoon"), season)}
+        return {"kind": kind, "data": None}
+
+    def normalize(self, raw: Any) -> list[dict]:
+        if not isinstance(raw, dict):
+            return []
+        data = raw.get("data")
+        if data is None:
+            return []
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            # park_factors is a flat mapping; everything else is one record.
+            if raw.get("kind") == "park_factors":
+                return [{"stadium": k, "run_factor": v} for k, v in data.items()]
+            return [data]
+        return []
+
+    # -------------------------------------------------------------- health
+    def health_check(self) -> SourceHealth:
+        """Confirm pybaseball is importable and can produce one small dataset.
+        Never raises — a missing library degrades the source so the MLB model
+        drops the FIP/park/splits features rather than crashing."""
+        start = time.time()
+        pyb = self._pyb()
+        if pyb is None:
+            return SourceHealth(
+                self.name, False, 0.0,
+                detail="pybaseball not installed — `pip install pybaseball`; "
+                       "MLB FIP/park/splits features degrade until present")
+        try:
+            factors = self.get_park_factors()
+            ms = (time.time() - start) * 1000
+            if factors:
+                return SourceHealth(self.name, True, ms,
+                                    detail=f"park factors OK ({len(factors)} parks)",
+                                    last_success_at=time.time())
+            # Importable but no data yet (off-season / function drift). Still
+            # report healthy: the import works and accessors degrade per-call.
+            return SourceHealth(self.name, True, ms,
+                                detail="pybaseball importable (no park data this "
+                                       "call — accessors degrade per-call)",
+                                last_success_at=time.time())
+        except Exception as exc:  # noqa: BLE001 — health checks must not raise
+            ms = (time.time() - start) * 1000
+            return SourceHealth(self.name, False, ms, detail=str(exc)[:200])
+
+
+# --------------------------------------------------------------- module helpers
+def _to_float(value) -> Optional[float]:
+    if value is None:
+        return None
+    s = str(value).strip().rstrip("%")
+    if not s or s.lower() in ("-", "nan", "none", "null"):
+        return None
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return None
+
+
+def _pct(value) -> Optional[float]:
+    """FanGraphs reports rate stats as either '23.4%' strings or 0.234 floats;
+    normalize to a 0-1 fraction."""
+    f = _to_float(value)
+    if f is None:
+        return None
+    return round(f / 100.0, 4) if f > 1.0 else round(f, 4)
+
+
+def _jsonify_row(row: dict) -> dict:
+    """Coerce numpy/pandas scalar types in a DataFrame row to native Python."""
+    out = {}
+    for k, v in row.items():
+        item = getattr(v, "item", None)
+        try:
+            out[str(k)] = item() if callable(item) else v
+        except Exception:  # noqa: BLE001
+            out[str(k)] = v
+    return out
+
+
+def _find_team_row(records: list[dict], team_abbr: str) -> dict:
+    """The row whose Team column matches an abbreviation (case-insensitive)."""
+    if not team_abbr:
+        return {}
+    want = team_abbr.strip().lower()
+    for r in records:
+        team = str(r.get("Team") or r.get("team") or "").strip().lower()
+        if team == want:
+            return r
+    return {}
+
+
+def _find_name_row(records: list[dict], player_name: str) -> dict:
+    """The row whose Name column matches a player name (case-insensitive,
+    tolerant of minor whitespace)."""
+    if not player_name:
+        return {}
+    want = " ".join(player_name.strip().lower().split())
+    for r in records:
+        name = " ".join(str(r.get("Name") or r.get("name") or "")
+                        .strip().lower().split())
+        if name == want:
+            return r
+    return {}
+
+
+def _accepts_split(pyb, fn_name: str) -> bool:
+    """Whether a pybaseball function accepts a ``split`` kwarg (varies by
+    version). Conservative: False when the library or function is absent."""
+    if pyb is None:
+        return False
+    fn = getattr(pyb, fn_name, None)
+    if fn is None:
+        return False
+    try:
+        import inspect
+        return "split" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False

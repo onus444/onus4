@@ -119,4 +119,4 @@ def test_strong_favorite_is_not_a_placeholder():
            "mlb_team_resolver": MLBTeamResolver(), "memory": None}
     pred = model.predict(_market(), meta, ctx)
     assert pred.quant_prob > 0.6
-    assert pred.model_name == "mlb_match_winner_v1"
+    assert pred.model_name == "mlb_match_winner_v2"

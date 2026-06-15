@@ -22,6 +22,7 @@ from niches.mlb.discovery import MLBDiscovery
 from niches.mlb.models.match_winner import MLBMatchWinnerModel
 from niches.mlb.models.series_winner import MLBSeriesWinnerModel
 from niches.mlb.models.total_runs import MLBTotalRunsModel
+from niches.mlb.research_tools import MLBResearchTools
 from niches.mlb.researcher_prompt import MLB_RESEARCHER_SYSTEM_PROMPT
 from niches.mlb.team_resolver import MLBTeamResolver
 from venues.base import Market
@@ -62,10 +63,19 @@ class MLBNiche(Niche):
         }
         self._team_resolver: MLBTeamResolver | None = None
         self._discovery = MLBDiscovery()
+        self._research_tools: MLBResearchTools | None = None
 
     @property
     def researcher_system_prompt(self) -> str:
         return MLB_RESEARCHER_SYSTEM_PROMPT
+
+    def research_tools(self) -> dict:
+        """Sprint 14: expose the four MLB enrichment tools (weather, injuries,
+        splits, advanced pitcher stats) to the AI researcher. The orchestrator
+        registers and dispatches these generically — see niches/mlb/research_tools.py."""
+        if self._research_tools is None:
+            self._research_tools = MLBResearchTools(self._resolver())
+        return self._research_tools.tools()
 
     @property
     def scope_definition(self) -> str:
@@ -123,10 +133,17 @@ class MLBNiche(Niche):
         return self._team_resolver
 
     def _build_context(self) -> dict:
+        # Sprint 14: hand the models the three enrichment sources alongside the
+        # Stats API. Each may be None (source disabled/unregistered) — the
+        # enriched match_winner treats every one as optional and degrades to the
+        # base pythag+log5+pitcher+home model when they're absent or unhealthy.
         return {
             "memory": self.memory,
             "mlb_stats_api": get_source("mlb_stats_api"),
             "mlb_team_resolver": self._resolver(),
+            "open_meteo": get_source("open_meteo"),
+            "espn_api": get_source("espn_api"),
+            "pybaseball_source": get_source("pybaseball_source"),
             "niche_name": "mlb",
         }
 
@@ -174,7 +191,7 @@ class MLBNiche(Niche):
         """No historical backtest harness yet — MLB calibration accrues from live
         daily settlements (~15/day). Returns an explicit empty result so the
         feedback loop treats it as 'no offline data' rather than erroring."""
-        return {"model": "mlb_match_winner_v1", "n": 0,
+        return {"model": "mlb_match_winner_v2", "n": 0,
                 "error": "no offline backtest; calibration accrues from live "
                          "settlements"}
 

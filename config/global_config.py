@@ -235,6 +235,29 @@ class GlobalConfig:
         self.discord_webhook_mlb = os.environ.get("DISCORD_WEBHOOK_MLB", "")
 
         # ------------------------------------------------------------------
+        # Multi-source enrichment (Sprint 14 — all keyless, no signup).
+        # Generic data sources usable by any niche; MLB wires all three densely.
+        # ------------------------------------------------------------------
+        # Weather (Open-Meteo). Forecasts barely move minute-to-minute.
+        self.open_meteo_enabled = True
+        self.open_meteo_cache_seconds = 1800        # 30 min
+
+        # ESPN public API (injuries/depth/scoreboard — multi-sport).
+        self.espn_api_enabled = True
+        self.espn_cache_seconds = 600               # 10 min
+        self.espn_injury_cache_seconds = 300        # 5 min — injuries update fast
+
+        # PyBaseball (FanGraphs/Baseball-Reference/Statcast). Disk-backed cache
+        # because first calls are slow; TTLs reflect how fast each dataset moves.
+        self.pybaseball_enabled = True
+        self.pybaseball_cache_park_factors_seconds = 86400   # 24h (stable)
+        self.pybaseball_cache_team_stats_seconds = 21600     # 6h
+        self.pybaseball_cache_player_stats_seconds = 21600   # 6h
+        self.pybaseball_cache_splits_seconds = 86400         # 24h
+        self.pybaseball_cache_dir = os.environ.get(
+            "ONUS4_PYBASEBALL_CACHE", os.path.join(".cache", "pybaseball"))
+
+        # ------------------------------------------------------------------
         # Market memory (Sprint 3) — the intelligence layer
         # ------------------------------------------------------------------
         self.memory_path = os.environ.get("ONUS4_MEMORY", "onus4_memory.sqlite")
