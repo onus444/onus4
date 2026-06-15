@@ -159,8 +159,45 @@ def _update_suggestion_status(orch, params: dict) -> str:
             f"unknown status {status!r}; allowed: {sorted(_SUGGESTION_STATUSES)}")
     if orch.memory.get_suggestion(sid) is None:
         raise DashboardCommandError(f"unknown suggestion_id {sid!r}")
-    orch.memory.mark_suggestion_status(sid, status, note=params.get("note", ""))
+    orch.memory.mark_suggestion_status(
+        sid, status, note=params.get("note", ""),
+        fixed_in_commit=params.get("fixed_in_commit", ""),
+        obsoleted_by="operator")
     return f"suggestion {sid} marked {status}"
+
+
+def _bulk_update_suggestion_status(orch, params: dict) -> str:
+    """Sprint 12 §C: apply one status (+ optional reason / fixed_in_commit) to a
+    set of suggestions selected on the index page. Thin loop over the SAME memory
+    helper the single-suggestion path uses — no triage logic of its own. Unknown
+    ids are skipped (reported), never fatal, so one stale selection can't reject
+    the whole batch."""
+    ids = _require(params, "suggestion_ids")
+    if isinstance(ids, str):
+        ids = [i for i in ids.split(",") if i]
+    if not isinstance(ids, list) or not ids:
+        raise DashboardCommandError("'suggestion_ids' must be a non-empty list")
+    status = str(_require(params, "status"))
+    if status not in _SUGGESTION_STATUSES:
+        raise DashboardCommandError(
+            f"unknown status {status!r}; allowed: {sorted(_SUGGESTION_STATUSES)}")
+    note = params.get("note", "")
+    fixed_in_commit = params.get("fixed_in_commit", "")
+    applied = 0
+    skipped: list[str] = []
+    for raw in ids:
+        sid = str(raw)
+        if orch.memory.get_suggestion(sid) is None:
+            skipped.append(sid)
+            continue
+        orch.memory.mark_suggestion_status(
+            sid, status, note=note, fixed_in_commit=fixed_in_commit,
+            obsoleted_by="operator")
+        applied += 1
+    msg = f"{applied} suggestion(s) marked {status}"
+    if skipped:
+        msg += f" ({len(skipped)} unknown skipped)"
+    return msg
 
 
 COMMAND_HANDLERS = {
@@ -176,6 +213,7 @@ COMMAND_HANDLERS = {
     "rerun_bootstrap": _rerun_bootstrap,
     "reset_circuit_breaker": _reset_circuit_breaker,
     "update_suggestion_status": _update_suggestion_status,
+    "bulk_update_suggestion_status": _bulk_update_suggestion_status,
 }
 
 

@@ -618,6 +618,60 @@ def _mem_016_startup_ritual(conn: sqlite3.Connection) -> None:
                      "ADD COLUMN origin TEXT DEFAULT 'scheduled'")
 
 
+@MEMORY.register(17, "sprint12_activity_and_suggestion_hygiene")
+def _mem_017_sprint12(conn: sqlite3.Connection) -> None:
+    """Sprint 12: live-activity + manual-suggestion-management persistence.
+
+    ``orchestrator_state`` is the single-row table the orchestrator updates on
+    every phase transition so the /activity dashboard can show what the bot is
+    doing right now (idle / scanning / auditing / settling / startup). It is the
+    live-status channel that ``system_state`` (a generic snapshot) is too coarse
+    for — a dedicated row keeps the phase write a cheap, contention-free UPDATE.
+
+    ``recent_errors`` is the source for the activity page's errors/warnings
+    stream: a capped ring buffer of WARNING+ log records written by
+    ``store/error_logging`` (rotation enforced there, not in schema).
+
+    Three columns are added to ``improvement_suggestions`` for the manual
+    suggestion-management UX: ``fixed_in_commit`` (a commit hash / PR URL the
+    operator pastes when marking applied/obsolete), and ``obsoleted_by``
+    ('auditor' | 'operator'). ``obsoleted_at`` already exists from migration 13,
+    so it is skipped here — the ALTERs are PRAGMA-guarded and idempotent."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS orchestrator_state (
+            state_id INTEGER PRIMARY KEY CHECK (state_id = 1),
+            phase TEXT NOT NULL,
+            phase_started_at TEXT NOT NULL,
+            phase_detail_json TEXT,
+            last_updated_at TEXT NOT NULL
+        );
+        INSERT OR IGNORE INTO orchestrator_state
+            (state_id, phase, phase_started_at, last_updated_at)
+        VALUES (1, 'starting',
+                strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+
+        CREATE TABLE IF NOT EXISTS recent_errors (
+            error_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            occurred_at TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            module TEXT,
+            message TEXT,
+            context_json TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_recent_errors_recent
+            ON recent_errors(occurred_at DESC);
+    """)
+    cols = {r[1] for r in
+            conn.execute("PRAGMA table_info(improvement_suggestions)")}
+    for col, ddl in (("fixed_in_commit", "TEXT"),
+                     ("obsoleted_at", "TEXT"),
+                     ("obsoleted_by", "TEXT")):
+        if col not in cols:
+            conn.execute(
+                f"ALTER TABLE improvement_suggestions ADD COLUMN {col} {ddl}")
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

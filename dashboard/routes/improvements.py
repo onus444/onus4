@@ -76,18 +76,59 @@ async def update_improvement_status(request: Request, suggestion_id: str):
     form = dict(parse_qsl(body, keep_blank_values=True))
     status = str(form.get("status", "")).strip()
     note = str(form.get("note", "")).strip()
+    fixed_in_commit = str(form.get("fixed_in_commit", "")).strip()
 
     result = {"suggestion_id": suggestion_id, "status": status}
     if status not in SUGGESTION_STATUSES:
         result.update({"ok": False, "message": f"invalid status {status!r}"})
         return ctx.render(request, "components/improvement_status.html",
                           {"result": result})
-    params = {"suggestion_id": suggestion_id, "status": status, "note": note}
+    params = {"suggestion_id": suggestion_id, "status": status, "note": note,
+              "fixed_in_commit": fixed_in_commit}
     try:
         cid = cmd.submit_command(c.memory_path, "update_suggestion_status",
                                  params)
         result.update({"ok": True, "id": cid,
                        "message": f"marked {status} — applied within ~10s"})
+    except Exception as exc:  # noqa: BLE001 — surface the failure
+        result.update({"ok": False, "message": str(exc)})
+    return ctx.render(request, "components/improvement_status.html",
+                      {"result": result})
+
+
+@router.post("/api/improvements/bulk")
+async def bulk_update_improvements(request: Request):
+    """Queue a bulk status change for the checkbox selection on the index page.
+    A thin controller: it parses the selection, validates the status, and submits
+    ONE ``bulk_update_suggestion_status`` command — the orchestrator's existing
+    triage handler does the per-suggestion writes (no triage logic duplicated
+    here). Body is urlencoded (HTMX) with repeated ``suggestion_ids`` fields."""
+    c = ctx.cfg(request)
+    body = (await request.body()).decode("utf-8", "replace")
+    pairs = parse_qsl(body, keep_blank_values=True)
+    ids = [v for k, v in pairs if k == "suggestion_ids" and v]
+    form = dict(pairs)
+    status = str(form.get("status", "")).strip()
+    note = str(form.get("note", "")).strip()
+    fixed_in_commit = str(form.get("fixed_in_commit", "")).strip()
+
+    result = {"count": len(ids), "status": status}
+    if status not in SUGGESTION_STATUSES:
+        result.update({"ok": False, "message": f"invalid status {status!r}"})
+        return ctx.render(request, "components/improvement_status.html",
+                          {"result": result})
+    if not ids:
+        result.update({"ok": False, "message": "no suggestions selected"})
+        return ctx.render(request, "components/improvement_status.html",
+                          {"result": result})
+    params = {"suggestion_ids": ids, "status": status, "note": note,
+              "fixed_in_commit": fixed_in_commit}
+    try:
+        cid = cmd.submit_command(c.memory_path, "bulk_update_suggestion_status",
+                                 params)
+        result.update({"ok": True, "id": cid,
+                       "message": f"{len(ids)} marked {status} — "
+                                  "applied within ~10s"})
     except Exception as exc:  # noqa: BLE001 — surface the failure
         result.update({"ok": False, "message": str(exc)})
     return ctx.render(request, "components/improvement_status.html",

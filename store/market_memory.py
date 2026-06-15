@@ -1204,27 +1204,36 @@ class MarketMemory:
         return [dict(r) for r in self._query(sql, tuple(params))]
 
     def mark_suggestion_status(self, suggestion_id: str, status: str,
-                               note: str = "") -> None:
+                               note: str = "", fixed_in_commit: str = "",
+                               obsoleted_by: str = "operator") -> None:
         """Apply a status transition (open / in_progress / applied / dismissed /
-        obsolete). For ``obsolete`` the reason + timestamp are recorded; for
-        other statuses a non-empty ``note`` is stored as the human's note."""
+        obsolete). For ``obsolete`` the reason + timestamp + who-obsoleted-it
+        ('auditor' | 'operator') are recorded; for other statuses a non-empty
+        ``note`` is stored as the human's note. ``fixed_in_commit`` (Sprint 12) —
+        a commit hash or PR URL — is stored on any transition where it's
+        supplied (typically applied / obsolete)."""
         now = _now_iso()
+        sets: list[str] = []
+        params: list = []
         if status == "obsolete":
-            self._execute(
-                "UPDATE improvement_suggestions SET status='obsolete', "
-                "obsoleted_reason=?, obsoleted_at=?, last_seen_at=? "
-                "WHERE suggestion_id=?",
-                (str(note)[:500], now, now, suggestion_id))
-            return
-        if note:
-            self._execute(
-                "UPDATE improvement_suggestions SET status=?, "
-                "notes_from_human=?, last_seen_at=? WHERE suggestion_id=?",
-                (status, str(note)[:1000], now, suggestion_id))
+            sets += ["status='obsolete'", "obsoleted_reason=?", "obsoleted_at=?",
+                     "obsoleted_by=?"]
+            params += [str(note)[:500], now, str(obsoleted_by or "operator")[:20]]
         else:
-            self._execute(
-                "UPDATE improvement_suggestions SET status=?, last_seen_at=? "
-                "WHERE suggestion_id=?", (status, now, suggestion_id))
+            sets.append("status=?")
+            params.append(status)
+            if note:
+                sets.append("notes_from_human=?")
+                params.append(str(note)[:1000])
+        if fixed_in_commit:
+            sets.append("fixed_in_commit=?")
+            params.append(str(fixed_in_commit)[:300])
+        sets.append("last_seen_at=?")
+        params.append(now)
+        params.append(suggestion_id)
+        self._execute(
+            "UPDATE improvement_suggestions SET " + ", ".join(sets)
+            + " WHERE suggestion_id=?", tuple(params))
 
     def get_audit_history(self, limit: int = 50) -> list[dict]:
         rows = self._query(
@@ -1676,6 +1685,101 @@ class MarketMemory:
             except (json.JSONDecodeError, ValueError):
                 continue
         return out
+
+    # ============================================================ Sprint 12
+    # Live-activity instrumentation + auditor sampling hygiene. The orchestrator
+    # publishes its current phase here on every transition (a single-row table so
+    # the write is a cheap UPDATE); a custom log handler writes WARNING+ records
+    # to recent_errors as a capped ring buffer. Both feed the /activity page via
+    # the read-only activity_reader. The store stays ignorant of what a phase
+    # *means* — it persists a label, a detail blob, and timestamps.
+    def update_orchestrator_phase(self, phase: str,
+                                  detail: Optional[dict] = None) -> None:
+        """Publish the orchestrator's current phase. ``phase_started_at`` is
+        bumped only when the phase label actually changes, so the dashboard can
+        show 'in this phase since …'; ``last_updated_at`` and the detail blob
+        refresh every call (cheap heartbeat on a single row)."""
+        now = _now_iso()
+        payload = json.dumps(detail or {}, default=str)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT phase FROM orchestrator_state WHERE state_id=1"
+            ).fetchone()
+            if row is None:
+                self._conn.execute(
+                    "INSERT INTO orchestrator_state (state_id, phase, "
+                    "phase_started_at, phase_detail_json, last_updated_at) "
+                    "VALUES (1,?,?,?,?)", (phase, now, payload, now))
+            elif row["phase"] == phase:
+                self._conn.execute(
+                    "UPDATE orchestrator_state SET phase_detail_json=?, "
+                    "last_updated_at=? WHERE state_id=1", (payload, now))
+            else:
+                self._conn.execute(
+                    "UPDATE orchestrator_state SET phase=?, phase_started_at=?, "
+                    "phase_detail_json=?, last_updated_at=? WHERE state_id=1",
+                    (phase, now, payload, now))
+            self._conn.commit()
+
+    def get_orchestrator_state(self) -> Optional[dict]:
+        rows = self._query(
+            "SELECT * FROM orchestrator_state WHERE state_id=1 LIMIT 1")
+        if not rows:
+            return None
+        d = dict(rows[0])
+        try:
+            d["phase_detail"] = json.loads(d.get("phase_detail_json") or "{}")
+        except (json.JSONDecodeError, ValueError):
+            d["phase_detail"] = {}
+        return d
+
+    def record_recent_error(self, severity: str, module: str, message: str,
+                            context: Optional[dict] = None,
+                            max_rows: int = 1000) -> None:
+        """Append a WARNING+ record and rotate the ring buffer to ``max_rows``.
+        Called by the store/error_logging handler; best-effort by construction
+        (the handler swallows failures so logging can never crash a thread)."""
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO recent_errors (occurred_at, severity, module, "
+                "message, context_json) VALUES (?,?,?,?,?)",
+                (_now_iso(), str(severity)[:20], str(module or "")[:120],
+                 str(message or "")[:1000],
+                 json.dumps(context or {}, default=str)))
+            self._conn.execute(
+                "DELETE FROM recent_errors WHERE error_id NOT IN "
+                "(SELECT error_id FROM recent_errors "
+                " ORDER BY error_id DESC LIMIT ?)", (int(max(1, max_rows)),))
+            self._conn.commit()
+
+    def get_recent_errors(self, limit: int = 200) -> list[dict]:
+        """Recent WARNING+ records, newest first (the orchestrator/test view;
+        the dashboard reads the table directly through activity_reader)."""
+        rows = self._query(
+            "SELECT * FROM recent_errors ORDER BY error_id DESC LIMIT ?",
+            (int(max(1, limit)),))
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["context"] = json.loads(d.get("context_json") or "{}")
+            except (json.JSONDecodeError, ValueError):
+                d["context"] = {}
+            out.append(d)
+        return out
+
+    def get_most_recent_capability(self, niche: str) -> Optional[dict]:
+        """The most recently registered capability for a niche (Sprint 12 §D):
+        ``{name, niche, registered_at}`` or None. The auditor uses
+        ``registered_at`` as a lower bound on the predictions it samples so it
+        stops re-finding bugs a recent capability update already fixed."""
+        rows = self._query(
+            "SELECT name, niche, added_at FROM capabilities WHERE niche=? "
+            "ORDER BY added_at DESC LIMIT 1", (niche,))
+        if not rows:
+            return None
+        return {"name": rows[0]["name"], "niche": rows[0]["niche"],
+                "registered_at": rows[0]["added_at"]}
 
     # --------------------------------------------------------------- helpers
     @staticmethod

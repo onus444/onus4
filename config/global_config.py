@@ -360,6 +360,30 @@ class GlobalConfig:
         self.discord_emit_rotation = True      # portfolio-rotation embeds
 
         # ------------------------------------------------------------------
+        # Live activity + system summary + auditor hygiene (Sprint 12)
+        # ------------------------------------------------------------------
+        # The /activity page polls Section 1/2 every N seconds (HTMX); Section 3
+        # (1h) and 4 (24h) refresh on slower cadences set in the template. The
+        # event-stream window is the "past few minutes" the live ticker covers.
+        self.activity_refresh_seconds = 5
+        self.activity_event_window_minutes = 5
+        # The recent_errors ring buffer is capped; the log handler rotates older
+        # rows out once this many accumulate.
+        self.recent_errors_max_rows = 1000
+
+        # /system-summary export — a single copy-pasteable snapshot.
+        self.system_summary_include_config = True
+        self.system_summary_max_suggestions = 10
+        self.system_summary_max_recent_events = 20
+
+        # Auditor sampling hygiene: bound each niche's audit sample by the
+        # timestamp of its most recent capability so the auditor stops
+        # re-finding bugs that a recent capability update already fixed. The
+        # phantom-suppression window also gates the H5 keyword heuristic.
+        self.audit_sample_respect_capabilities = True
+        self.audit_phantom_suppression_hours = 4
+
+        # ------------------------------------------------------------------
         # Niches
         # ------------------------------------------------------------------
         self.enabled_niches = ["chess", "cs2"]

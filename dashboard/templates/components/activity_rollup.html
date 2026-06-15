@@ -1,0 +1,79 @@
+{# A rollup card (Section 3 / 4). ``rollup`` + ``title`` in context. Rendered
+   both inline on the page and as the HTMX-polled fragment, so it carries no
+   polling attributes itself — the wrapping div on the page owns the trigger. #}
+<div class="card" style="height:100%;">
+  <div class="section-title">{{ title }}</div>
+  <div class="rollup-grid">
+    <div class="stat">
+      <span class="v">{{ rollup.predictions_total }}</span>
+      <span class="k">predictions
+        {% if rollup.predictions_by_niche %}({% for n, c in rollup.predictions_by_niche.items() %}{{ n }} {{ c }}{% if not loop.last %}, {% endif %}{% endfor %}){% endif %}
+      </span>
+    </div>
+    <div class="stat">
+      <span class="v">{{ rollup.decisions_committed }}</span>
+      <span class="k">decisions committed</span>
+    </div>
+    <div class="stat">
+      <span class="v">{{ rollup.settlements_resolved }}</span>
+      <span class="k">settlements resolved</span>
+    </div>
+    <div class="stat">
+      <span class="v">{{ rollup.portfolio_rotations }}</span>
+      <span class="k">portfolio rotations</span>
+    </div>
+    <div class="stat">
+      <span class="v">{{ rollup.audit_cycles }}</span>
+      <span class="k">audit cycles</span>
+    </div>
+    <div class="stat">
+      <span class="v">
+        {% for s in [5,4,3,2,1] %}{{ rollup.new_suggestions.by_severity[s] }}{% if not loop.last %}/{% endif %}{% endfor %}
+      </span>
+      <span class="k">new suggestions (S5→S1)</span>
+    </div>
+    <div class="stat">
+      <span class="v">{{ rollup.web_search.total_calls }}</span>
+      <span class="k">web searches
+        {% if rollup.web_search.by_purpose %}({{ rollup.web_search.cache_hits }} cached){% endif %}
+      </span>
+    </div>
+    <div class="stat">
+      <span class="v">{% if rollup.ai_spend_usd is not none %}${{ '%.2f'|format(rollup.ai_spend_usd) }}{% else %}—{% endif %}</span>
+      <span class="k">AI spend</span>
+    </div>
+    <div class="stat">
+      <span class="v {% if rollup.errors.error %}text-bad{% elif rollup.errors.warning %}text-warn{% endif %}">{{ rollup.errors.error }}/{{ rollup.errors.warning }}</span>
+      <span class="k">errors / warnings</span>
+    </div>
+  </div>
+
+  {% if rollup.web_search.by_purpose %}
+  <div class="muted-note" style="margin-top:.7rem;">
+    web by purpose:
+    {% for p, d in rollup.web_search.by_purpose.items() %}{{ p }} {{ d.cache_hits }}/{{ d.calls }}{% if not loop.last %} · {% endif %}{% endfor %}
+  </div>
+  {% endif %}
+
+  {% if rollup.track_record_delta %}
+  <div style="margin-top:.8rem; border-top:1px solid var(--border); padding-top:.7rem;"
+       class="rollup-grid">
+    <div class="stat">
+      <span class="v">{{ rollup.track_record_delta.decisions_made }}</span>
+      <span class="k">decisions made (24h)</span>
+    </div>
+    <div class="stat">
+      <span class="v">{{ rollup.track_record_delta.decisions_resolved }}</span>
+      <span class="k">decisions resolved</span>
+    </div>
+    <div class="stat">
+      <span class="v">{{ rollup.track_record_delta.avg_brier if rollup.track_record_delta.avg_brier is not none else '—' }}</span>
+      <span class="k">avg brier (resolved)</span>
+    </div>
+    <div class="stat">
+      <span class="v">{% if rollup.total_cost_usd is not none %}${{ '%.2f'|format(rollup.total_cost_usd) }}{% else %}—{% endif %}</span>
+      <span class="k">total cost (all systems)</span>
+    </div>
+  </div>
+  {% endif %}
+</div>

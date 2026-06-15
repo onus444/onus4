@@ -67,25 +67,36 @@
   <div class="section-title">Triage</div>
   <span id="imp-result-{{ suggestion.suggestion_id }}" class="muted-note" style="display:block; margin-bottom:.5rem;"></span>
   {% set base = "/api/improvements/" ~ suggestion.suggestion_id ~ "/status" %}
+  {# Optional commit hash / PR URL, recorded with applied or obsolete and shown
+     here + in the system summary. Included by selector into every triage post. #}
+  <input class="inp" id="fixed-commit" name="fixed_in_commit"
+         placeholder="fixed_in_commit (commit hash / PR URL — optional)"
+         value="{{ suggestion.fixed_in_commit or '' }}"
+         style="width:100%; max-width:420px; margin-bottom:.6rem;">
   <div style="display:flex; gap:.4rem; flex-wrap:wrap; margin-bottom:.7rem;">
     {% for st in ["open","in_progress","applied","dismissed"] %}
-    <form hx-post="{{ base }}" hx-target="#imp-result-{{ suggestion.suggestion_id }}" hx-swap="innerHTML" style="display:inline;">
+    <form hx-post="{{ base }}" hx-target="#imp-result-{{ suggestion.suggestion_id }}"
+          hx-swap="innerHTML" hx-include="#fixed-commit" style="display:inline;">
       <input type="hidden" name="status" value="{{ st }}">
       <button class="btn {% if st == 'dismissed' %}btn-danger{% elif st == 'applied' %}btn-good{% endif %}" type="submit">{{ st }}</button>
     </form>
     {% endfor %}
   </div>
-  <form hx-post="{{ base }}" hx-target="#imp-result-{{ suggestion.suggestion_id }}" hx-swap="innerHTML"
+  <form hx-post="{{ base }}" hx-target="#imp-result-{{ suggestion.suggestion_id }}"
+        hx-swap="innerHTML" hx-include="#fixed-commit"
         style="display:flex; gap:.5rem; align-items:flex-start; flex-wrap:wrap;">
     <input type="hidden" name="status" value="obsolete">
     <input class="inp" name="note" placeholder="reason it's obsolete / fixed" style="flex:1; min-width:240px;">
     <button class="btn" type="submit">Mark obsolete</button>
   </form>
+  {% if suggestion.fixed_in_commit %}
+  <div class="muted-note" style="margin-top:.6rem;">Fixed in: <span class="chip-mono">{{ suggestion.fixed_in_commit }}</span></div>
+  {% endif %}
   {% if suggestion.notes_from_human %}
   <div class="muted-note" style="margin-top:.6rem;">Operator note: {{ suggestion.notes_from_human }}</div>
   {% endif %}
   {% if suggestion.obsoleted_reason %}
-  <div class="muted-note" style="margin-top:.6rem;">Obsoleted ({{ suggestion.obsoleted_at }}): {{ suggestion.obsoleted_reason }}</div>
+  <div class="muted-note" style="margin-top:.6rem;">Obsoleted ({{ suggestion.obsoleted_at }}{% if suggestion.obsoleted_by %} · by {{ suggestion.obsoleted_by }}{% endif %}): {{ suggestion.obsoleted_reason }}</div>
   {% endif %}
 </div>
 

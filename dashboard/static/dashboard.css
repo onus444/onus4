@@ -106,12 +106,35 @@ body { background: var(--bg); color: var(--txt); }
 .dot-green { background: var(--good); }
 .dot-amber { background: var(--warn); }
 .dot-red { background: var(--bad); }
-.dot-pulse.dot-green { animation: pulse 2s infinite; }
+.dot-blue { background: var(--info); }
+.dot-purple { background: var(--edge); }
+.dot-muted { background: var(--muted); }
+.dot-pulse { animation: pulse 2s infinite; }
+.dot-pulse.dot-green { box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 70%, transparent); }
 @keyframes pulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 70%, transparent); }
-  70% { box-shadow: 0 0 0 6px transparent; }
-  100% { box-shadow: 0 0 0 0 transparent; }
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 60%, transparent); opacity: 1; }
+  70% { box-shadow: 0 0 0 7px transparent; opacity: 0.85; }
+  100% { box-shadow: 0 0 0 0 transparent; opacity: 1; }
 }
+
+/* ---------------------------------------------------------- live activity */
+.phase-dot { width: 13px; height: 13px; }
+.activity-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+@media (max-width: 820px) { .activity-grid { grid-template-columns: 1fr; } }
+.evt { display: flex; gap: 0.6rem; align-items: baseline; padding: 0.32rem 0.2rem;
+  border-bottom: 1px solid var(--border); font-size: 0.82rem; }
+.evt:last-child { border-bottom: none; }
+.evt:hover { background: var(--surface-2); }
+.evt-icon { width: 1.1rem; text-align: center; flex: 0 0 auto; }
+.evt-time { color: var(--muted); font-size: 0.72rem; white-space: nowrap;
+  font-family: "JetBrains Mono", monospace; flex: 0 0 auto; }
+.evt-text { overflow: hidden; text-overflow: ellipsis; }
+.rollup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.6rem 1.2rem; }
+.stat { display: flex; flex-direction: column; gap: 2px; }
+.stat .v { font-family: "JetBrains Mono", monospace; font-size: 1.05rem; font-weight: 600; }
+.stat .k { color: var(--muted); font-size: 0.7rem; text-transform: uppercase;
+  letter-spacing: 0.04em; }
 
 /* ---------------------------------------------------------------- hero */
 .hero {

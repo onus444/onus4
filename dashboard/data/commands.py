@@ -25,6 +25,7 @@ ALLOWED_COMMANDS = {
     "force_discovery", "force_prioritization", "reevaluate_market",
     "reevaluate_followed", "pause_orchestrator", "resume_orchestrator",
     "rerun_bootstrap", "reset_circuit_breaker", "update_suggestion_status",
+    "bulk_update_suggestion_status",
 }
 
 

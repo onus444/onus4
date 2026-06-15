@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}System Summary{% endblock %}
+{% block content %}
+
+<div style="display:flex; align-items:center; justify-content:space-between; gap:1rem; flex-wrap:wrap; margin-bottom:.8rem;">
+  <div>
+    <h1 style="font-size:1.4rem; font-weight:700; margin:0;">System Summary</h1>
+    <div class="muted-note" style="margin-top:.2rem;">
+      A fresh, copy-pasteable snapshot of the bot's state — paste it to a
+      collaborator (including Claude) for full context without screenshots.
+      Refresh to capture the current state.
+    </div>
+  </div>
+  <div style="display:flex; gap:.5rem; align-items:center;">
+    <span id="copy-state" class="muted-note"></span>
+    <button class="btn" onclick="copySummary()">Copy to clipboard</button>
+    <a class="btn" href="/system-summary">Refresh</a>
+  </div>
+</div>
+
+<pre id="summary-text" class="block" style="white-space:pre-wrap; max-height:none;">{{ summary_text }}
+
+content hash: {{ summary_hash }}</pre>
+
+<script>
+  function copySummary() {
+    var el = document.getElementById("summary-text");
+    if (!el) return;
+    navigator.clipboard.writeText(el.textContent).then(function () {
+      var s = document.getElementById("copy-state");
+      if (s) { s.textContent = "✓ copied"; setTimeout(function () { s.textContent = ""; }, 2000); }
+    });
+  }
+</script>
+{% endblock %}

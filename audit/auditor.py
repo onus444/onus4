@@ -69,14 +69,20 @@ class AuditorAI:
             return AuditCycleResult(skipped=True)
 
         per_niche_n = cfg_get(self.config, "audit_per_niche_n", 5)
+        respect_caps = cfg_get(self.config, "audit_sample_respect_capabilities",
+                               True)
+        phantom_hours = cfg_get(self.config, "audit_phantom_suppression_hours", 4)
         try:
             sample = select_audit_sample(self.memory, self.ledger, niches,
-                                         per_niche_n=per_niche_n)
+                                         per_niche_n=per_niche_n,
+                                         respect_capabilities=respect_caps)
         except Exception:  # noqa: BLE001 — sampling must not crash the cycle
             log.exception("auditor: sampling failed")
             sample = []
         try:
-            heuristics = find_heuristic_suggestions(self.memory, self.ledger)
+            heuristics = find_heuristic_suggestions(
+                self.memory, self.ledger,
+                phantom_suppression_hours=phantom_hours)
         except Exception:  # noqa: BLE001
             log.exception("auditor: heuristic pass failed")
             heuristics = []
@@ -158,7 +164,8 @@ class AuditorAI:
                 continue
             try:
                 self.memory.mark_suggestion_status(
-                    sid, "obsolete", note=str(mark.get("reason", "")))
+                    sid, "obsolete", note=str(mark.get("reason", "")),
+                    obsoleted_by="auditor")
                 n += 1
             except Exception:  # noqa: BLE001
                 log.exception("auditor: mark obsolete failed for %s", sid)
@@ -183,10 +190,14 @@ class AuditorAI:
         # The heuristic findings are recomputed cheaply for the context so the
         # LLM can corroborate them (they're also recorded regardless).
         try:
+            phantom_hours = cfg_get(self.config,
+                                    "audit_phantom_suppression_hours", 4)
             heuristic_findings = [
                 {"title": s.title, "category": s.category,
                  "severity": s.severity, "affected_niche": s.affected_niche}
-                for s in find_heuristic_suggestions(self.memory, self.ledger)]
+                for s in find_heuristic_suggestions(
+                    self.memory, self.ledger,
+                    phantom_suppression_hours=phantom_hours)]
         except Exception:  # noqa: BLE001
             heuristic_findings = []
         return build_audit_context_text(architecture, open_suggestions,

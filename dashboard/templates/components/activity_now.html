@@ -1,0 +1,36 @@
+{# Sections 1 (NOW) + 2 (PAST 5 MINUTES). Polled every 5s; this fragment is
+   swapped wholesale into #activity-live. ``phase`` + ``events`` in context. #}
+{% set color_dot = {"green":"dot-green","amber":"dot-amber","red":"dot-red",
+                    "blue":"dot-blue","purple":"dot-purple","muted":"dot-muted"} %}
+{% set color_txt = {"green":"text-good","amber":"text-warn","red":"text-bad",
+                    "blue":"text-info","purple":"text-edge","muted":"text-muted"} %}
+
+<div class="card" style="margin-bottom:1rem;">
+  <div class="section-title">Now</div>
+  <div style="display:flex; align-items:center; gap:.7rem; flex-wrap:wrap;">
+    <span class="dot dot-pulse phase-dot {{ color_dot.get(phase.color, 'dot-blue') }} {{ color_txt.get(phase.color, 'text-info') }}"></span>
+    <span style="font-size:1.15rem; font-weight:700;">{{ phase.label }}</span>
+    {% if phase.summary %}<span class="muted-note">{{ phase.summary }}</span>{% endif %}
+    {% if phase.stale %}<span class="badge badge-paused">stale — orchestrator may be down</span>{% endif %}
+  </div>
+  <div class="muted-note" style="margin-top:.4rem;">
+    {% if phase.phase_started_at %}phase started {{ phase.phase_started_at }}
+      {% if phase.age_seconds is not none %}· {{ (phase.age_seconds // 60)|int }}m {{ (phase.age_seconds % 60)|int }}s ago{% endif %}
+    {% else %}no phase timestamp yet{% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <div class="section-title">Past 5 minutes</div>
+  {% if not events %}
+    <div class="muted-note">No activity in the last 5 minutes.</div>
+  {% else %}
+    {% for e in events %}
+    {% if e.link %}<a href="{{ e.link }}" class="evt">{% else %}<div class="evt">{% endif %}
+      <span class="evt-icon {{ color_txt.get(e.color, 'text-muted') }}">{{ e.icon }}</span>
+      <span class="evt-time">{{ e.at }}</span>
+      <span class="evt-text">{{ e.text }}</span>
+    {% if e.link %}</a>{% else %}</div>{% endif %}
+    {% endfor %}
+  {% endif %}
+</div>

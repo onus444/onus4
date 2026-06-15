@@ -15,6 +15,7 @@ a third niche is sampled and heuristic-checked with zero changes here.
 
 from __future__ import annotations
 
+import calendar
 import logging
 import random
 import time
@@ -22,6 +23,37 @@ import time
 from audit.suggestion import Suggestion
 
 log = logging.getLogger(__name__)
+
+
+def _iso_to_epoch(iso) -> float | None:
+    """Epoch of an ISO ``%Y-%m-%dT%H:%M:%SZ`` (UTC) timestamp, or None."""
+    if not iso:
+        return None
+    try:
+        return float(calendar.timegm(
+            time.strptime(str(iso), "%Y-%m-%dT%H:%M:%SZ")))
+    except (ValueError, TypeError):
+        return None
+
+
+def _niche_sample_floor(memory, niche: str, default_since: float,
+                        respect_capabilities: bool) -> float:
+    """Lower bound (epoch) on the predictions sampled for a niche. With
+    ``respect_capabilities`` on, it's the timestamp of the niche's most recent
+    capability marker — so predictions generated BEFORE a recent fix (no longer
+    representative of the current system) are excluded. Falls back to the default
+    lookback window when the niche has no capability on record. Reads the store
+    only (never niche code) — niche-agnostic."""
+    if not respect_capabilities:
+        return default_since
+    try:
+        cap = memory.get_most_recent_capability(niche)
+    except Exception:  # noqa: BLE001 — a floor lookup must not crash sampling
+        cap = None
+    if not cap:
+        return default_since
+    epoch = _iso_to_epoch(cap.get("registered_at"))
+    return epoch if epoch is not None else default_since
 
 # The AI "raising its hand" about an upstream bug in its own reasoning text.
 DIAGNOSTIC_KEYWORDS = (
@@ -125,16 +157,24 @@ def _merge_candidates(ledger_rows: list[dict], mem_rows: list[dict]) -> dict:
 def select_audit_sample(memory, ledger, niches: list[str],
                         per_niche_n: int = 5,
                         lookback_hours: int = 1,
-                        rng: random.Random | None = None) -> list[dict]:
+                        rng: random.Random | None = None,
+                        respect_capabilities: bool = True) -> list[dict]:
     """Choose interesting predictions for this audit cycle.
 
     For each niche, return up to ``per_niche_n`` predictions per heuristic
     category (HIGH_CONFIDENCE, LOW_CONFIDENCE_AI_OVERRIDE, QUANT_NEAR_FLOOR,
     AI_FLAGGED_QUANT_BUG, NEW_SUBJECT, DATA_WISHLIST_HEAVY) plus a small random
     CONTROL set. Predictions audited in the last 24h are deprioritized (kept only
-    to fill a category that would otherwise be empty)."""
+    to fill a category that would otherwise be empty).
+
+    Sprint 12 §D: each niche's sample is bounded below by the timestamp of the
+    most recent capability registered for that niche (when
+    ``respect_capabilities`` is on). This prevents the auditor from re-finding
+    bugs that a recent capability update already fixed — predictions generated
+    before the fix no longer represent the current system."""
     rng = rng or random.Random()
-    since = time.time() - lookback_hours * 3600.0
+    now = time.time()
+    default_since = now - lookback_hours * 3600.0
     try:
         recently_audited = memory.recently_audited_market_ids(24.0)
     except Exception:  # noqa: BLE001 — sampling must never crash the cycle
@@ -143,6 +183,11 @@ def select_audit_sample(memory, ledger, niches: list[str],
     selected: dict[str, dict] = {}
 
     for niche in niches:
+        since = _niche_sample_floor(memory, niche, default_since,
+                                    respect_capabilities)
+        # Translate the (possibly capability-bounded) floor back into the
+        # lookback_hours the memory-side feed expects.
+        niche_lookback_hours = max(0.0, (now - since) / 3600.0)
         try:
             ledger_rows = ledger.recent_predictions_with_ai(
                 niche, since=since, limit=500)
@@ -150,7 +195,7 @@ def select_audit_sample(memory, ledger, niches: list[str],
             ledger_rows = []
         try:
             mem_rows = memory.get_recent_predictions(
-                niche, lookback_hours=lookback_hours, limit=500)
+                niche, lookback_hours=niche_lookback_hours, limit=500)
         except Exception:  # noqa: BLE001
             mem_rows = []
         candidates = _merge_candidates(ledger_rows, mem_rows)
@@ -289,7 +334,9 @@ def _new_subject_flags(memory, niche: str, candidates: dict) -> dict:
 # ======================================================================
 # Heuristic (LLM-free) suggestions — H1-H5
 # ======================================================================
-def find_heuristic_suggestions(memory, ledger) -> list[Suggestion]:
+def find_heuristic_suggestions(memory, ledger,
+                               phantom_suppression_hours: float = 4.0
+                               ) -> list[Suggestion]:
     """Cheap, deterministic patterns that don't need an LLM call."""
     findings: list[Suggestion] = []
     now = time.time()
@@ -303,11 +350,30 @@ def find_heuristic_suggestions(memory, ledger) -> list[Suggestion]:
     findings += _h2_ai_fighting_quant(recent)
     findings += _h3_never_resolving_subjects(memory)
     findings += _h4_unreliable_data_source(recent)
-    findings += _h5_ai_raising_hand(recent, now)
+    findings += _h5_ai_raising_hand(recent, now, memory,
+                                    phantom_suppression_hours)
     findings += _h6_decision_quality_drift(memory)
     findings += _h7_startup_portfolio_churn(memory)
     findings += _h8_stale_decisions(memory)
     return findings
+
+
+def _recently_capability_fixed(memory, niche: str, now: float,
+                               hours: float) -> bool:
+    """True when ``niche`` registered a capability within the last ``hours`` —
+    the phantom-suppression signal (the symptom a heuristic flags may already be
+    addressed by a fresh capability; suppress until post-fix predictions
+    accumulate). Reads the store only; niche-agnostic."""
+    if not niche or niche == "system" or memory is None:
+        return False
+    try:
+        cap = memory.get_most_recent_capability(niche)
+    except Exception:  # noqa: BLE001
+        return False
+    if not cap:
+        return False
+    epoch = _iso_to_epoch(cap.get("registered_at"))
+    return epoch is not None and epoch >= now - hours * 3600.0
 
 
 def _h1_model_cant_predict(recent: list[dict], now: float) -> list[Suggestion]:
@@ -663,9 +729,16 @@ def _decision_epoch(decided_at) -> float | None:
         return None
 
 
-def _h5_ai_raising_hand(recent: list[dict], now: float) -> list[Suggestion]:
+def _h5_ai_raising_hand(recent: list[dict], now: float, memory=None,
+                        phantom_suppression_hours: float = 4.0
+                        ) -> list[Suggestion]:
     """The AI's reasoning text mentions diagnostic keywords in > 3 predictions
-    in the last hour — it's raising its hand about an upstream bug."""
+    in the last hour — it's raising its hand about an upstream bug.
+
+    Sprint 12 §D: if the niche registered a capability addressing this category
+    within ``phantom_suppression_hours``, suppress the finding until enough
+    fresh (post-capability) predictions accumulate — otherwise the keyword
+    pile-up from before the fix keeps re-surfacing a phantom finding."""
     hour = [r for r in recent if (r.get("created_at") or 0) >= now - 3600]
     by_niche: dict[str, list[str]] = {}
     for r in hour:
@@ -675,6 +748,12 @@ def _h5_ai_raising_hand(recent: list[dict], now: float) -> list[Suggestion]:
     out = []
     for niche, mids in by_niche.items():
         if len(mids) <= 3:
+            continue
+        if _recently_capability_fixed(memory, niche, now,
+                                      phantom_suppression_hours):
+            log.info("auditor H5: suppressing '%s' — capability registered "
+                     "within %.0fh (phantom suppression)", niche,
+                     phantom_suppression_hours)
             continue
         out.append(Suggestion.create(
             category="code", severity=4,

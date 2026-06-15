@@ -63,6 +63,16 @@ class Orchestrator:
         # Sprint 3: persistent market memory + discovery layer.
         self.memory = MarketMemory(cfg_get(config, "memory_path",
                                            "onus4_memory.sqlite"))
+        # Sprint 12: mirror WARNING+ log records into recent_errors so the
+        # /activity dashboard's errors/warnings stream has a source. Best-effort
+        # install — a logging-bridge failure must never stop the orchestrator.
+        try:
+            from store.error_logging import install_recent_error_logging
+            install_recent_error_logging(
+                self.memory,
+                max_rows=cfg_get(config, "recent_errors_max_rows", 1000))
+        except Exception:  # noqa: BLE001 — observability is never load-bearing
+            log.exception("failed to install recent-error logging")
         self.matcher = NicheMarketMatcher(config)
 
         self.niches = build_niches(config)
@@ -572,6 +582,7 @@ class Orchestrator:
         memory (web searches), since decisions run decoupled from the scan."""
         if self._paused:
             return
+        self._set_phase("committing_decisions")
         for niche_name, niche in self.niches.items():
             for row in self.memory.get_followed_markets(niche_name):
                 market_id = row.get("market_id")
@@ -596,6 +607,7 @@ class Orchestrator:
                              or ("YES" if (prediction.get("probability") or 0)
                                  > 0.5 else "NO"),
                              prediction.get("probability") or 0.0)
+        self._set_phase("idle")
 
     def _decision_view(self, market_id: str) -> dict | None:
         """The DecisionMaker's prediction view: the ledger's normalized latest
@@ -614,6 +626,7 @@ class Orchestrator:
         return view
 
     def _settlement_pass(self) -> None:
+        self._set_phase("settling")
         try:
             self.settlement_poller.poll(
                 self.memory, self.ledger, self.catalog, self.reporter,
@@ -624,10 +637,24 @@ class Orchestrator:
                 niches=self.niches)
         except Exception:  # noqa: BLE001
             log.exception("settlement pass failed")
+        finally:
+            self._set_phase("idle")
+
+    # -------------------------------------------------- live activity (S12)
+    def _set_phase(self, phase: str, detail: dict = None) -> None:
+        """Publish the orchestrator's current phase for the activity dashboard.
+        A cheap update on a single-row table. Niche-agnostic: the phase label and
+        any per-niche context arrive from the caller (this helper holds no niche
+        knowledge). Best-effort — a publish failure never affects trading."""
+        try:
+            self.memory.update_orchestrator_phase(phase, detail or {})
+        except Exception:  # noqa: BLE001 — instrumentation is never load-bearing
+            log.exception("orchestrator: phase publish failed (%s)", phase)
 
     # ------------------------------------------------------------- scan
     def scan_niche(self, niche_name: str) -> dict:
         """One full pass over one niche. Returns a small stats dict."""
+        self._set_phase("scanning", {"niche": niche_name})
         niche = self.niches[niche_name]
         stats = {"niche": niche_name, "markets": 0, "predictions": 0,
                  "intents": 0, "orders": 0, "rejections": {}}
@@ -909,6 +936,10 @@ class Orchestrator:
             if name in self._disabled_niches:
                 continue
             self.scan_niche(name)
+        # Back to rest between cycles — the activity dashboard reads this as
+        # "idle" with the interval so it can show "next scan in Xm".
+        self._set_phase("idle", {"interval_seconds": cfg_get(
+            self.config, "scan_interval_seconds", 300)})
 
     # -------------------------------------------------- dashboard commands (S8)
     def _poll_dashboard_commands(self) -> None:
@@ -1171,6 +1202,7 @@ class Orchestrator:
             return
         if not cfg_get(self.config, "audit_enabled", True):
             return
+        self._set_phase("auditing")
         try:
             result = self.auditor.run_audit_cycle(niches=list(self.niches.keys()))
             log.info("audit cycle: audited=%d new=%d resurfaced=%d obsoleted=%d "
@@ -1179,6 +1211,8 @@ class Orchestrator:
                      result.obsoleted, result.skipped, result.empty)
         except Exception:  # noqa: BLE001 — an audit failure must not crash the bot
             log.exception("audit cycle failed")
+        finally:
+            self._set_phase("idle")
 
     # ============================================ startup ritual (Sprint 11)
     # The deliberate, observable five-step wake-up sequence. The orchestrator is
@@ -1192,6 +1226,7 @@ class Orchestrator:
         if not cfg_get(self.config, "startup_ritual_enabled", True):
             return None
         import os
+        self._set_phase("startup_ritual", {"step": "running"})
         ritual = StartupRitual(
             memory=self.memory, decision_maker=self.decision_maker,
             niches=self.niches, config=self.config,
@@ -1201,7 +1236,10 @@ class Orchestrator:
             predict_view_fn=self._startup_predict_view,
             audit_prime_fn=self._startup_audit_prime,
             reporter=self.reporter, process_pid=os.getpid())
-        return ritual.run()
+        try:
+            return ritual.run()
+        finally:
+            self._set_phase("idle")
 
     def data_sources_loaded(self) -> list:
         """Every globally-registered data source instance (Sprint 11)."""

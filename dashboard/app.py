@@ -17,9 +17,9 @@ from fastapi.templating import Jinja2Templates
 
 from dashboard.config import DashboardConfig
 from dashboard.formatting import FILTERS
-from dashboard.routes import (ai_activity, api, calibration, control, home,
-                              improvements, niches, predictions, startup_audits,
-                              track_record)
+from dashboard.routes import (activity, ai_activity, api, calibration, control,
+                              home, improvements, niches, predictions,
+                              startup_audits, system_summary, track_record)
 
 log = logging.getLogger(__name__)
 
@@ -41,8 +41,9 @@ def create_app(cfg: DashboardConfig | None = None) -> FastAPI:
     app.mount("/static", StaticFiles(directory=str(_BASE / "static")),
               name="static")
 
-    for module in (home, niches, predictions, calibration, ai_activity,
-                   improvements, control, track_record, startup_audits, api):
+    for module in (home, activity, niches, predictions, calibration,
+                   ai_activity, improvements, control, track_record,
+                   startup_audits, system_summary, api):
         app.include_router(module.router)
 
     log.info("dashboard: routes registered (memory=%s ledger=%s)",

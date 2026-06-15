@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Activity{% endblock %}
+{% block content %}
+
+<h1 style="font-size:1.4rem; font-weight:700;">Live Activity</h1>
+<div class="muted-note" style="margin:.2rem 0 1rem;">
+  What the bot is doing right now, most-recent first. Sections refresh on their
+  own cadence — no full-page reloads.
+</div>
+
+{# Sections 1 + 2 — polled every 5s, swapped in place. #}
+<div id="activity-live"
+     hx-get="/activity/live" hx-trigger="every {{ live_refresh }}s"
+     hx-swap="innerHTML">
+  {% include "components/activity_now.html" %}
+</div>
+
+{# Sections 3 + 4 — slower rollups, side by side (one column on mobile). #}
+<div class="activity-grid" style="margin-top:1rem;">
+  <div id="rollup-hour"
+       hx-get="/activity/rollup/hour" hx-trigger="every {{ hour_refresh }}s"
+       hx-swap="innerHTML">
+    {% with rollup = rollup_hour, title = "PAST HOUR" %}
+      {% include "components/activity_rollup.html" %}
+    {% endwith %}
+  </div>
+  <div id="rollup-day"
+       hx-get="/activity/rollup/day" hx-trigger="every {{ day_refresh }}s"
+       hx-swap="innerHTML">
+    {% with rollup = rollup_day, title = "PAST 24 HOURS" %}
+      {% include "components/activity_rollup.html" %}
+    {% endwith %}
+  </div>
+</div>
+
+{% endblock %}

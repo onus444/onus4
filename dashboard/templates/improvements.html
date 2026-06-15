@@ -76,17 +76,47 @@
   <button class="btn" type="submit">Apply</button>
 </form>
 
+{# ---- Bulk action toolbar (appears only when ≥1 row is checked) ---- #}
+<div id="bulk-toolbar" class="card"
+     style="display:none; margin-bottom:.7rem; position:sticky; top:56px; z-index:20;
+            gap:.6rem; flex-wrap:wrap; align-items:center;">
+  <strong><span id="bulk-count">0</span> selected</strong>
+  <input class="inp" id="bulk-commit" placeholder="fixed_in_commit (commit / PR — optional)" style="min-width:240px;">
+  <input class="inp" id="bulk-reason" placeholder="shared reason (for obsolete)" style="min-width:200px;">
+  <button class="btn btn-good" id="bulk-applied"
+          hx-post="/api/improvements/bulk" hx-target="#bulk-result" hx-swap="innerHTML"
+          hx-include="[name='suggestion_ids']:checked, #bulk-commit, #bulk-reason"
+          hx-vals='{"status":"applied"}'>Mark applied</button>
+  <button class="btn btn-danger" id="bulk-dismiss"
+          hx-post="/api/improvements/bulk" hx-target="#bulk-result" hx-swap="innerHTML"
+          hx-include="[name='suggestion_ids']:checked, #bulk-commit, #bulk-reason"
+          hx-vals='{"status":"dismissed"}'
+          hx-confirm="Dismiss the selected suggestions?">Dismiss selected</button>
+  <button class="btn" id="bulk-obsolete"
+          hx-post="/api/improvements/bulk" hx-target="#bulk-result" hx-swap="innerHTML"
+          hx-include="[name='suggestion_ids']:checked, #bulk-commit, #bulk-reason"
+          hx-vals='{"status":"obsolete"}'
+          hx-confirm="Mark the selected suggestions obsolete (with the reason above)?">Mark obsolete</button>
+  <span id="bulk-result" class="muted-note"></span>
+</div>
+
 {# ---- List ---- #}
 {% if not suggestions %}
 <div class="card"><span class="muted-note">
   No suggestions match. {% if filters.status == 'open' %}If the system is good,
   the auditor objectively has little to say — that's the goal.{% endif %}
 </span></div>
+{% else %}
+<label class="muted-note" style="display:flex; gap:.4rem; align-items:center; margin-bottom:.5rem;">
+  <input type="checkbox" id="bulk-select-all" onclick="onusBulkSelectAll(this)"> select all visible
+</label>
 {% endif %}
 
 {% for s in suggestions %}
 <div class="card card-hover" style="margin-bottom:.7rem;">
   <div style="display:flex; align-items:center; gap:.6rem; flex-wrap:wrap;">
+    <input type="checkbox" class="bulk-check" name="suggestion_ids"
+           value="{{ s.suggestion_id }}" aria-label="select {{ s.title }}">
     <span class="sev-badge {{ severity_class[s.severity] }}" title="severity {{ s.severity }}">S{{ s.severity }}</span>
     <span class="cat-badge">{{ s.category }}</span>
     <a href="/improvements/{{ s.suggestion_id }}" style="font-weight:600; font-size:1rem;">{{ s.title }}</a>
@@ -111,6 +141,30 @@
 {% endfor %}
 
 <script>
+  // Bulk selection: the toolbar shows only when ≥1 row is checked; the bulk
+  // buttons disable when none are. hx-include picks up the checked boxes by
+  // selector, so no wrapping form is needed.
+  function onusBulkUpdate() {
+    var sel = document.querySelectorAll(".bulk-check:checked").length;
+    var count = document.getElementById("bulk-count");
+    if (count) count.textContent = sel;
+    var bar = document.getElementById("bulk-toolbar");
+    if (bar) bar.style.display = sel > 0 ? "flex" : "none";
+    ["bulk-applied", "bulk-dismiss", "bulk-obsolete"].forEach(function (id) {
+      var b = document.getElementById(id);
+      if (b) b.disabled = sel === 0;
+    });
+  }
+  function onusBulkSelectAll(box) {
+    document.querySelectorAll(".bulk-check").forEach(function (c) {
+      c.checked = box.checked;
+    });
+    onusBulkUpdate();
+  }
+  document.addEventListener("change", function (e) {
+    if (e.target && e.target.classList.contains("bulk-check")) onusBulkUpdate();
+  });
+
   // "Next audit in Xm" countdown from the last audit + cadence.
   (function () {
     var el = document.getElementById("next-audit");

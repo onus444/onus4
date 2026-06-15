@@ -64,6 +64,14 @@ If a previously-open suggestion appears to have been fixed (you can see the
 symptom is gone in recent predictions), call mark_suggestion_obsolete with a
 brief note explaining what you observed.
 
+When you see a suggestion in the open queue that matches a symptom you no longer
+observe in CURRENT (post-most-recent-capability) predictions, use
+mark_suggestion_obsolete with a reason like "symptom no longer present in current
+predictions after capability X registered Y ago." The sample you are given is
+already bounded to predictions generated since the most recent capability update
+for each niche, so the absence of a symptom in this sample is strong evidence the
+fix landed. This prevents the queue from accumulating phantom findings.
+
 Be honest. If the system is genuinely working well on a niche, say so and
 produce no suggestions for that niche this cycle. The operator values useful
 signal over volume — if the system is good, you should objectively have little
