@@ -240,6 +240,20 @@ def get_known_niches(path: str) -> list[str]:
     return [r["niche"] for r in rows]
 
 
+def list_niche_statuses(path: str) -> dict:
+    """The niche on/off toggle rows keyed by niche name (Sprint 13) — the Control
+    panel's Niches section reads this to render each niche's state dot, last-
+    toggled time, reason, and operator notes. An absent table (older DB) yields
+    {} so the page degrades to 'all enabled'."""
+    rows = _q(path, "SELECT * FROM niche_status")
+    out: dict = {}
+    for r in rows:
+        d = dict(r)
+        d["enabled"] = bool(d.get("enabled"))
+        out[d["niche"]] = d
+    return out
+
+
 def get_player_handle(path: str, display_name: str) -> Optional[dict]:
     """Cached player resolution (handle + ratings) for subject context on the
     prediction-detail page. None if never resolved. Chess-flavored but harmless

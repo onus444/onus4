@@ -245,6 +245,18 @@ class StartupRitual:
         min_score = cfg_get(self.config, "priority_min_score", 0.25)
         max_map = cfg_get(self.config, "max_predictions_per_cycle", {}) or {}
         for niche_name in self.niches:
+            # Sprint 13: a disabled niche is skipped entirely here — no new
+            # follows promoted, no existing follows reassessed. Its current
+            # follows stay followed (so re-enabling resumes cleanly) and still
+            # settle via the settlement poller, which never consults this table.
+            try:
+                status = self.memory.get_niche_status(niche_name)
+            except Exception:  # noqa: BLE001 — a missing table ≠ a dead ritual
+                status = None
+            if status and not status.get("enabled"):
+                log.info("startup portfolio (%s): niche disabled — skipping "
+                         "reassessment", niche_name)
+                continue
             try:
                 followed = self.memory.get_followed_markets(niche_name)
             except Exception:  # noqa: BLE001

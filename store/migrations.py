@@ -672,6 +672,52 @@ def _mem_017_sprint12(conn: sqlite3.Connection) -> None:
                 f"ALTER TABLE improvement_suggestions ADD COLUMN {col} {ddl}")
 
 
+@MEMORY.register(18, "niche_status")
+def _mem_018_niche_status(conn: sqlite3.Connection) -> None:
+    """Sprint 13 Part A: per-niche on/off toggling.
+
+    The toggle is niche-agnostic infrastructure — chess, cs2, mlb, and every
+    future niche read from this one table. A disabled niche is skipped by the
+    scan/prioritize loop and the startup ritual's portfolio reassessment, but its
+    already-followed markets STILL settle normally (the settlement poller never
+    consults this table) so the track record is preserved.
+
+    Seeding is deterministic: the three known niches are seeded enabled
+    (idempotent INSERT OR IGNORE so a pre-existing row is never clobbered), then
+    cs2 is forced disabled with its reason via a final UPDATE — so regardless of
+    whether the default-enabled seed ran first, the migration always ends with
+    cs2 OFF (the PandaScore free tier serves pre-CS2 2020-2023 data and the paid
+    tier excludes betting use, so the niche has no usable live feed yet)."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS niche_status (
+            niche TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            last_enabled_at TEXT,
+            last_disabled_at TEXT,
+            disabled_reason TEXT,
+            operator_notes TEXT,
+            last_updated_at TEXT NOT NULL
+        );
+
+        INSERT OR IGNORE INTO niche_status
+            (niche, enabled, last_enabled_at, last_updated_at)
+        VALUES
+            ('chess', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                          strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            ('cs2',   1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                          strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            ('mlb',   1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                          strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+
+        UPDATE niche_status
+           SET enabled = 0,
+               last_disabled_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+               disabled_reason = 'PandaScore free tier returns pre-CS2 (2020-2023) data; paid tier excludes betting use; awaiting free CS2 data source.',
+               last_updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE niche = 'cs2';
+    """)
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

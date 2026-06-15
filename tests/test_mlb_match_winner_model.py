@@ -1,0 +1,122 @@
+"""MLB match-winner model: log5 + Pythagorean math, pitcher cap, home field."""
+
+import types
+
+from niches.mlb.models.match_winner import MLBMatchWinnerModel
+from niches.mlb.team_resolver import MLBTeamResolver
+
+
+def _market(mid="KXMLBGAME-26JUN15LADNYM-LAD"):
+    return types.SimpleNamespace(market_id=mid, venue="paper",
+                                 yes_bid=None, yes_ask=None)
+
+
+class _FakeAPI:
+    """Fixed team/pitcher stats, no schedule (no probable pitchers)."""
+
+    def __init__(self, team_stats, pitchers=None):
+        self._team_stats = team_stats
+        self._pitchers = pitchers or {}
+
+    def get_team_season_stats(self, team_id, season=None):
+        return self._team_stats.get(team_id)
+
+    def get_pitcher_season_stats(self, player_id, season=None):
+        return self._pitchers.get(player_id)
+
+    def get_schedule(self, start_date, end_date=None):
+        return []
+
+
+# ----------------------------------------------------------- pure math
+def test_pythagorean_math():
+    # Equal runs scored/allowed → 0.500.
+    assert abs(MLBMatchWinnerModel._pythagorean(700, 700) - 0.5) < 1e-9
+    # More runs scored than allowed → above 0.5.
+    p = MLBMatchWinnerModel._pythagorean(800, 600)
+    assert 0.5 < p < 1.0
+    # Hand value with exponent 1.83.
+    expected = (800 ** 1.83) / ((800 ** 1.83) + (600 ** 1.83))
+    assert abs(p - expected) < 1e-9
+
+
+def test_pythagorean_zero_runs_is_neutral():
+    assert MLBMatchWinnerModel._pythagorean(0, 0) == 0.5
+
+
+def test_log5_math():
+    # Against a league-average (0.5) opponent, you keep your own win rate.
+    assert abs(MLBMatchWinnerModel._log5(0.6, 0.5) - 0.6) < 1e-9
+    # Two equal teams → coin flip.
+    assert abs(MLBMatchWinnerModel._log5(0.55, 0.55) - 0.5) < 1e-9
+    # Hand value: log5(0.6, 0.4) = 0.36 / 0.52.
+    assert abs(MLBMatchWinnerModel._log5(0.6, 0.4) - (0.36 / 0.52)) < 1e-9
+
+
+# ----------------------------------------------------------- predict
+def test_home_field_advantage_applied():
+    # Two identical teams → log5 0.5; home gets +0.04, away -0.04.
+    stats = {147: {"runs_scored": 600, "runs_allowed": 600, "games_played": 80},
+             119: {"runs_scored": 600, "runs_allowed": 600, "games_played": 80}}
+    model = MLBMatchWinnerModel()
+    resolver = MLBTeamResolver()
+    ctx = {"mlb_stats_api": _FakeAPI(stats), "mlb_team_resolver": resolver,
+           "memory": None}
+
+    home_meta = {"subject_team": "NYY", "opponent_team": "LAD", "is_home": True}
+    away_meta = {"subject_team": "NYY", "opponent_team": "LAD", "is_home": False}
+    home = model.predict(_market(), home_meta, ctx)
+    away = model.predict(_market(), away_meta, ctx)
+    assert abs(home.quant_prob - 0.54) < 1e-6
+    assert abs(away.quant_prob - 0.46) < 1e-6
+
+
+def test_pitcher_adjustment_capped():
+    stats = {147: {"runs_scored": 600, "runs_allowed": 600, "games_played": 80},
+             119: {"runs_scored": 600, "runs_allowed": 600, "games_played": 80}}
+    # A huge ERA gap would imply a >0.12 shift; the model must cap it.
+    pitchers = {10: {"ERA": 1.00}, 20: {"ERA": 9.00}}
+    meta = {"subject_team": "NYY", "opponent_team": "LAD", "is_home": False,
+            "probable_pitcher_subject_id": 10,
+            "probable_pitcher_opponent_id": 20}
+    model = MLBMatchWinnerModel()
+    ctx = {"mlb_stats_api": _FakeAPI(stats, pitchers),
+           "mlb_team_resolver": MLBTeamResolver(), "memory": None}
+    pred = model.predict(_market(), meta, ctx)
+    # base 0.5 + capped pitcher +0.12 - home 0.04 = 0.58.
+    assert pred.features["pitcher_adjustment"] == 0.12
+    assert abs(pred.quant_prob - 0.58) < 1e-6
+
+
+def test_abstains_on_unresolved_team():
+    model = MLBMatchWinnerModel()
+    ctx = {"mlb_stats_api": _FakeAPI({}), "mlb_team_resolver": MLBTeamResolver(),
+           "memory": None}
+    meta = {"subject_team": "ZZZ", "opponent_team": "LAD", "is_home": True}
+    assert model.predict(_market(), meta, ctx) is None
+
+
+def test_abstains_on_missing_runs():
+    stats = {147: {"runs_scored": None, "runs_allowed": None,
+                   "games_played": 0}}
+    model = MLBMatchWinnerModel()
+    ctx = {"mlb_stats_api": _FakeAPI(stats), "mlb_team_resolver": MLBTeamResolver(),
+           "memory": None}
+    meta = {"subject_team": "NYY", "opponent_team": "LAD", "is_home": True}
+    assert model.predict(_market(), meta, ctx) is None
+
+
+def test_strong_favorite_is_not_a_placeholder():
+    # A clearly better team at home with its ace should land well above 0.5.
+    stats = {147: {"runs_scored": 820, "runs_allowed": 600, "games_played": 80},
+             119: {"runs_scored": 600, "runs_allowed": 780, "games_played": 80}}
+    pitchers = {10: {"ERA": 2.80}, 20: {"ERA": 4.50}}
+    meta = {"subject_team": "NYY", "opponent_team": "LAD", "is_home": True,
+            "probable_pitcher_subject_id": 10,
+            "probable_pitcher_opponent_id": 20}
+    model = MLBMatchWinnerModel()
+    ctx = {"mlb_stats_api": _FakeAPI(stats, pitchers),
+           "mlb_team_resolver": MLBTeamResolver(), "memory": None}
+    pred = model.predict(_market(), meta, ctx)
+    assert pred.quant_prob > 0.6
+    assert pred.model_name == "mlb_match_winner_v1"

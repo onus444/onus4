@@ -15,10 +15,12 @@ def build_niches(config) -> dict[str, Niche]:
     from config import cfg_get
     from niches.chess.niche import ChessNiche
     from niches.cs2.niche import Cs2Niche
+    from niches.mlb.niche import MLBNiche
 
     available = {
         "chess": ChessNiche,
         "cs2": Cs2Niche,
+        "mlb": MLBNiche,
     }
     enabled = cfg_get(config, "enabled_niches", list(available))
     out: dict[str, Niche] = {}
@@ -43,10 +45,12 @@ def build_discoveries(config, matcher=None, memory=None) -> dict:
     from config import cfg_get
     from niches.chess.discovery import ChessDiscovery
     from niches.cs2.discovery import Cs2Discovery
+    from niches.mlb.discovery import MLBDiscovery
 
     available = {
         "chess": ChessDiscovery,
         "cs2": Cs2Discovery,
+        "mlb": MLBDiscovery,
     }
     enabled = cfg_get(config, "enabled_niches", list(available))
     out = {}

@@ -73,6 +73,10 @@ _FALLBACK_SCOPE = {
             "version. Also excludes AI/tech rankings (coding model "
             "benchmarks), corporate event markets (Tesla deliveries), and "
             "non-game tournaments."),
+    "mlb": ("Major League Baseball game, series, and season outcomes — daily "
+            "game winners, series winners, total-runs over/under, playoff "
+            "series, and the World Series winner. Excludes all other sports and "
+            "leagues and non-game markets."),
 }
 
 
@@ -207,6 +211,6 @@ class NicheMarketMatcher:
 def system_prompt_for(niche_name: str) -> Optional[str]:
     """The classification system prompt for a niche (always available now —
     the prompt is generated per niche rather than bundled)."""
-    if niche_name in ("chess", "cs2"):
+    if niche_name in ("chess", "cs2", "mlb"):
         return _classify_system_prompt(niche_name)
     return None

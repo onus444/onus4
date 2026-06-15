@@ -225,6 +225,16 @@ class GlobalConfig:
             "PANDASCORE_API_URL", "https://api.pandascore.co")
 
         # ------------------------------------------------------------------
+        # MLB data (Sprint 13 — MLB Stats API, free + official, no key)
+        # ------------------------------------------------------------------
+        self.enable_mlb = True
+        # Schedule cache TTL (intra-day games go final) and the longer TTL for
+        # team/pitcher season stats (they barely move game-to-game).
+        self.mlb_stats_api_cache_seconds = 300
+        self.mlb_team_stats_refresh_seconds = 3600   # team stats once per hour
+        self.discord_webhook_mlb = os.environ.get("DISCORD_WEBHOOK_MLB", "")
+
+        # ------------------------------------------------------------------
         # Market memory (Sprint 3) — the intelligence layer
         # ------------------------------------------------------------------
         self.memory_path = os.environ.get("ONUS4_MEMORY", "onus4_memory.sqlite")
@@ -242,7 +252,11 @@ class GlobalConfig:
         # Only the top-N prioritized markets per niche per cycle get the full
         # prediction + AI researcher pipeline. The rest are tracked in memory
         # (with their score and reason) but not predicted on.
-        self.max_predictions_per_cycle = {"chess": 10, "cs2": 5}
+        self.max_predictions_per_cycle = {"chess": 10, "cs2": 5, "mlb": 15}
+        # Per-niche minimum priority score override (MLB has many daily games and
+        # a denser slate; the orchestrator reads the global ``priority_min_score``
+        # but this records the intended per-niche floors for future use).
+        self.priority_min_score_per_niche = {"mlb": 0.25}
         # Markets scoring below this don't get predicted on at all. Sprint 6:
         # the scoring formula now weights research-ability over current
         # liquidity, so the threshold is meaningful again (most Kalshi markets
@@ -386,7 +400,7 @@ class GlobalConfig:
         # ------------------------------------------------------------------
         # Niches
         # ------------------------------------------------------------------
-        self.enabled_niches = ["chess", "cs2"]
+        self.enabled_niches = ["chess", "cs2", "mlb"]
 
     @staticmethod
     def _load_niche_webhooks() -> dict:
@@ -403,7 +417,7 @@ class GlobalConfig:
         import logging
         log = logging.getLogger(__name__)
         result = {}
-        for niche in ["chess", "cs2"]:
+        for niche in ["chess", "cs2", "mlb"]:
             url = os.environ.get(f"DISCORD_WEBHOOK_{niche.upper()}", "")
             if url:
                 result[niche] = url

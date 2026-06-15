@@ -19,6 +19,7 @@ router = APIRouter()
 # ignored, so a stray field can't smuggle params into a command.
 _PARAM_KEYS = {
     "toggle_niche": ("niche", "enabled"),
+    "set_niche_enabled": ("niche", "enabled", "reason", "notes"),
     "set_llm_daily_budget": ("usd",),
     "reset_llm_cycle": (),
     "force_discovery": ("niche",),
@@ -44,6 +45,7 @@ def control_page(request: Request):
         "budget": snap.get("llm_budget", {}) or {},
         "paused": bool(snap.get("paused")),
         "disabled_niches": snap.get("disabled_niches", []) or [],
+        "niche_statuses": mem.list_niche_statuses(c.memory_path),
         "recent": cmd.get_recent_commands(c.memory_path, limit=15),
     })
 
@@ -78,7 +80,8 @@ async def submit(request: Request):
     form = dict(parse_qsl(body, keep_blank_values=True))
     command_type = str(form.get("command_type", ""))
     raw = {k: form.get(k) for k in
-           ("niche", "enabled", "usd", "market_id", "capability", "weeks")}
+           ("niche", "enabled", "usd", "market_id", "capability", "weeks",
+            "reason", "notes")}
     keys = _PARAM_KEYS.get(command_type, ())
     params = {k: _coerce(k, raw.get(k)) for k in keys if raw.get(k) is not None}
 

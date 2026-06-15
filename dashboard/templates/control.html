@@ -86,19 +86,48 @@
 
 </div>
 
-{# ---- Per-niche controls ---- #}
+{# ---- Per-niche controls (Sprint 13: persistent niche toggle) ---- #}
 <div class="card" style="margin-top:1rem;">
   <div class="section-title">Niches</div>
+  <div class="muted-note" style="margin-bottom:.6rem;">
+    Toggling a niche persists to <code>niche_status</code> and survives restarts.
+    A disabled niche stops being scanned, prioritized, and reassessed — but its
+    already-followed markets still settle, so the track record is preserved.
+  </div>
   <table class="data">
-    <thead><tr><th>Niche</th><th>State</th><th>Actions</th></tr></thead>
+    <thead><tr><th>Niche</th><th>State</th><th>Last toggled</th><th>Set state · notes / reason</th><th>Other</th></tr></thead>
     <tbody>
       {% for n in niches %}
+      {% set st = niche_statuses.get(n) %}
+      {% set is_enabled = st.enabled if st is not none else (n not in disabled_niches) %}
+      {% set tip = (st.disabled_reason or '') if st else '' %}
+      {% set note = (st.operator_notes or '') if st else '' %}
       <tr>
         <td style="font-weight:600;">{{ n }}</td>
-        <td>{% if n in disabled_niches %}<span class="text-warn">disabled</span>{% else %}<span class="text-good">enabled</span>{% endif %}</td>
+        <td title="{{ tip }}{% if note %}{% if tip %} · {% endif %}{{ note }}{% endif %}">
+          {% if is_enabled %}
+            <span style="color:#2ecc71;">●</span> <span class="text-good">enabled</span>
+          {% else %}
+            <span style="color:#888;">●</span> <span class="text-warn">disabled</span>
+          {% endif %}
+        </td>
+        <td class="muted-note">
+          {% if st %}{{ (st.last_disabled_at if not is_enabled else st.last_enabled_at) or st.last_updated_at or '—' }}{% else %}—{% endif %}
+        </td>
+        <td>
+          <form hx-post="/control/command" hx-target="#cmd-result" hx-swap="innerHTML"
+                style="display:flex; gap:.4rem; align-items:flex-start; flex-wrap:wrap;">
+            <input type="hidden" name="command_type" value="set_niche_enabled">
+            <input type="hidden" name="niche" value="{{ n }}">
+            <textarea class="inp" name="notes" rows="1" placeholder="notes (optional)"
+                      style="flex:1; min-width:160px;">{{ note }}</textarea>
+            <input class="inp" name="reason" placeholder="disable reason" style="min-width:140px;"
+                   value="{{ tip }}">
+            <button class="btn btn-good" type="submit" name="enabled" value="true">Enable</button>
+            <button class="btn btn-danger" type="submit" name="enabled" value="false">Disable</button>
+          </form>
+        </td>
         <td style="display:flex; gap:.4rem; flex-wrap:wrap;">
-          {{ cmd_button('Enable', 'toggle_niche', 'btn btn-good', {'niche':n,'enabled':'true'}) }}
-          {{ cmd_button('Disable', 'toggle_niche', 'btn btn-danger', {'niche':n,'enabled':'false'}) }}
           {{ cmd_button('Force discovery', 'force_discovery', 'btn', {'niche':n}) }}
           {{ cmd_button('Force prioritization', 'force_prioritization', 'btn', {'niche':n}) }}
           {{ cmd_button('Re-eval followed', 'reevaluate_followed', 'btn', {'niche':n}) }}

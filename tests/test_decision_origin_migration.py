@@ -35,9 +35,10 @@ def test_existing_decisions_default_to_scheduled():
         "VALUES ('M1','chess','2026-06-01T00:00:00Z','YES',0.6,0.4,'{}')")
     conn.commit()
 
-    # Migration 16 adds origin DEFAULT 'scheduled' (17 — Sprint 12 — follows).
+    # Migration 16 adds origin DEFAULT 'scheduled' (17 — Sprint 12, 18 — Sprint
+    # 13 niche_status — follow).
     applied = MEMORY.ensure_schema(conn)
-    assert applied == 2
+    assert applied == 3
 
     cols = {r[1] for r in conn.execute("PRAGMA table_info(market_decisions)")}
     assert "origin" in cols

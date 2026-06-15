@@ -102,7 +102,7 @@ def test_credit_check_other_error_is_unknown(orch, monkeypatch):
 
 def test_census_inventories_capabilities(orch):
     census = orch._startup_capability_census()
-    assert set(census["niches"]) == {"chess", "cs2"}
+    assert set(census["niches"]) == {"chess", "cs2", "mlb"}
     assert "models_by_niche" in census
     assert census["mode"] == "PAPER"
     assert census["anthropic_credits_available"]["status"] == "disabled"

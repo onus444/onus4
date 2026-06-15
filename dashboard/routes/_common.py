@@ -17,7 +17,7 @@ from dashboard.data import ledger_reader as led
 from dashboard.data import memory_reader as mem
 
 # Fallback niche set when the memory DB is empty (the bot has never run).
-_DEFAULT_NICHES = ["chess", "cs2"]
+_DEFAULT_NICHES = ["chess", "cs2", "mlb"]
 
 
 def cfg(request):

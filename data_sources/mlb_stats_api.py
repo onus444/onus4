@@ -1,0 +1,423 @@
+"""MLB Stats API client wrapper.
+
+Single responsibility: provide structured access to MLB game schedules, team
+records, season stats, and probable pitchers from MLB's free official Stats API
+(https://statsapi.mlb.com — unauthenticated, no key required). It is a dumb pipe
+with caching and health reporting; it contains NO prediction logic. The model
+that starts "helping" the source is a layering bug.
+
+The underlying HTTP layer is the well-maintained ``MLB-StatsAPI`` library
+(``pip install MLB-StatsAPI``, imported as ``statsapi``) — we don't roll our own
+HTTP when a maintained wrapper exists. The import is optional: if the library
+isn't installed the source degrades to ``healthy=False`` and every accessor
+returns an empty result, exactly like PandaScore degrades without an API key.
+The MLB niche then simply can't price (the quant abstains) rather than crashing.
+
+Rate-limit prudence: the Stats API publishes no strict limits but we treat it
+with respect. Every accessor is cached locally — the schedule for a short TTL
+(it changes intra-day as games go final), team/pitcher season stats for an hour
+(they barely move game-to-game). Schedule is fetched once per scan cycle; team
+and pitcher stats are fetched on demand and cached aggressively.
+
+Swappability (SRP): a different provider (SportsDataIO, etc.) drops in by
+replacing ONLY this file — the niche consumes the dict shapes documented on each
+method, never the underlying library.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from datetime import datetime
+from typing import Any, Optional
+
+from config import cfg_get
+from data_sources.base import DataSource, SourceHealth
+
+log = logging.getLogger(__name__)
+
+try:  # optional dependency — degrade cleanly when absent (mirrors PandaScore)
+    import statsapi  # type: ignore
+except Exception:  # noqa: BLE001 — ImportError or a broken transitive dep
+    statsapi = None
+
+
+def _to_float(value) -> Optional[float]:
+    """Parse a stat value (often a string like '4.10' or '.275') to float, or
+    None when it's missing/sentinel ('-', '.---', '')."""
+    if value is None:
+        return None
+    s = str(value).strip()
+    if not s or s in ("-", ".---", "--", "null"):
+        return None
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_int(value) -> Optional[int]:
+    f = _to_float(value)
+    return int(f) if f is not None else None
+
+
+class MLBStatsAPISource(DataSource):
+    """The MLB Stats API as an onus4 data source."""
+
+    name = "mlb_stats_api"
+    description = (
+        "MLB Stats API (free, official, no key). Query: {kind:'schedule', "
+        "date:'YYYY-MM-DD'} or {kind:'schedule', start_date, end_date} for the "
+        "game schedule with probable pitchers; the wrapper also exposes "
+        "get_team_season_stats(team_id), get_pitcher_season_stats(player_id), "
+        "and get_head_to_head(a,b) for the quant model."
+    )
+    # The Stats API is forgiving but unmetered politeness is the rule.
+    min_request_interval = 0.5
+    cache_ttl = 300.0   # schedule TTL (intra-day games go final)
+
+    def __init__(self, memory=None, config=None) -> None:
+        super().__init__()
+        self.memory = memory
+        self.config = config
+        # Season/per-entity stats barely move game-to-game — cache for an hour.
+        self._stats_ttl = cfg_get(config, "mlb_team_stats_refresh_seconds", 3600)
+        self._schedule_ttl = cfg_get(config, "mlb_stats_api_cache_seconds", 300)
+        # A second cache, keyed by accessor+args, for the dict-returning methods
+        # (the base-class cache only covers the list[dict] get() path).
+        self._memo: dict[tuple, tuple[float, Any]] = {}
+
+    @property
+    def available(self) -> bool:
+        return statsapi is not None
+
+    # ------------------------------------------------------- DataSource ABC
+    def fetch(self, query: dict) -> Any:
+        """Raw schedule fetch (the only get()-path query). Returns an explicit
+        empty marker when the library is unavailable so normalize() yields []
+        and the niche degrades rather than crashing."""
+        if statsapi is None:
+            return {"backend": "nolib", "data": []}
+        kind = query.get("kind", "schedule")
+        if kind != "schedule":
+            return {"backend": "unsupported", "data": []}
+        params: dict = {}
+        if query.get("date"):
+            params["date"] = query["date"]
+        if query.get("start_date"):
+            params["start_date"] = query["start_date"]
+        if query.get("end_date"):
+            params["end_date"] = query["end_date"]
+        if not params:
+            params["date"] = datetime.now().strftime("%Y-%m-%d")
+        return {"backend": "api", "data": statsapi.schedule(**params)}
+
+    def normalize(self, raw: Any) -> list[dict]:
+        if not isinstance(raw, dict) or raw.get("backend") != "api":
+            return []
+        now = time.time()
+        out: list[dict] = []
+        for g in raw.get("data", []) or []:
+            out.append(self._normalize_game(g, now))
+        return out
+
+    @staticmethod
+    def _normalize_game(g: dict, now: float) -> dict:
+        return {
+            "source": "mlb_stats_api",
+            "record_type": "game",
+            "game_id": g.get("game_id"),
+            "game_date": g.get("game_date"),
+            "game_datetime": g.get("game_datetime"),
+            "status": g.get("status"),
+            "home_team": g.get("home_name"),
+            "away_team": g.get("away_name"),
+            "home_id": g.get("home_id"),
+            "away_id": g.get("away_id"),
+            "home_score": g.get("home_score"),
+            "away_score": g.get("away_score"),
+            "probable_pitcher_home": g.get("home_probable_pitcher"),
+            "probable_pitcher_away": g.get("away_probable_pitcher"),
+            "probable_pitcher_home_id": g.get("home_probable_pitcher_id"),
+            "probable_pitcher_away_id": g.get("away_probable_pitcher_id"),
+            "venue": g.get("venue_name"),
+            "fetched_at": now,
+        }
+
+    def health_check(self) -> SourceHealth:
+        """Cheap probe: fetch today's schedule and time it. Unhealthy (never
+        raising) when the library is missing or the API is unreachable."""
+        if statsapi is None:
+            return SourceHealth(
+                self.name, False, 0.0,
+                detail="MLB-StatsAPI library not installed — `pip install "
+                       "MLB-StatsAPI`; MLB niche abstains until present")
+        start = time.time()
+        try:
+            games = self.get_schedule(datetime.now().strftime("%Y-%m-%d"))
+            ms = (time.time() - start) * 1000
+            return SourceHealth(self.name, True, ms,
+                                detail=f"{len(games)} games today",
+                                last_success_at=time.time())
+        except Exception as exc:  # noqa: BLE001 — health checks must not raise
+            ms = (time.time() - start) * 1000
+            return SourceHealth(self.name, False, ms, detail=str(exc)[:200])
+
+    def health_query(self) -> dict:
+        return {"kind": "schedule"}
+
+    # ------------------------------------------------------- memo helper
+    def _cached(self, key: tuple, producer, ttl: float):
+        """Memoize a dict-returning accessor for ``ttl`` seconds. Keeps per-team
+        and per-pitcher stats from being re-fetched every market we score."""
+        now = time.time()
+        hit = self._memo.get(key)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+        value = producer()
+        self._memo[key] = (now, value)
+        return value
+
+    @staticmethod
+    def _current_season() -> int:
+        return datetime.now().year
+
+    # ------------------------------------------------------- public accessors
+    def get_schedule(self, start_date: str, end_date: str | None = None
+                     ) -> list[dict]:
+        """Games in the date window (inclusive). Each dict carries game_id,
+        game_date, home/away team + id, status, probable pitchers (+ ids), and
+        venue. Cached for the schedule TTL via the base get() path."""
+        query = {"kind": "schedule"}
+        if end_date:
+            query["start_date"] = start_date
+            query["end_date"] = end_date
+        else:
+            query["date"] = start_date
+        return self.get(query)
+
+    def cache_ttl_for(self, query: dict) -> float:
+        return self._schedule_ttl
+
+    def get_all_teams(self) -> list[dict]:
+        """All 30 MLB teams as ``{team_id, name, abbreviation}`` — the bootstrap
+        pre-fetch. Cached for the stats TTL (the team list never changes mid-
+        season)."""
+        def _produce() -> list[dict]:
+            if statsapi is None:
+                return []
+            try:
+                resp = statsapi.get("teams", {"sportId": 1})
+            except Exception as exc:  # noqa: BLE001
+                log.info("mlb: get_all_teams failed: %s", exc)
+                return []
+            out = []
+            for t in (resp or {}).get("teams", []) or []:
+                out.append({"team_id": t.get("id"), "name": t.get("name"),
+                            "abbreviation": t.get("abbreviation")})
+            return out
+        return self._cached(("all_teams",), _produce, self._stats_ttl)
+
+    def get_team(self, team_id: int) -> Optional[dict]:
+        """Team metadata for one id, or None."""
+        for t in self.get_all_teams():
+            if t.get("team_id") == team_id:
+                return t
+        return None
+
+    def get_team_by_name(self, name: str) -> Optional[dict]:
+        """Resolve a team name/abbreviation to a team record via the library's
+        lookup_team. None when nothing matches."""
+        if statsapi is None or not name:
+            return None
+        def _produce():
+            try:
+                matches = statsapi.lookup_team(name)
+            except Exception as exc:  # noqa: BLE001
+                log.info("mlb: lookup_team(%r) failed: %s", name, exc)
+                return None
+            if not matches:
+                return None
+            t = matches[0]
+            return {"team_id": t.get("id"), "name": t.get("name"),
+                    "abbreviation": t.get("teamCode") or t.get("abbreviation")}
+        return self._cached(("team_by_name", name.lower()), _produce,
+                            self._stats_ttl)
+
+    def get_team_season_stats(self, team_id: int, season: int | None = None
+                              ) -> dict:
+        """Season-to-date team stats: runs_scored, runs_allowed, wins, losses,
+        win_pct, games_played, ops, era, recent_form_last_10, home_record,
+        away_record. Missing values are None — the model treats them as absent
+        features (honest low confidence) rather than fabricating numbers."""
+        season = season or self._current_season()
+
+        def _produce() -> dict:
+            hitting = self._team_stat_split(team_id, season, "hitting")
+            pitching = self._team_stat_split(team_id, season, "pitching")
+            record = self._team_record(team_id, season)
+            wins = _to_int(record.get("wins"))
+            losses = _to_int(record.get("losses"))
+            gp = (wins or 0) + (losses or 0)
+            return {
+                "team_id": team_id,
+                "season": season,
+                "runs_scored": _to_float(hitting.get("runs")),
+                "runs_allowed": _to_float(pitching.get("runs")),
+                "wins": wins,
+                "losses": losses,
+                "win_pct": (wins / gp) if gp else None,
+                "games_played": gp,
+                "ops": _to_float(hitting.get("ops")),
+                "era": _to_float(pitching.get("era")),
+                "team_fip": None,   # not exposed by the Stats API; AI may refine
+                "recent_form_last_10": record.get("last_ten"),
+                "home_record": record.get("home"),
+                "away_record": record.get("away"),
+            }
+
+        return self._cached(("team_stats", team_id, season), _produce,
+                            self._stats_ttl)
+
+    def get_pitcher_season_stats(self, player_id: int, season: int | None = None
+                                 ) -> Optional[dict]:
+        """A starter's season stats: ERA, WHIP, FIP, IP, K, BB,
+        recent_starts_last_5. None when no player id is given (no probable
+        pitcher announced) or the lookup fails — the model then simply skips the
+        pitcher adjustment."""
+        if not player_id or statsapi is None:
+            return None
+        season = season or self._current_season()
+
+        def _produce() -> Optional[dict]:
+            try:
+                data = statsapi.player_stat_data(
+                    player_id, group="pitching", type="season")
+            except Exception as exc:  # noqa: BLE001
+                log.info("mlb: pitcher %s stat fetch failed: %s",
+                         player_id, exc)
+                return None
+            stats = self._first_stat_block(data)
+            if not stats:
+                return None
+            return {
+                "player_id": player_id,
+                "season": season,
+                "ERA": _to_float(stats.get("era")),
+                "WHIP": _to_float(stats.get("whip")),
+                "FIP": None,    # not exposed; left absent rather than guessed
+                "IP": _to_float(stats.get("inningsPitched")),
+                "K": _to_int(stats.get("strikeOuts")),
+                "BB": _to_int(stats.get("baseOnBalls")),
+                "recent_starts_last_5": None,
+            }
+
+        return self._cached(("pitcher_stats", player_id, season), _produce,
+                            self._stats_ttl)
+
+    def get_head_to_head(self, team_a_id: int, team_b_id: int,
+                         season: int | None = None) -> dict:
+        """This season's head-to-head between two teams: ``{games, a_wins,
+        b_wins, recent}`` derived from the schedule. Empty counts when the API is
+        unavailable — the model falls back to season-level strength only."""
+        season = season or self._current_season()
+
+        def _produce() -> dict:
+            if statsapi is None:
+                return {"games": 0, "a_wins": 0, "b_wins": 0, "recent": []}
+            try:
+                sched = statsapi.schedule(
+                    start_date=f"{season}-03-01", end_date=f"{season}-12-01",
+                    team=team_a_id, opponent=team_b_id)
+            except Exception as exc:  # noqa: BLE001
+                log.info("mlb: head_to_head(%s,%s) failed: %s",
+                         team_a_id, team_b_id, exc)
+                return {"games": 0, "a_wins": 0, "b_wins": 0, "recent": []}
+            a_wins = b_wins = games = 0
+            recent: list[dict] = []
+            for g in sched or []:
+                if str(g.get("status", "")).lower() != "final":
+                    continue
+                games += 1
+                winning_id = g.get("winning_team")
+                home_id, away_id = g.get("home_id"), g.get("away_id")
+                home_score = _to_int(g.get("home_score"))
+                away_score = _to_int(g.get("away_score"))
+                winner_id = None
+                if home_score is not None and away_score is not None:
+                    winner_id = home_id if home_score > away_score else away_id
+                if winner_id == team_a_id:
+                    a_wins += 1
+                elif winner_id == team_b_id:
+                    b_wins += 1
+                recent.append({"game_date": g.get("game_date"),
+                               "winner": winning_id})
+            return {"games": games, "a_wins": a_wins, "b_wins": b_wins,
+                    "recent": recent[-5:]}
+
+        return self._cached(("h2h", team_a_id, team_b_id, season), _produce,
+                            self._stats_ttl)
+
+    # ------------------------------------------------------- internals
+    def _team_stat_split(self, team_id: int, season: int, group: str) -> dict:
+        """The flat ``stat`` dict for one stat group (hitting|pitching) of a team
+        season, or {} when unavailable. Parses the Stats API ``teams`` endpoint
+        hydrated with season stats."""
+        if statsapi is None:
+            return {}
+        try:
+            resp = statsapi.get("teams", {
+                "teamIds": team_id, "sportId": 1, "season": season,
+                "hydrate": f"stats(group=[{group}],type=[season],season={season})",
+            })
+        except Exception as exc:  # noqa: BLE001
+            log.info("mlb: team %s %s stats failed: %s", team_id, group, exc)
+            return {}
+        for t in (resp or {}).get("teams", []) or []:
+            for block in t.get("stats", []) or []:
+                grp = ((block.get("group") or {}).get("displayName")
+                       or "").lower()
+                if grp and grp != group:
+                    continue
+                splits = block.get("splits") or []
+                if splits:
+                    return splits[0].get("stat", {}) or {}
+        return {}
+
+    def _team_record(self, team_id: int, season: int) -> dict:
+        """W/L + split records for a team from standings, or {} when
+        unavailable. Standings group records by division, so we scan every
+        division for the matching team id."""
+        if statsapi is None:
+            return {}
+        try:
+            data = statsapi.standings_data(season=season)
+        except Exception as exc:  # noqa: BLE001
+            log.info("mlb: standings(%s) failed: %s", season, exc)
+            return {}
+        for division in (data or {}).values():
+            for team in (division or {}).get("teams", []) or []:
+                if team.get("team_id") == team_id or team.get("id") == team_id:
+                    return {
+                        "wins": team.get("w"),
+                        "losses": team.get("l"),
+                        "last_ten": team.get("last_ten"),
+                        "home": team.get("home"),
+                        "away": team.get("away"),
+                    }
+        return {}
+
+    @staticmethod
+    def _first_stat_block(data: dict) -> dict:
+        """Pull the flat season ``stats`` dict from a player_stat_data payload,
+        tolerant of the library's nested shape."""
+        if not isinstance(data, dict):
+            return {}
+        stats = data.get("stats")
+        if isinstance(stats, list) and stats:
+            block = stats[0]
+            if isinstance(block, dict):
+                return block.get("stats") or block.get("stat") or {}
+        if isinstance(stats, dict):
+            return stats
+        return {}

@@ -44,16 +44,31 @@ def _known_niche(orch, params: dict) -> str:
 
 
 # ------------------------------------------------------------------ handlers
-def _toggle_niche(orch, params: dict) -> str:
+def _set_niche_enabled(orch, params: dict) -> str:
+    """Sprint 13: persist a niche on/off toggle (niche_status table) AND mirror it
+    into the in-session disabled set so the scan loop honors it immediately. A
+    disabled niche stops being scanned/reassessed but its followed markets keep
+    settling — the settlement poller never reads the toggle."""
     niche = _known_niche(orch, params)
     enabled = params.get("enabled", True)
     if not isinstance(enabled, bool):
         raise DashboardCommandError("'enabled' must be a boolean")
+    reason = str(params.get("reason", "") or "")
+    notes = str(params.get("notes", "") or "")
+    orch.memory.set_niche_enabled(niche, enabled, reason=reason, notes=notes)
     if enabled:
         orch._disabled_niches.discard(niche)
         return f"niche {niche} enabled"
     orch._disabled_niches.add(niche)
-    return f"niche {niche} disabled (scans skipped)"
+    return (f"niche {niche} disabled (scans skipped; existing followed markets "
+            f"still settle)")
+
+
+def _toggle_niche(orch, params: dict) -> str:
+    """Backward-compatible alias for the pre-Sprint-13 in-session-only toggle.
+    Now persists through the same niche_status path as ``set_niche_enabled`` so a
+    toggle survives a restart."""
+    return _set_niche_enabled(orch, params)
 
 
 def _set_llm_daily_budget(orch, params: dict) -> str:
@@ -202,6 +217,7 @@ def _bulk_update_suggestion_status(orch, params: dict) -> str:
 
 COMMAND_HANDLERS = {
     "toggle_niche": _toggle_niche,
+    "set_niche_enabled": _set_niche_enabled,
     "set_llm_daily_budget": _set_llm_daily_budget,
     "reset_llm_cycle": _reset_llm_cycle,
     "force_discovery": _force_discovery,

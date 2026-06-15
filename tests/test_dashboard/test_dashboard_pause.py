@@ -40,4 +40,7 @@ def test_disabled_niche_skipped_but_others_run(orch, monkeypatch):
     orch._poll_dashboard_commands()
     orch.scan_all()
     assert "chess" not in scanned
-    assert "cs2" in scanned                       # other niches still scanned
+    # cs2 ships disabled by default (Sprint 13 niche_status seed), so the other
+    # niche that keeps scanning is mlb — disabling one niche never stops the rest.
+    assert "mlb" in scanned
+    assert "cs2" not in scanned

@@ -20,6 +20,7 @@ from data_sources.chesscom import ChessComSource
 from data_sources.esports_hltv import EsportsSource
 from data_sources.kalshi_catalog import KalshiCatalogSource
 from data_sources.lichess import LichessSource
+from data_sources.mlb_stats_api import MLBStatsAPISource
 from data_sources.odds.kalshi_odds import KalshiOddsSource
 from data_sources.odds.polymarket_odds import PolymarketOddsSource
 from data_sources.pandascore import PandaScoreSource
@@ -74,6 +75,13 @@ class Orchestrator:
         except Exception:  # noqa: BLE001 — observability is never load-bearing
             log.exception("failed to install recent-error logging")
         self.matcher = NicheMarketMatcher(config)
+
+        # Sprint 13: MLB Stats API (free, no key). Registered after memory so the
+        # source can read/cache through it, and before build_niches so the MLB
+        # niche resolves it by name. Degrades cleanly (healthy=False, empty
+        # results) when the MLB-StatsAPI library isn't installed.
+        if cfg_get(config, "enable_mlb", True):
+            register_source(MLBStatsAPISource(self.memory, config))
 
         self.niches = build_niches(config)
         # Inject memory so niches can read learnings/history at predict time.
@@ -152,6 +160,15 @@ class Orchestrator:
         # commands. Graceful — the scheduler keeps running; scans just no-op.
         self._paused = False
         self._disabled_niches: set[str] = set()
+        # Sprint 13: hydrate the in-session disabled set from the persistent
+        # niche_status table so a niche toggled off in a prior session stays off
+        # across restarts (and the dashboard snapshot reflects it immediately).
+        try:
+            for st in self.memory.list_niche_statuses():
+                if not st.get("enabled"):
+                    self._disabled_niches.add(st["niche"])
+        except Exception:  # noqa: BLE001 — a missing table ≠ a dead orchestrator
+            log.exception("startup: niche_status hydration failed")
         # Background bootstrap daemon threads (launched in run_forever, never in
         # __init__ — see _start_background_bootstraps). Kept only so a future
         # introspection/shutdown can find them; they're daemons either way.
@@ -931,9 +948,14 @@ class Orchestrator:
         if not self._discovered or (self._scan_count - 1) % interval == 0:
             self._discovery_pass()
         for name in self.niches:
-            # A niche toggled off from the dashboard is skipped (still tracked,
-            # never scanned) until it's toggled back on.
-            if name in self._disabled_niches:
+            # A niche toggled off (persistent niche_status table, Sprint 13) or
+            # disabled in-session is skipped: still tracked, never scanned, until
+            # it's toggled back on. Disabled niches STILL settle existing
+            # decisions — the settlement poller never consults this guard, so a
+            # mid-season disable preserves the track record of followed markets.
+            status = self.memory.get_niche_status(name)
+            if (status and not status["enabled"]) or name in self._disabled_niches:
+                log.debug("scan: skipping disabled niche %s", name)
                 continue
             self.scan_niche(name)
         # Back to rest between cycles — the activity dashboard reads this as

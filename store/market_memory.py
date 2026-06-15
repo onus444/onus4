@@ -987,6 +987,53 @@ class MarketMemory:
             "result_message=? WHERE id=?",
             (status, _now_iso(), str(result_message)[:500], int(command_id)))
 
+    # ----------------------------------------------------- niche status (S13)
+    # The niche on/off toggle. Niche-agnostic: chess, cs2, mlb, and any future
+    # niche share these three helpers. A disabled niche is skipped by the
+    # scan/prioritize loop and the startup ritual's portfolio reassessment, but
+    # its followed markets still settle (the settlement poller never reads this).
+    def get_niche_status(self, niche: str) -> Optional[dict]:
+        """One niche's toggle row, or None if the niche has never been recorded
+        (the caller treats an absent row as enabled — opt-out, not opt-in)."""
+        rows = self._query(
+            "SELECT * FROM niche_status WHERE niche=? LIMIT 1", (niche,))
+        if not rows:
+            return None
+        d = dict(rows[0])
+        d["enabled"] = bool(d.get("enabled"))
+        return d
+
+    def list_niche_statuses(self) -> list[dict]:
+        """Every recorded niche toggle row, ordered by niche name."""
+        rows = self._query("SELECT * FROM niche_status ORDER BY niche")
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["enabled"] = bool(d.get("enabled"))
+            out.append(d)
+        return out
+
+    def set_niche_enabled(self, niche: str, enabled: bool,
+                          reason: str = "", notes: str = "") -> None:
+        """Enable/disable a niche, stamping the appropriate transition time and
+        the operator's reason/notes. Upserts so a niche with no prior row (a
+        freshly added one) is created on first toggle. ``disabled_reason`` carries
+        the reason when disabling (cleared on enable); ``operator_notes`` is the
+        operator's free-text note, always overwritten by the supplied value."""
+        now = _now_iso()
+        ts_col = "last_enabled_at" if enabled else "last_disabled_at"
+        self._execute(
+            f"INSERT INTO niche_status "
+            f"(niche, enabled, disabled_reason, operator_notes, "
+            f" last_updated_at, {ts_col}) VALUES (?,?,?,?,?,?) "
+            f"ON CONFLICT(niche) DO UPDATE SET enabled=excluded.enabled, "
+            f"disabled_reason=excluded.disabled_reason, "
+            f"operator_notes=excluded.operator_notes, "
+            f"last_updated_at=excluded.last_updated_at, "
+            f"{ts_col}=excluded.{ts_col}",
+            (niche, 1 if enabled else 0, "" if enabled else reason,
+             notes, now, now))
+
     def set_system_state(self, key: str, value: dict) -> None:
         """Upsert a key→JSON system-state snapshot (e.g. the dashboard pulse)."""
         self._execute(
