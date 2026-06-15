@@ -102,9 +102,16 @@ class GlobalConfig:
         # prediction AI orchestrator. When a cap is hit the system degrades
         # gracefully (quant-only predictions, keyword-only discovery) and posts
         # a single WARN to the system channel rather than burning credits.
-        self.llm_max_calls_per_scan_cycle = 5     # safety net per scan cycle
-        self.llm_max_calls_per_day = 200
-        self.llm_daily_budget_usd = 2.00          # soft cap: warn 80%, halt 100%
+        self.llm_max_calls_per_scan_cycle = 20    # safety net per scan cycle
+        # The startup ritual front-loads decisions across EVERY enabled niche in
+        # one burst before the first scan cycle, so it gets its own, larger per-
+        # cycle allowance (the daily call/dollar caps below still apply). Without
+        # this it shared the steady-state cycle cap and starved later niches —
+        # the first niche's markets exhausted the budget and the rest (MLB) got
+        # neither a quant baseline nor an AI fallback. See LLMBudget.
+        self.llm_startup_budget_calls = 60
+        self.llm_max_calls_per_day = 500
+        self.llm_daily_budget_usd = 5.00          # soft cap: warn 80%, halt 100%
         # Rough per-call cost estimate (USD) used for the soft budget. Tuned to
         # a small-batch Opus call; exact spend is reconciled by the provider.
         self.llm_est_cost_per_call_usd = 0.01

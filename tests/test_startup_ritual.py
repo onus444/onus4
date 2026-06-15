@@ -79,6 +79,33 @@ def test_all_five_steps_run_and_record_persisted(memory, config):
     assert decision["origin"] == "startup_ritual"
 
 
+def test_disabled_niche_gets_no_startup_decisions(memory, config):
+    """A niche toggled off in niche_status is fully inert in step 4: its stale
+    followed list produces no decisions and no predict/AI pass (so it can't burn
+    the startup LLM budget before enabled niches are reached)."""
+    _follow(memory, "KXCS2-1", niche="cs2")     # disabled niche, has a follow
+    _follow(memory, "KXMLB-1", niche="mlb")     # enabled niche
+    memory.set_niche_enabled("cs2", False, reason="niche disabled for live scans")
+    # Isolate step 4: skip the step-3 reassessment that would unfollow markets
+    # absent from the (empty) priority pool.
+    config.rotation_enabled = False
+
+    predicted = []
+
+    def _predict(row, niche):
+        predicted.append(row.get("market_id"))
+        return {"market_id": row.get("market_id"), "niche": "mlb",
+                "probability": 0.6, "confidence": 0.3}
+
+    ritual = _build(memory, config, niches={"cs2": object(), "mlb": object()},
+                    predict=_predict)
+    record = ritual.run()
+
+    made = {d["market_id"] for d in record.step_4_decisions["decisions_made"]}
+    assert made == {"KXMLB-1"}                   # only the enabled niche decided
+    assert predicted == ["KXMLB-1"]              # cs2 never even hit predict_view
+
+
 def test_step_error_is_contained(memory, config):
     """A step that raises is logged and recorded, but later steps still run."""
     def boom():

@@ -108,8 +108,22 @@ class MLBMatchWinnerModel(QuantModel):
         rs_a, ra_a = stats_a.get("runs_scored"), stats_a.get("runs_allowed")
         rs_b, ra_b = stats_b.get("runs_scored"), stats_b.get("runs_allowed")
         if None in (rs_a, ra_a, rs_b, ra_b):
-            log.info("mlb_match_winner_v1: abstaining on %s (missing team runs)",
-                     market.market_id)
+            # The team-stats fetch came back without runs for at least one side,
+            # so pythag/log5 has nothing to compute and we honestly abstain (a
+            # 0.500 placeholder would poison calibration). Log the team ids,
+            # season, and the raw stats dicts at WARNING so the operator can see
+            # WHICH side is empty and whether it's a fetch/parse miss vs the
+            # Stats API genuinely having no current-season data yet — instead of
+            # a bare "missing team runs". When the API truly has nothing, the AI
+            # standalone path still prices the market.
+            log.warning(
+                "mlb_match_winner: abstaining on %s (missing team runs) — "
+                "season=%s, team_a=%s(id=%s) runs=%s/%s, "
+                "team_b=%s(id=%s) runs=%s/%s; stats_a=%r stats_b=%r",
+                market.market_id, stats_a.get("season") or stats_b.get("season"),
+                team_a.get("canonical_name"), team_a.get("team_id"), rs_a, ra_a,
+                team_b.get("canonical_name"), team_b.get("team_id"), rs_b, ra_b,
+                stats_a, stats_b)
             return None
 
         pyth_a = self._pythagorean(rs_a, ra_a)

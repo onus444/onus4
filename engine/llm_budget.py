@@ -43,23 +43,30 @@ class LLMBudget:
                  budget_key: str = "llm_daily_budget_usd",
                  calls_day_key: str = "llm_max_calls_per_day",
                  calls_cycle_key: str = "llm_max_calls_per_scan_cycle",
+                 startup_cycle_key: str = "llm_startup_budget_calls",
                  default_budget: float = 2.00,
                  default_calls_day: int = 200,
-                 default_calls_cycle: int = 5) -> None:
+                 default_calls_cycle: int = 5,
+                 default_startup_cycle: int = 60) -> None:
         self.config = config
         # Which config attribute each ceiling reads from. Defaulted so existing
         # callers (the prediction budget) keep their exact behavior.
         self._budget_key = budget_key
         self._calls_day_key = calls_day_key
         self._calls_cycle_key = calls_cycle_key
+        self._startup_cycle_key = startup_cycle_key
         self._default_budget = default_budget
         self._default_calls_day = default_calls_day
         self._default_calls_cycle = default_calls_cycle
+        self._default_startup_cycle = default_startup_cycle
         self._lock = threading.Lock()
         self._day = _utc_date()
         self._calls_today = 0
         self._cost_today = 0.0
         self._cycle_calls = 0
+        # When set, overrides the per-cycle ceiling for the current cycle (used
+        # by the one-time startup burst). None = use the steady-state cycle cap.
+        self._cycle_cap_override: int | None = None
         self._warned_80 = False
         self._halted_notified = False
         # Optional callbacks (e.g. post a Discord WARN once). Called WITHOUT the
@@ -69,10 +76,25 @@ class LLMBudget:
 
     # ------------------------------------------------------------------
     def start_cycle(self) -> None:
-        """Reset the per-cycle counter; roll the day if UTC date changed."""
+        """Reset the per-cycle counter to the steady-state cap; roll the day if
+        the UTC date changed. Clears any startup override from a prior burst."""
         with self._lock:
             self._roll_day_locked()
             self._cycle_calls = 0
+            self._cycle_cap_override = None
+
+    def start_startup_cycle(self) -> None:
+        """Reset the per-cycle counter and raise its ceiling to the one-time
+        startup allowance. The startup ritual commits decisions across every
+        enabled niche in a single burst, so it gets a higher per-cycle cap than
+        a steady-state scan; the daily call and dollar caps still apply
+        unchanged. The next ``start_cycle()`` clears the override."""
+        with self._lock:
+            self._roll_day_locked()
+            self._cycle_calls = 0
+            self._cycle_cap_override = int(cfg_get(
+                self.config, self._startup_cycle_key,
+                self._default_startup_cycle))
 
     def _roll_day_locked(self) -> None:
         today = _utc_date()
@@ -87,8 +109,10 @@ class LLMBudget:
         """True when another LLM call is within all ceilings."""
         with self._lock:
             self._roll_day_locked()
-            max_cycle = cfg_get(self.config, self._calls_cycle_key,
-                                self._default_calls_cycle)
+            max_cycle = (self._cycle_cap_override
+                         if self._cycle_cap_override is not None
+                         else cfg_get(self.config, self._calls_cycle_key,
+                                      self._default_calls_cycle))
             max_day = cfg_get(self.config, self._calls_day_key,
                               self._default_calls_day)
             budget = cfg_get(self.config, self._budget_key,

@@ -385,10 +385,22 @@ class MLBStatsAPISource(DataSource):
                 "hydrate": f"stats(group=[{group}],type=[season],season={season})",
             })
         except Exception as exc:  # noqa: BLE001
-            log.info("mlb: team %s %s stats failed: %s", team_id, group, exc)
+            log.warning("mlb: team %s %s season stats fetch failed: %s",
+                        team_id, group, exc)
             return {}
-        for t in (resp or {}).get("teams", []) or []:
-            for block in t.get("stats", []) or []:
+        teams = (resp or {}).get("teams", []) or []
+        if not teams:
+            log.warning("mlb: team %s %s season=%s — Stats API returned no team "
+                        "rows (keys=%s)", team_id, group, season,
+                        list((resp or {}).keys()))
+            return {}
+        for t in teams:
+            blocks = t.get("stats", []) or []
+            if not blocks:
+                log.warning("mlb: team %s %s season=%s — team row has no stats "
+                            "blocks (no season data yet?)", team_id, group, season)
+                continue
+            for block in blocks:
                 grp = ((block.get("group") or {}).get("displayName")
                        or "").lower()
                 if grp and grp != group:
@@ -396,6 +408,9 @@ class MLBStatsAPISource(DataSource):
                 splits = block.get("splits") or []
                 if splits:
                     return splits[0].get("stat", {}) or {}
+                log.warning("mlb: team %s %s season=%s — stats block has empty "
+                            "splits (no season data yet?)", team_id, group,
+                            season)
         return {}
 
     def _team_record(self, team_id: int, season: int) -> dict:

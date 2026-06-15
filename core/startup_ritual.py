@@ -186,6 +186,17 @@ class StartupRitual:
                 log.exception("startup ritual: emit_startup_audit failed")
         return record
 
+    def _niche_disabled(self, niche_name: str) -> bool:
+        """True when the niche is toggled off in the persistent niche_status
+        table. A missing row (or a missing table) means enabled — opt-out, not
+        opt-in — so a fresh niche behaves normally. Niche-agnostic: it only reads
+        the generic status table, never any niche-specific code."""
+        try:
+            status = self.memory.get_niche_status(niche_name)
+        except Exception:  # noqa: BLE001 — a missing table ≠ a dead ritual
+            return False
+        return bool(status and not status.get("enabled"))
+
     @staticmethod
     def _safe_step(name: str, fn) -> dict:
         try:
@@ -249,11 +260,7 @@ class StartupRitual:
             # follows promoted, no existing follows reassessed. Its current
             # follows stay followed (so re-enabling resumes cleanly) and still
             # settle via the settlement poller, which never consults this table.
-            try:
-                status = self.memory.get_niche_status(niche_name)
-            except Exception:  # noqa: BLE001 — a missing table ≠ a dead ritual
-                status = None
-            if status and not status.get("enabled"):
+            if self._niche_disabled(niche_name):
                 log.info("startup portfolio (%s): niche disabled — skipping "
                          "reassessment", niche_name)
                 continue
@@ -348,6 +355,15 @@ class StartupRitual:
         if not cfg_get(self.config, "startup_force_decisions", True):
             return {"decisions_made": made, "decisions_skipped": skipped}
         for niche_name, niche in self.niches.items():
+            # A disabled niche is fully inert here: no decisions, no predict
+            # pass, no AI/LLM-budget consumption. Its existing follows are left
+            # untouched (they still settle via the poller). This stops a disabled
+            # niche's stale followed list from burning the startup LLM budget
+            # before enabled niches (e.g. MLB) are reached.
+            if self._niche_disabled(niche_name):
+                log.info("startup decisions (%s): niche disabled — skipping",
+                         niche_name)
+                continue
             try:
                 followed = self.memory.get_followed_markets(niche_name)
             except Exception:  # noqa: BLE001

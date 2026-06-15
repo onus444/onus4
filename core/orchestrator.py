@@ -1273,6 +1273,12 @@ class Orchestrator:
             predict_view_fn=self._startup_predict_view,
             audit_prime_fn=self._startup_audit_prime,
             reporter=self.reporter, process_pid=os.getpid())
+        # The ritual is a one-time burst that front-loads decisions across every
+        # enabled niche before the first scan cycle. Give it the larger startup
+        # per-cycle LLM allowance (the daily call/dollar caps still apply) so an
+        # early niche can't exhaust the budget and starve the rest. The first
+        # scan_all() restores the steady-state cycle cap via start_cycle().
+        self.llm_budget.start_startup_cycle()
         try:
             return ritual.run()
         finally:
