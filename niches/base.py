@@ -122,6 +122,12 @@ class Niche(abc.ABC):
         # contexts without memory (backtests, unit tests) — always guard with
         # ``getattr(self, "memory", None)``.
         self.memory = None
+        # Sprint 15: the data-normalization layer, injected by the orchestrator
+        # after build (``{source_name: normalizer}``). Niches pass this into
+        # their model context so models consume canonical shapes instead of raw
+        # source dicts. Empty by default for contexts without it (unit tests);
+        # always reach it via ``self.normalizers.get(name)``.
+        self.normalizers: dict = {}
 
     @abc.abstractmethod
     def match_market(self, market: Market) -> bool:

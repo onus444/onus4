@@ -9,9 +9,10 @@ The method, in order:
      true-talent win rate from runs scored / allowed.
   2. Log5 — combine the two teams' win rates into a head-to-head probability.
   3. Starting-pitcher adjustment — shift by the gap between the two announced
-     starters, capped. Sprint 14: prefer FIP (FanGraphs, via pybaseball) over
-     ERA — FIP isolates pitcher skill from luck and predicts short windows far
-     better — and fall back to ERA when FIP is unavailable.
+     starters, capped. Prefer FIP over ERA — FIP isolates pitcher skill from luck
+     and predicts short windows far better. FIP is computed from the official MLB
+     Stats API components first (id-keyed, always healthy), with FanGraphs (via
+     pybaseball) as an optional secondary, and ERA as the final fallback.
   4. Park factor (Sprint 14) — extreme run environments (Coors, Petco) add
      variance, shrinking the favorite toward 0.5.
   5. Weather (Sprint 14, outdoor stadiums only) — wind blowing out favors the
@@ -30,10 +31,15 @@ from __future__ import annotations
 import logging
 import time
 
+from data_normalization.canonical_shapes import record_consulted
 from engine.confidence import compute_confidence
 from engine.prediction import Prediction
 from niches.base import QuantModel
 from niches.mlb.known_teams import team_context
+from niches.mlb.schedule_resolver import (
+    MISMATCH as SCHEDULE_MISMATCH,
+    MLBScheduleResolver,
+)
 
 log = logging.getLogger(__name__)
 
@@ -92,7 +98,8 @@ class MLBMatchWinnerModel(QuantModel):
     def predict(self, market, metadata, context) -> Prediction | None:
         resolver = context.get("mlb_team_resolver") or self.team_resolver
         mlb_api = context.get("mlb_stats_api") or self.mlb_api
-        if resolver is None or mlb_api is None:
+        mlb = (context.get("normalizers") or {}).get("mlb_stats_api")
+        if resolver is None or mlb is None:
             return None
 
         team_a = resolver.resolve(metadata.get("subject_team"))
@@ -103,28 +110,46 @@ class MLBMatchWinnerModel(QuantModel):
                      metadata.get("opponent_team"))
             return None
 
-        stats_a = mlb_api.get_team_season_stats(team_a["team_id"]) or {}
-        stats_b = mlb_api.get_team_season_stats(team_b["team_id"]) or {}
-        rs_a, ra_a = stats_a.get("runs_scored"), stats_a.get("runs_allowed")
-        rs_b, ra_b = stats_b.get("runs_scored"), stats_b.get("runs_allowed")
-        if None in (rs_a, ra_a, rs_b, ra_b):
-            # The team-stats fetch came back without runs for at least one side,
-            # so pythag/log5 has nothing to compute and we honestly abstain (a
-            # 0.500 placeholder would poison calibration). Log the team ids,
-            # season, and the raw stats dicts at WARNING so the operator can see
-            # WHICH side is empty and whether it's a fetch/parse miss vs the
-            # Stats API genuinely having no current-season data yet — instead of
-            # a bare "missing team runs". When the API truly has nothing, the AI
-            # standalone path still prices the market.
+        # Canonical team stats — never None, never a bare dict. The normalizer
+        # reports WHY data is missing (source down vs. season not started vs.
+        # parse miss), so the abstain log is actionable instead of a bare
+        # "missing team runs" — and a 0.500 placeholder never poisons calibration.
+        # When the data is genuinely absent the AI standalone path still prices.
+        stats_a = mlb.get_team_stats(team_a["team_id"])
+        stats_b = mlb.get_team_stats(team_b["team_id"])
+        record_consulted(context, stats_a.meta, stats_b.meta)
+        if not stats_a.has_runs_data() or not stats_b.has_runs_data():
             log.warning(
-                "mlb_match_winner: abstaining on %s (missing team runs) — "
-                "season=%s, team_a=%s(id=%s) runs=%s/%s, "
-                "team_b=%s(id=%s) runs=%s/%s; stats_a=%r stats_b=%r",
-                market.market_id, stats_a.get("season") or stats_b.get("season"),
-                team_a.get("canonical_name"), team_a.get("team_id"), rs_a, ra_a,
-                team_b.get("canonical_name"), team_b.get("team_id"), rs_b, ra_b,
-                stats_a, stats_b)
+                "mlb_match_winner: abstaining on %s (no usable team runs) — "
+                "team_a=%s(id=%s) [%s: %s], team_b=%s(id=%s) [%s: %s]",
+                market.market_id,
+                team_a.get("canonical_name"), team_a.get("team_id"),
+                stats_a.meta.empty_reason, stats_a.meta.empty_detail,
+                team_b.get("canonical_name"), team_b.get("team_id"),
+                stats_b.meta.empty_reason, stats_b.meta.empty_detail)
             return None
+        rs_a, ra_a = stats_a.points_scored, stats_a.points_allowed
+        rs_b, ra_b = stats_b.points_scored, stats_b.points_allowed
+
+        # Schedule cross-validation: confirm the ticker's pairing actually plays
+        # on the stated date and derive home/away from the MLB Stats API (the
+        # ticker's AWAY+HOME order is a convention, not ground truth). A
+        # published-but-contradicting slate means we'd be pricing the wrong game
+        # entirely → abstain. A not-yet-published far-future date keeps the
+        # ticker-derived home/away (never suppress a legitimate far-out market).
+        schedule = MLBScheduleResolver(mlb_api).resolve(
+            metadata.get("game_date"), team_a["team_id"], team_b["team_id"])
+        if schedule.status == SCHEDULE_MISMATCH:
+            log.warning("mlb_match_winner: abstaining on %s (schedule_mismatch) "
+                        "— %s vs %s on %s: %s", market.market_id,
+                        team_a.get("canonical_name"),
+                        team_b.get("canonical_name"),
+                        metadata.get("game_date"), schedule.note)
+            return None
+        if schedule.matched:
+            is_home = (schedule.home_id == team_a["team_id"])
+        else:
+            is_home = bool(metadata.get("is_home", False))
 
         pyth_a = self._pythagorean(rs_a, ra_a)
         pyth_b = self._pythagorean(rs_b, ra_b)
@@ -133,11 +158,10 @@ class MLBMatchWinnerModel(QuantModel):
 
         # 3. Starting-pitcher adjustment (FIP-preferred, ERA fallback; optional).
         pitcher_adj, have_pitchers, pitcher_stat = self._pitcher_adjustment(
-            metadata, mlb_api, context, team_a, team_b)
+            metadata, mlb_api, context, team_a, team_b, is_home)
         prob += pitcher_adj
 
         # 4. Park factor (optional) — extreme parks shrink the favorite toward 0.5.
-        is_home = bool(metadata.get("is_home", False))
         home_team = team_a if is_home else team_b
         park_shrink, park_factor = self._park_factor_shrink(context, home_team)
         if park_shrink:
@@ -154,8 +178,7 @@ class MLBMatchWinnerModel(QuantModel):
 
         prob = max(self.MIN_PROB, min(self.MAX_PROB, prob))
 
-        sample = (stats_a.get("games_played") or 0) + (stats_b.get("games_played")
-                                                       or 0)
+        sample = (stats_a.games_played or 0) + (stats_b.games_played or 0)
         have_weather = bool(weather_info)
         comps = self._confidence(stats_a, stats_b, have_pitchers, have_weather,
                                  park_factor is not None, context, sample)
@@ -182,6 +205,7 @@ class MLBMatchWinnerModel(QuantModel):
                 "weather": weather_info or None,
                 "home_field": home_adj,
                 "is_home": is_home,
+                "schedule_status": schedule.status,
                 "combined_games_played": sample,
             },
             rationale=(
@@ -196,30 +220,40 @@ class MLBMatchWinnerModel(QuantModel):
             data_as_of=time.time())
 
     # ----------------------------------------------------------- internals
-    def _pitcher_adjustment(self, metadata, mlb_api, context, team_a, team_b):
-        """Probable-starter adjustment. Prefers the FIP gap (FanGraphs, via the
-        pybaseball source) and falls back to the ERA gap. Returns
+    def _pitcher_adjustment(self, metadata, mlb_api, context, team_a, team_b,
+                            is_home):
+        """Probable-starter adjustment, preferring the FIP gap (skill, not luck)
+        and falling back to the ERA gap. FIP is sourced first from the official
+        MLB Stats API (computed from its components, keyed by reliable player_id),
+        then from FanGraphs via pybaseball as an optional secondary. Returns
         ``(adjustment, have_pitchers, stat_label)`` where stat_label is 'FIP',
         'ERA', or None. Fully optional — any miss yields (0.0, False, None)."""
         sub_id, opp_id, sub_name, opp_name = self._pitcher_ids_and_names(
-            metadata, mlb_api, team_a, team_b)
-        try:
-            pa = mlb_api.get_pitcher_season_stats(sub_id) if sub_id else None
-            pb = mlb_api.get_pitcher_season_stats(opp_id) if opp_id else None
-        except Exception as exc:  # noqa: BLE001 — pitcher data is optional
-            log.info("mlb: pitcher stat fetch failed: %s", exc)
-            pa = pb = None
+            metadata, mlb_api, team_a, team_b, is_home)
+        mlb = (context.get("normalizers") or {}).get("mlb_stats_api")
+        pa = mlb.get_pitcher_stats(sub_id) if (mlb and sub_id) else None
+        pb = mlb.get_pitcher_stats(opp_id) if (mlb and opp_id) else None
+        record_consulted(context, getattr(pa, "meta", None),
+                         getattr(pb, "meta", None))
 
-        # Prefer FIP from pybaseball (skill, not luck) when both starters resolve.
+        # 1. Prefer FIP from the official MLB Stats API (healthy, id-keyed). The
+        #    starters were already fetched above for ERA, so this is free.
+        fip_a = pa.extras.get("FIP") if (pa and not pa.meta.is_empty) else None
+        fip_b = pb.extras.get("FIP") if (pb and not pb.meta.is_empty) else None
+        if fip_a is not None and fip_b is not None:
+            return self._cap_pitcher(fip_b - fip_a), True, "FIP"
+
+        # 2. Secondary FIP from FanGraphs via pybaseball (name-matched, optional;
+        #    only consulted when the official FIP is unavailable).
         fip_a = self._pitcher_fip(context, sub_name)
         fip_b = self._pitcher_fip(context, opp_name)
         if fip_a is not None and fip_b is not None:
-            gap = fip_b - fip_a    # subject's edge when its FIP is lower
-            return self._cap_pitcher(gap), True, "FIP"
+            return self._cap_pitcher(fip_b - fip_a), True, "FIP"
 
-        # Fall back to the Stats API ERA gap (Sprint-13 behavior).
-        era_a = (pa or {}).get("ERA")
-        era_b = (pb or {}).get("ERA")
+        # 3. Fall back to the Stats API ERA gap (Sprint-13 behavior). Canonical
+        #    PlayerStats keeps ERA in extras; an empty shape means no usable starter.
+        era_a = pa.extras.get("ERA") if (pa and not pa.meta.is_empty) else None
+        era_b = pb.extras.get("ERA") if (pb and not pb.meta.is_empty) else None
         if era_a is not None and era_b is not None:
             return self._cap_pitcher(era_b - era_a), True, "ERA"
         return 0.0, False, None
@@ -230,24 +264,24 @@ class MLBMatchWinnerModel(QuantModel):
 
     @staticmethod
     def _pitcher_fip(context, pitcher_name):
-        """FIP for a named starter via the pybaseball source, or None. Degrades
-        cleanly when the source is absent/unhealthy or the name doesn't match."""
-        pyb = context.get("pybaseball_source")
-        if pyb is None or not pitcher_name or not hasattr(pyb,
-                                                          "get_pitcher_advanced"):
+        """FIP for a named starter via the pybaseball normalizer, or None.
+        Degrades cleanly when the source is absent/unhealthy or the name doesn't
+        match (the normalizer never raises and reports the empty reason)."""
+        pyb = (context.get("normalizers") or {}).get("pybaseball_source")
+        if pyb is None or not pitcher_name:
             return None
-        try:
-            stats = pyb.get_pitcher_advanced(pitcher_name)
-        except Exception as exc:  # noqa: BLE001 — advanced stats are optional
-            log.info("mlb: pybaseball FIP lookup for %r failed: %s",
-                     pitcher_name, exc)
+        stats = pyb.get_pitcher_advanced(pitcher_name)
+        record_consulted(context, stats.meta)
+        if stats.meta.is_empty:
             return None
-        return (stats or {}).get("FIP")
+        return stats.extras.get("FIP")
 
-    def _pitcher_ids_and_names(self, metadata, mlb_api, team_a, team_b):
+    def _pitcher_ids_and_names(self, metadata, mlb_api, team_a, team_b, is_home):
         """(subject_id, opponent_id, subject_name, opponent_name). Prefers
         explicit metadata ids/names; otherwise reads the schedule by date + team
-        ids. Any field may be None."""
+        ids. ``is_home`` is the AUTHORITATIVE home/away (schedule-validated, not
+        the raw ticker order) so the subject's starter is picked correctly. Any
+        field may be None."""
         sub_id = metadata.get("probable_pitcher_subject_id")
         opp_id = metadata.get("probable_pitcher_opponent_id")
         sub_name = metadata.get("probable_pitcher_subject")
@@ -266,7 +300,7 @@ class MLBMatchWinnerModel(QuantModel):
         for g in games:
             if {g.get("home_id"), g.get("away_id")} != ids:
                 continue
-            if metadata.get("is_home"):
+            if is_home:
                 return (g.get("probable_pitcher_home_id"),
                         g.get("probable_pitcher_away_id"),
                         g.get("probable_pitcher_home"),
@@ -281,15 +315,11 @@ class MLBMatchWinnerModel(QuantModel):
         """(shrink, park_factor) for the home stadium. The shrink pulls the
         favorite toward 0.5 in proportion to how extreme the run environment is.
         (0.0, None) when pybaseball is absent/unhealthy or the park isn't found."""
-        pyb = context.get("pybaseball_source")
-        if pyb is None or not hasattr(pyb, "get_park_factors"):
+        pyb = (context.get("normalizers") or {}).get("pybaseball_source")
+        if pyb is None:
             return 0.0, None
         ctx = team_context((home_team or {}).get("team_id"))
-        try:
-            factors = pyb.get_park_factors() or {}
-        except Exception as exc:  # noqa: BLE001 — park factors are optional
-            log.info("mlb: park factor fetch failed: %s", exc)
-            return 0.0, None
+        factors = pyb.get_park_factors() or {}
         if not factors:
             return 0.0, None
         # Park-factor dicts key on team abbreviation or stadium name depending on
@@ -315,52 +345,52 @@ class MLBMatchWinnerModel(QuantModel):
         better offense; cold favors the better run-prevention team; high rain
         probability flags reduced confidence. (0.0, {}) for domes or when the
         weather source is absent/unhealthy."""
-        source = context.get("open_meteo")
-        if source is None or not hasattr(source, "get_game_time_weather"):
+        norm = (context.get("normalizers") or {}).get("open_meteo")
+        if norm is None:
             return 0.0, {}
         ctx = team_context((home_team or {}).get("team_id"))
-        if not ctx or ctx.get("is_dome"):
+        if not ctx:
             return 0.0, {}
+        is_outdoor = not ctx.get("is_dome")
         when = metadata.get("game_datetime") or metadata.get("game_date")
-        try:
-            weather = source.get_game_time_weather(
-                ctx["stadium_lat"], ctx["stadium_lng"], when)
-        except Exception as exc:  # noqa: BLE001 — weather is optional
-            log.info("mlb: weather lookup failed: %s", exc)
-            return 0.0, {}
-        if not weather:
+        snap = norm.get_game_weather(ctx.get("stadium_lat"),
+                                     ctx.get("stadium_lng"), when,
+                                     is_outdoor=is_outdoor)
+        record_consulted(context, snap.meta)
+        # A dome (is_outdoor_relevant=False) or any empty forecast → no nudge.
+        if snap.meta.is_empty or not snap.is_outdoor_relevant:
             return 0.0, {}
 
         adj = 0.0
         info: dict = {"stadium": ctx.get("stadium"),
-                      "temperature_f": weather.get("temperature_f"),
-                      "wind_speed_mph": weather.get("wind_speed_mph"),
-                      "wind_direction_deg": weather.get("wind_direction_deg")}
+                      "temperature_f": snap.temperature_f,
+                      "wind_speed_mph": snap.wind_speed_mph,
+                      "wind_direction_deg": snap.wind_direction_deg}
 
         # Direction of the subject's run-scoring / run-prevention edge.
-        off_sign = self._team_edge_sign(stats_a.get("runs_scored"),
-                                        stats_a.get("games_played"),
-                                        stats_b.get("runs_scored"),
-                                        stats_b.get("games_played"))
+        off_sign = self._team_edge_sign(stats_a.points_scored,
+                                        stats_a.games_played,
+                                        stats_b.points_scored,
+                                        stats_b.games_played)
         # Lower runs allowed per game = better run prevention → positive sign for
         # the subject means subject prevents runs better.
-        def_sign = -self._team_edge_sign(stats_a.get("runs_allowed"),
-                                         stats_a.get("games_played"),
-                                         stats_b.get("runs_allowed"),
-                                         stats_b.get("games_played"))
+        def_sign = -self._team_edge_sign(stats_a.points_allowed,
+                                         stats_a.games_played,
+                                         stats_b.points_allowed,
+                                         stats_b.games_played)
 
-        wind = weather.get("wind_speed_mph")
+        wind = snap.wind_speed_mph
         if (wind is not None and wind >= self.WIND_OUT_MIN_MPH
-                and self._wind_blowing_out(weather.get("wind_direction_deg"))):
+                and self._wind_blowing_out(snap.wind_direction_deg)):
             adj += off_sign * self.WIND_OUT_ADJUSTMENT
             info["wind_blowing_out"] = True
 
-        temp = weather.get("temperature_f")
+        temp = snap.temperature_f
         if temp is not None and temp < self.COLD_THRESHOLD_F:
             adj += def_sign * self.COLD_ADJUSTMENT
             info["cold"] = True
 
-        rain = weather.get("precipitation_probability")
+        rain = snap.precipitation_probability
         if rain is not None and rain >= self.RAIN_PROB_THRESHOLD:
             info["rain_likely"] = True
 
@@ -399,8 +429,8 @@ class MLBMatchWinnerModel(QuantModel):
             "mlb", self.model_name, self.market_type) if memory else (None, 0))
         return compute_confidence(
             required_features_present={
-                "team_a_strength": stats_a.get("runs_scored") is not None,
-                "team_b_strength": stats_b.get("runs_scored") is not None,
+                "team_a_strength": stats_a.points_scored is not None,
+                "team_b_strength": stats_b.points_scored is not None,
             },
             optional_features_present={
                 "starting_pitchers": have_pitchers,

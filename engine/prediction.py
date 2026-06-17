@@ -78,6 +78,11 @@ class Prediction:
     # through unchanged so no LLM budget is burned on an unpriceable market.
     decline_reason: str = ""
     ai_should_skip: bool = False
+    # Sprint 15: provenance of the data-normalization layer. Each entry is a
+    # ``CanonicalMeta.as_dict()`` for a normalizer the quant model consulted
+    # (source + is_empty + empty_reason + ...). Lets the decision layer persist,
+    # and the auditor quantify, which sources had data vs. were empty/down.
+    data_sources_consulted: list = field(default_factory=list)
     data_as_of: float = field(default_factory=time.time)  # freshest input timestamp
     created_at: float = field(default_factory=time.time)
 

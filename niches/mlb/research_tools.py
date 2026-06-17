@@ -19,6 +19,9 @@ from __future__ import annotations
 import logging
 from typing import Callable, Optional
 
+from data_normalization.normalizers.espn_api import ESPNAPINormalizer
+from data_normalization.normalizers.open_meteo import OpenMeteoNormalizer
+from data_normalization.normalizers.pybaseball import PyBaseballNormalizer
 from data_sources import get_source
 from niches.mlb.known_teams import team_context
 
@@ -44,11 +47,29 @@ class MLBResearchTools:
     """Builds the niche's AI research-tool registry. ``resolver`` resolves a
     team short code to ``{team_id, canonical_name, kalshi_short}``; ``source_getter``
     looks a data source up by name (defaults to the global registry) so tests can
-    inject fakes."""
+    inject fakes.
 
-    def __init__(self, resolver, source_getter: Callable[[str], object] | None = None):
+    Sprint 15: enrichment tools answer through the data-normalization layer, so
+    every result carries a canonical ``is_empty``/``empty_reason``/``source``
+    contract instead of an ad-hoc ``error`` key — the AI reads ``is_empty`` first
+    and knows WHY a source was empty. ``normalizers`` (from the niche) is used
+    when supplied; otherwise normalizers are built from ``source_getter`` so the
+    parsing of each source's native shape stays in one place (the normalizer),
+    never inline here."""
+
+    def __init__(self, resolver,
+                 source_getter: Callable[[str], object] | None = None,
+                 normalizers: dict | None = None):
         self.resolver = resolver
         self._get_source = source_getter or get_source
+        norms = normalizers or {}
+        self._weather = (norms.get("open_meteo")
+                         or OpenMeteoNormalizer(self._get_source("open_meteo")))
+        self._injuries = (norms.get("espn_api")
+                          or ESPNAPINormalizer(self._get_source("espn_api")))
+        self._pitching = (norms.get("pybaseball_source")
+                          or PyBaseballNormalizer(
+                              self._get_source("pybaseball_source")))
 
     # ----------------------------------------------------------- registry
     def tools(self) -> dict:
@@ -77,79 +98,100 @@ class MLBResearchTools:
         code = str(tool_input.get("team_short_code", "")).strip()
         ctx = self._team_ctx(code)
         if ctx is None:
-            return {"error": f"unresolved team short code {code!r}"}
+            return self._empty("open_meteo", "entity_not_found",
+                               f"unresolved team short code {code!r}", team=code)
         if ctx.get("is_dome"):
-            return {"team": code, "stadium": ctx.get("stadium"),
-                    "is_dome": True,
+            # A dome is a known, non-empty fact: weather simply doesn't apply.
+            return {"team": code, "stadium": ctx.get("stadium"), "is_dome": True,
+                    "source": "open_meteo", "is_empty": False,
+                    "empty_reason": "ok",
                     "note": "indoor/closed-roof stadium — weather not a factor"}
-        source = self._get_source("open_meteo")
-        if source is None or not hasattr(source, "get_game_time_weather"):
-            return {"error": "open_meteo source unavailable",
-                    "stadium": ctx.get("stadium")}
-        weather = source.get_game_time_weather(
-            ctx["stadium_lat"], ctx["stadium_lng"],
-            tool_input.get("game_datetime_utc"))
-        if not weather:
-            return {"team": code, "stadium": ctx.get("stadium"),
-                    "note": "no game-time forecast available"}
-        return {
-            "team": code, "stadium": ctx.get("stadium"), "is_dome": False,
-            "temperature_f": weather.get("temperature_f"),
-            "wind_speed_mph": weather.get("wind_speed_mph"),
-            "wind_direction_deg": weather.get("wind_direction_deg"),
-            "wind_blowing_out": _wind_blowing_out(
-                weather.get("wind_direction_deg")),
-            "precipitation_probability": weather.get("precipitation_probability"),
-            "weather_description": weather.get("weather_description"),
-            "observed_at": weather.get("observed_at"),
-        }
+        snap = self._weather.get_game_weather(
+            ctx.get("stadium_lat"), ctx.get("stadium_lng"),
+            tool_input.get("game_datetime_utc"), is_outdoor=True)
+        out = {"team": code, "stadium": ctx.get("stadium"), "is_dome": False,
+               **self._meta_fields(snap.meta)}
+        if snap.meta.is_empty:
+            return out
+        out.update({
+            "temperature_f": snap.temperature_f,
+            "wind_speed_mph": snap.wind_speed_mph,
+            "wind_direction_deg": snap.wind_direction_deg,
+            "wind_blowing_out": _wind_blowing_out(snap.wind_direction_deg),
+            "precipitation_probability": snap.precipitation_probability,
+            "weather_description": snap.extras.get("weather_description"),
+            "observed_at": snap.forecast_for,
+        })
+        return out
 
     def get_team_injuries(self, tool_input: dict) -> dict:
         code = str(tool_input.get("team_short_code", "")).strip()
         ctx = self._team_ctx(code)
         if ctx is None:
-            return {"error": f"unresolved team short code {code!r}"}
+            return self._empty("espn_api", "entity_not_found",
+                               f"unresolved team short code {code!r}", team=code)
         espn_id = ctx.get("espn_team_id")
-        source = self._get_source("espn_api")
-        if source is None or not hasattr(source, "get_team_injuries"):
-            return {"error": "espn_api source unavailable", "team": code}
-        injuries = source.get_team_injuries(espn_id)
+        report = self._injuries.get_injuries(espn_id)
         return {"team": code, "espn_team_id": espn_id,
-                "injury_count": len(injuries),
+                **self._meta_fields(report.meta),
+                "injury_count": len(report.injuries),
                 "injuries": [
                     {"player": i.get("player"), "position": i.get("position"),
                      "status": i.get("status"),
                      "description": i.get("description")}
-                    for i in injuries]}
+                    for i in report.injuries]}
 
     def get_team_splits(self, tool_input: dict) -> dict:
         code = str(tool_input.get("team_short_code", "")).strip()
         split_type = str(tool_input.get("split_type", "platoon")).strip()
         team = self.resolver.resolve(code) if self.resolver else None
         if team is None:
-            return {"error": f"unresolved team short code {code!r}"}
+            return self._empty("pybaseball_source", "entity_not_found",
+                               f"unresolved team short code {code!r}", team=code)
+        # Splits have no canonical shape (a free-form table), so this tool reads
+        # the source directly but still answers in the canonical meta contract.
         source = self._get_source("pybaseball_source")
         if source is None or not hasattr(source, "get_team_splits"):
-            return {"error": "pybaseball_source unavailable", "team": code}
+            return self._empty("pybaseball_source", "disabled",
+                               "pybaseball_source unavailable",
+                               team=team.get("canonical_name"),
+                               split_type=split_type)
         result = source.get_team_splits(team.get("kalshi_short") or code,
                                         split_type)
+        if not result:
+            return self._empty("pybaseball_source", "source_returned_empty",
+                               "no splits returned",
+                               team=team.get("canonical_name"),
+                               split_type=split_type)
         return {"team": team.get("canonical_name"), "split_type": split_type,
-                **(result or {})}
+                "source": "pybaseball_source", "is_empty": False,
+                "empty_reason": "ok", **result}
 
     def get_pitcher_advanced_stats(self, tool_input: dict) -> dict:
         name = str(tool_input.get("player_name", "")).strip()
         if not name:
-            return {"error": "player_name required"}
-        source = self._get_source("pybaseball_source")
-        if source is None or not hasattr(source, "get_pitcher_advanced"):
-            return {"error": "pybaseball_source unavailable", "player": name}
-        stats = source.get_pitcher_advanced(name)
-        if not stats:
-            return {"player": name,
-                    "note": "no advanced stats found (name mismatch or off-season)"}
-        return stats
+            return self._empty("pybaseball_source", "entity_not_found",
+                               "player_name required")
+        stats = self._pitching.get_pitcher_advanced(name)
+        out = {"player": name, **self._meta_fields(stats.meta)}
+        if not stats.meta.is_empty:
+            out.update(stats.extras)
+            out["season"] = stats.season
+        return out
 
     # ----------------------------------------------------------- internals
+    @staticmethod
+    def _meta_fields(meta) -> dict:
+        """The canonical contract fields the AI reads first."""
+        return {"source": meta.source_name, "is_empty": meta.is_empty,
+                "empty_reason": meta.empty_reason,
+                "empty_detail": meta.empty_detail}
+
+    @staticmethod
+    def _empty(source: str, reason: str, detail: str = "", **extra) -> dict:
+        return {"source": source, "is_empty": True, "empty_reason": reason,
+                "empty_detail": detail, **extra}
+
     def _team_ctx(self, short_code: str) -> Optional[dict]:
         """Resolve a short code to its home-stadium context, or None."""
         if not short_code or self.resolver is None:

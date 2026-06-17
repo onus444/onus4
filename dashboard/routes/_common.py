@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 from datetime import datetime, timezone
 
+from dashboard.data import activity_reader as act
 from dashboard.data import calibration_reader as cal
 from dashboard.data import commands as cmd
 from dashboard.data import ledger_reader as led
@@ -86,6 +87,18 @@ def _pulse_dot(pulse_at: float) -> str:
     return "red"
 
 
+def _phase_progress(phase: dict) -> dict | None:
+    """Numeric progress ``{done, total, pct}`` for a phase that reports it (the
+    startup ritual's decision burst), or None. Drives the home progress bar so a
+    long, healthy wake-up reads as visible progress, not a frozen screen."""
+    detail = (phase or {}).get("detail") or {}
+    done, total = detail.get("done"), detail.get("total")
+    if not isinstance(done, int) or not isinstance(total, int) or total <= 0:
+        return None
+    return {"done": done, "total": total,
+            "pct": max(0, min(100, round(100 * done / total)))}
+
+
 def _guardian_dot(guardian: dict) -> str:
     if not guardian:
         return "amber"
@@ -104,7 +117,23 @@ def build_hero(request) -> dict:
     c = cfg(request)
     snap = mem.get_system_state(c.memory_path) or {}
     guardian = snap.get("guardian", {}) or {}
-    pulse_at = float(snap.get("pulse_at") or 0.0)
+    # Liveness = the freshest of three heartbeats: the dedicated daemon liveness
+    # pulse (written every ~10s on its own thread — fresh even while a long
+    # startup ritual or scan blocks the single work thread), the snapshot's
+    # pulse_at (work thread, every 10s when free), and the orchestrator's phase
+    # heartbeat (per-market during a scan/ritual). The daemon pulse is the
+    # authoritative 'process is up' signal; the others corroborate progress.
+    liveness_pulse = mem.get_liveness_pulse_epoch(c.memory_path)
+    phase_pulse = mem.get_orchestrator_pulse_epoch(c.memory_path)
+    pulse_at = max(float(snap.get("pulse_at") or 0.0), phase_pulse, liveness_pulse)
+    # Current work phase (what the bot is doing right now, e.g. "startup ritual
+    # (14/25)") — shown next to the pulse so a healthy long task reads as working,
+    # not dead. Best-effort: a missing/old DB yields a benign 'unknown' phase.
+    try:
+        phase = act.get_current_phase(c.memory_path)
+    except Exception:  # noqa: BLE001 — the hero must never break on phase read
+        phase = {}
+    phase_progress = _phase_progress(phase)
     bankroll = snap.get("cash")
     if bankroll is None:
         # No snapshot yet: anchor on the configured paper balance + realized P&L.
@@ -123,8 +152,12 @@ def build_hero(request) -> dict:
         "disabled_niches": snap.get("disabled_niches", []),
         "pulse_at": pulse_at,
         "pulse_dot": _pulse_dot(pulse_at),
+        "phase": phase.get("phase"),
+        "phase_label": phase.get("label"),
+        "phase_summary": phase.get("summary"),
+        "phase_progress": phase_progress,
         "llm_budget": snap.get("llm_budget", {}) or {},
-        "has_snapshot": bool(snap),
+        "has_snapshot": bool(snap) or pulse_at > 0,
     }
 
 

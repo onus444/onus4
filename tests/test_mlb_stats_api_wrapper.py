@@ -25,13 +25,13 @@ class FakeStatsAPI:
 
     def get(self, endpoint, params=None):
         params = params or {}
-        if "hydrate" in params:
-            group = "hitting" if "hitting" in params["hydrate"] else "pitching"
+        if endpoint == "team_stats":
+            group = params.get("group", "hitting")
             stat = ({"runs": 300, "ops": "0.740"} if group == "hitting"
                     else {"runs": 250, "era": "3.80"})
-            return {"teams": [{"id": params.get("teamIds"), "stats": [
+            return {"stats": [
                 {"group": {"displayName": group},
-                 "splits": [{"stat": stat}]}]}]}
+                 "splits": [{"stat": stat}]}]}
         return {"teams": [
             {"id": 147, "name": "New York Yankees", "abbreviation": "NYY"},
             {"id": 119, "name": "Los Angeles Dodgers", "abbreviation": "LAD"}]}

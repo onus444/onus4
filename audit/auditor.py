@@ -18,6 +18,7 @@ import logging
 from dataclasses import dataclass
 
 from config import cfg_get
+from audit.grounding import filter_grounded_payloads
 from audit.prompts import (
     AUDITOR_SYSTEM_PROMPT,
     build_architecture_summary,
@@ -26,6 +27,7 @@ from audit.prompts import (
 from audit.sampler import find_heuristic_suggestions, select_audit_sample
 from audit.tool_schemas import AUDITOR_TOOLS, AUDITOR_WEB_SEARCH_TOOL
 from audit.triage import triage_suggestions
+from engine.llm_client import LLMClient
 
 log = logging.getLogger(__name__)
 
@@ -44,21 +46,16 @@ class AuditorAI:
     """The self-improvement engine. Runs once per hour by default."""
 
     def __init__(self, anthropic_client, memory, ledger, web_search,
-                 llm_budget, config) -> None:
-        self.client = anthropic_client
+                 llm_budget, config, llm=None) -> None:
         self.memory = memory
         self.ledger = ledger
         self.web_search = web_search   # the controlled wrapper (audit/web_search)
         self.budget = llm_budget       # an LLMBudget dedicated to the auditor
         self.config = config
-
-    # Lazy client init so the system runs without anthropic / an API key when
-    # auditing is effectively off (no budget, or no key).
-    def _get_client(self):
-        if self.client is None:
-            import anthropic
-            self.client = anthropic.Anthropic()
-        return self.client
+        # The shared, cache-aware model client. ``anthropic_client`` is honored
+        # for back-compat (tests pass a fake here); otherwise the shared LLMClient
+        # is injected, or one is built lazily. The auditor runs on the deep tier.
+        self.llm = llm or LLMClient(config, client=anthropic_client)
 
     def run_audit_cycle(self, niches: list[str]) -> AuditCycleResult:
         """Execute one full audit pass. Records the cycle in audit_history. Safe
@@ -107,7 +104,17 @@ class AuditorAI:
             try:
                 context = self._build_audit_context(sample, niches)
                 ai_suggestions, obsolete_marks = self._call_auditor_ai(context)
-                raw_suggestions += ai_suggestions
+                # Drop LLM findings that cite a source file which exists nowhere
+                # in the repo — the auditor sees only prediction text, so a
+                # fabricated filename (its dedupe key) would resurface forever as
+                # a phantom "new" issue. Heuristic findings already cite real
+                # modules and bypass this. (See audit/grounding.py.)
+                grounded, dropped = filter_grounded_payloads(ai_suggestions)
+                if dropped:
+                    log.info("auditor: dropped %d ungrounded suggestion(s) "
+                             "citing non-existent modules: %s", len(dropped),
+                             [d.get("affected_module") for d in dropped][:5])
+                raw_suggestions += grounded
             except Exception as exc:  # noqa: BLE001 — degrade to heuristics-only
                 log.warning("auditor: AI pass failed, heuristics only: %s", exc)
                 error = str(exc)
@@ -234,9 +241,6 @@ class AuditorAI:
         """One bounded auditor LLM pass. Returns (suggestion_payloads,
         obsolete_marks). Collects record_suggestion / mark_suggestion_obsolete
         tool calls across a short ack loop so the model can emit many at once."""
-        client = self._get_client()
-        model = cfg_get(self.config, "audit_model",
-                        cfg_get(self.config, "ai_model", "claude-opus-4-8"))
         max_tokens = cfg_get(self.config, "audit_max_tokens", 4000)
         # Offer the controlled web-search tool only when it's actually enabled —
         # so a deployment without web search is unaffected.
@@ -251,9 +255,9 @@ class AuditorAI:
         api_calls = 0
         max_turns = int(cfg_get(self.config, "audit_max_turns", 4))
         for _ in range(max_turns):
-            response = client.messages.create(
-                model=model, max_tokens=max_tokens,
-                system=AUDITOR_SYSTEM_PROMPT, tools=tools, messages=messages)
+            response, _ = self.llm.create(
+                "audit", max_tokens=max_tokens, system=AUDITOR_SYSTEM_PROMPT,
+                tools=tools, messages=messages)
             api_calls += 1
             tool_blocks = [b for b in response.content
                            if getattr(b, "type", "") == "tool_use"]

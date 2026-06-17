@@ -26,6 +26,7 @@ from typing import Optional
 
 from config import cfg_get
 from data_sources import all_sources, get_source
+from engine.llm_client import LLMClient
 from engine.prediction import AIAdjustment, Prediction
 from venues.base import Market
 
@@ -65,6 +66,17 @@ you ask for (player handle resolution, historical event databases, web
 searches for breaking news). Only mark human_action_required=True when the
 data genuinely requires human intervention (paid API signup, manual database
 upload, etc.).
+
+How to think vs. how to act — read this carefully. THINK EXPANSIVELY. You are
+handed several signals at once (the quant's features and calibration, memory of
+similar past markets, and any data you fetch). Your value is synthesis: connect
+them, look for non-obvious INTERACTIONS and second-order effects, and form and
+test your own hypotheses — including contrarian ones the quant structurally
+cannot see. The bound on your authority is ONLY on the SIZE of the probability
+move you may make, never on the breadth, depth, or creativity of your reasoning.
+So reason widely and out loud, then express the conclusion within the allowed
+band (or as a veto). A small, well-reasoned move grounded in a sharp insight is
+exactly the point; a fabricated move grounded in nothing is the only failure.
 
 ----------------------------------------------------------------------
 
@@ -168,18 +180,24 @@ RECORD_DECISION_TOOL = {
 
 
 class AIOrchestrator:
-    def __init__(self, config, memory=None, budget=None, web_search=None) -> None:
+    def __init__(self, config, memory=None, budget=None, web_search=None,
+                 llm=None) -> None:
         """``web_search`` is an optional ``audit.web_search.WebSearch`` instance.
         When provided, the AI's web_search tool calls dispatch through it so the
         rate limits, cache TTLs, and budget tracking are centralized in ONE
         place (shared with the auditor). When None, web_search calls return an
         empty "not configured" result (legacy behavior preserved).
 
+        ``llm`` is the shared ``LLMClient`` (model tiering + prompt caching). It
+        may be injected by the orchestrator; when absent one is built lazily so
+        ``AIOrchestrator(config)`` still works in tests.
+
         ``memory`` and ``budget`` may also be injected after construction (some
         unit tests do ``AIOrchestrator(config)`` then set the attributes); the
         constructor kwargs are the preferred wiring path."""
         self.config = config
-        self._client = None
+        # The shared, cache-aware model client (owns model selection + caching).
+        self.llm = llm or LLMClient(config)
         # MarketMemory — feeds past-market context + AI-research cache.
         self.memory = memory
         # LLMBudget — the credit-burn guard.
@@ -193,13 +211,16 @@ class AIOrchestrator:
         self.web_search_fn = self._dispatch_web_search if web_search is not None \
             else None
 
-    # Lazy import/init so the whole system runs without the anthropic package
-    # or an API key when ai_enabled is false.
-    def _get_client(self):
-        if self._client is None:
-            import anthropic
-            self._client = anthropic.Anthropic()
-        return self._client
+    # Back-compat shim: tests historically set ``orch._client = FakeClient(...)``.
+    # Route that through the shared LLMClient's inner client so the wrapper (and
+    # its caching/model selection) is exercised unchanged.
+    @property
+    def _client(self):
+        return self.llm._client
+
+    @_client.setter
+    def _client(self, value):
+        self.llm._client = value
 
     def orchestrate(self, prediction: Prediction, market: Market,
                     niche=None, mode: str = "researcher") -> Prediction:
@@ -313,6 +334,13 @@ class AIOrchestrator:
                         getattr(market, "market_id", "?"), exc)
             return None
         seed.ai_adjustment = adjustment
+        # The AI declined to produce a from-scratch estimate (null) — skip the
+        # market rather than publish a fabricated coin-flip baseline (S4).
+        if adjustment.applied_prob is None:
+            log.info("orchestrate_standalone: AI produced no estimate for %s — "
+                     "skipping (no fabricated baseline)",
+                     getattr(market, "market_id", "?"))
+            return None
         seed.final_prob = adjustment.applied_prob
         return seed
 
@@ -376,8 +404,6 @@ class AIOrchestrator:
     # ------------------------------------------------------------------
     def _run(self, prediction: Prediction, market: Market,
              niche=None, standalone: bool = False) -> AIAdjustment:
-        client = self._get_client()
-        model = cfg_get(self.config, "ai_model", "claude-opus-4-8")
         max_tokens = cfg_get(self.config, "ai_max_tokens", 2000)
         max_requests = cfg_get(self.config, "ai_max_data_requests", 4)
         system_prompt = self._system_prompt_for(niche)
@@ -393,26 +419,41 @@ class AIOrchestrator:
             definition = spec.get("definition") if isinstance(spec, dict) else None
             if definition:
                 tools.append(definition)
+        # Sprint 16: the structured decision is a tool in the MAIN loop, so a
+        # compliant model ends its turn by calling record_decision — no separate
+        # extraction round-trip. _extract_decision stays as a fallback for the
+        # rare model that exhausts the loop without recording.
+        tools.append(RECORD_DECISION_TOOL)
         messages = [{"role": "user",
                      "content": self._build_prompt(prediction, market,
                                                    standalone=standalone)}]
 
         data_requests = 0
         api_calls = 0
+        est_cost = 0.0
         sources_queried: list[str] = []
         subject = self._subject(prediction, market)
         response = None
+        model = self.llm.model_for("research")
+        decision = None
         # Manual tool loop with a hard iteration cap — the AI's data budget
         # is part of its bounded authority.
         for _ in range(max_requests + 1):
-            response = client.messages.create(
-                model=model,
-                max_tokens=max_tokens,
-                system=system_prompt,
-                tools=tools,
-                messages=messages,
-            )
+            response, model = self.llm.create(
+                "research", system=system_prompt, tools=tools,
+                messages=messages, max_tokens=max_tokens)
             api_calls += 1
+            est_cost += self.llm.cost_for("research")
+            # Terminal: the model recorded its decision in-loop — capture it and
+            # stop (no fetch dispatch, no extraction call). It is NOT counted
+            # against the data-request budget.
+            decision_block = next(
+                (b for b in response.content
+                 if getattr(b, "type", "") == "tool_use"
+                 and b.name == "record_decision"), None)
+            if decision_block is not None:
+                decision = dict(decision_block.input or {})
+                break
             if response.stop_reason != "tool_use":
                 break
             messages.append({"role": "assistant", "content": response.content})
@@ -449,13 +490,15 @@ class AIOrchestrator:
                 })
             messages.append({"role": "user", "content": results})
 
-        decision = self._extract_decision(response, client, model)
-        api_calls += 1
+        # Fallback only when the model never recorded a decision in-loop.
+        if decision is None:
+            decision = self._extract_decision(response)
+            api_calls += 1
+            est_cost += self.llm.cost_for("decision")
         # One orchestrate = one logical LLM "call" for the count-based caps;
         # its cost reflects every underlying API call (tool loop + decision).
         if self.budget is not None:
-            per = cfg_get(self.config, "llm_est_cost_per_call_usd", 0.01)
-            self.budget.record(per * api_calls)
+            self.budget.record(est_cost)
         return self._apply_bounds(decision, prediction, model, data_requests,
                                   sources_queried=tuple(sources_queried),
                                   standalone=standalone)
@@ -755,13 +798,14 @@ class AIOrchestrator:
         except Exception as exc:  # noqa: BLE001
             return {"error": str(exc)}
 
-    def _extract_decision(self, response, client, model) -> dict:
-        """Final structured-output call: re-ask for the decision via a FORCED
-        tool call. tool_use guarantees the argument matches the schema — no
-        prose preambles, no JSON parsing errors (the Sprint 4 fix)."""
+    def _extract_decision(self, response) -> dict:
+        """Fallback structured-output call: re-ask for the decision via a FORCED
+        tool call when the model didn't record one in the main loop. tool_use
+        guarantees the argument matches the schema — no prose preambles, no JSON
+        parsing errors (the Sprint 4 fix). Uses the cheap ``decision`` tier."""
         text = "".join(b.text for b in response.content if b.type == "text")
-        final = client.messages.create(
-            model=model,
+        final, _ = self.llm.create(
+            "decision",
             max_tokens=1200,
             tools=[RECORD_DECISION_TOOL],
             tool_choice={"type": "tool", "name": "record_decision"},
@@ -796,9 +840,13 @@ class AIOrchestrator:
         clamped = False
         if standalone:
             # No quant baseline → accept the AI's full-range estimate (only the
-            # hard [0,1] guard applies). A null estimate degrades to 0.5.
+            # hard [0,1] guard applies). A null estimate means the AI declined to
+            # price: publishing 0.5 (a coin flip) on a market the quant already
+            # abstained on is itself a fabricated number — exactly what standalone
+            # mode promises never to do. Signal "no estimate" (None) so the caller
+            # skips the market instead (S4).
             if requested is None:
-                applied = 0.5
+                applied = None
             else:
                 requested = float(requested)
                 applied = min(max(requested, 1e-4), 1 - 1e-4)

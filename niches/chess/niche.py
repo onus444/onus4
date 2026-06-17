@@ -63,13 +63,26 @@ The data sources available to you for chess analysis:
 - Memory of past predictions on the same player, tournament, or market type.
 - Web search: for breaking news (withdrawals, scandals, last-minute substitutions).
 
+Synthesis before you decide: the sharpest edges come from how signals INTERACT,
+not from any single rating. A high RD next to recent red-hot form, a blitz
+specialist dragged into a classical field, a known player-specific memory bias
+that compounds with time-zone fatigue from a back-to-back event — reason across
+ALL of it (ratings, RD, form, time control, tournament shape, memory, anything
+you fetch) and look for these compounding effects and second-order angles the
+quant can't see. Think as widely and creatively as you like; only the SIZE of
+your adjustment is bounded, never the breadth of your analysis.
+
 Your output is structured via the record_decision tool. You will:
-- Adjust the quant probability ONLY when you have a specific articulable reason. Spurious
-  adjustments hurt calibration and get your authority revoked.
-- Write a 2-4 sentence rationale in plain English. Imagine explaining your call to a
-  smart friend in Discord.
-- List the 3-5 features that most influenced your thinking.
-- Score your confidence 0.0-1.0 honestly.
+- Adjust the quant probability only when you can articulate a specific reason; a
+  small, well-grounded move from a sharp insight is exactly the goal, while a
+  fabricated move grounded in nothing hurts calibration. An honest delta = 0 is
+  a fine answer when the quant already has it right.
+- Write 3-5 plain-English sentences (reasoning_human). Imagine explaining your
+  call to a smart friend in Discord; put the evidence-cited reason in rationale.
+- List the 3-5 features that most influenced your thinking in evidence_used.
+- Score your confidence 0.0-1.0 honestly. Use adjusted_probability for your
+  final YES estimate (or null to keep the quant's). Calling record_decision
+  concludes your turn.
 - If you can name 1-2 specific chess data sources that would meaningfully improve
   future predictions (e.g. FIDE blitz API for specific time control accuracy,
   ChessBase opening databases, individual coach commentary feeds), list them in
@@ -187,13 +200,16 @@ class ChessNiche(Niche):
             model = (self.models["tournament_winner"]
                      if (meta.get("player_a") and not meta.get("player_b"))
                      else self.models["match_winner"])
+        ctx = self._build_context()
         try:
-            prediction = model.predict(market, meta, self._build_context())
+            prediction = model.predict(market, meta, ctx)
         except Exception:  # noqa: BLE001 — one bad market ≠ stop the scan
             log.exception("chess: model %s crashed on %s",
                           model.model_name, market.market_id)
             return None
         self._last_data_at = time.time()
+        if prediction is not None and ctx.get("data_sources_consulted"):
+            prediction.data_sources_consulted = ctx["data_sources_consulted"]
         return prediction
 
     def _build_context(self) -> dict:
@@ -210,6 +226,10 @@ class ChessNiche(Niche):
             "player_resolver": self._player_resolver,
             "lichess": get_source("lichess"),
             "chesscom": get_source("chesscom"),
+            "normalizers": self.normalizers,
+            # Sprint 15: models append CanonicalMeta dicts here as they consult
+            # normalizers; predict() attaches the list to the Prediction.
+            "data_sources_consulted": [],
             "niche_name": "chess",
         }
 

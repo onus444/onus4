@@ -16,6 +16,7 @@ a third niche is sampled and heuristic-checked with zero changes here.
 from __future__ import annotations
 
 import calendar
+import json
 import logging
 import random
 import time
@@ -70,8 +71,20 @@ AUDIT_CATEGORIES = (
 )
 
 
+def _features_of(candidate: dict) -> dict:
+    """The prediction's stored features (authoritative for subject/market_type).
+    Tolerant of a missing or malformed ``features_json``."""
+    raw = candidate.get("features_json")
+    if not raw:
+        return {}
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+
+
 def _subject_of(metadata: dict) -> str:
-    for key in ("player_a", "team_a", "subject_a", "subject"):
+    for key in ("subject_team", "player_a", "team_a", "subject_a", "subject"):
         v = (metadata or {}).get(key)
         if v:
             return str(v)
@@ -151,6 +164,25 @@ def _merge_candidates(ledger_rows: list[dict], mem_rows: list[dict]) -> dict:
         d["title"] = r.get("title")
         d["subject"] = _subject_of(meta)
         d["market_type"] = _market_type_of(meta)
+
+    # Subject + market_type come from the prediction's OWN features first (what
+    # was actually predicted — authoritative), then fall back to the market
+    # metadata. Without this, ledger-only candidates (well-formed predictions
+    # that simply lack a matching recent memory row) surfaced to the auditor
+    # with an empty subject and market_type='unknown', producing false
+    # "unparsed prediction / integrity" suggestions on perfectly good rows.
+    for d in by_id.values():
+        feats = _features_of(d)
+        feat_subject = _subject_of(feats)
+        if feat_subject:
+            d["subject"] = feat_subject
+        elif not d.get("subject"):
+            d["subject"] = ""
+        feat_type = feats.get("market_type")
+        if feat_type:
+            d["market_type"] = feat_type
+        elif not d.get("market_type"):
+            d["market_type"] = "unknown"
     return by_id
 
 
@@ -355,6 +387,7 @@ def find_heuristic_suggestions(memory, ledger,
     findings += _h6_decision_quality_drift(memory)
     findings += _h7_startup_portfolio_churn(memory)
     findings += _h8_stale_decisions(memory)
+    findings += _h9_data_source_degradation(memory)
     return findings
 
 
@@ -771,4 +804,78 @@ def _h5_ai_raising_hand(recent: list[dict], now: float, memory=None,
                 "component (e.g. a misresolved player handle). Fix it upstream "
                 "rather than per-prediction."),
             affected_niche=(niche if niche != "system" else None)))
+    return out
+
+
+# H9: minimum consults of a source before its empty-rate is trusted, and the
+# empty/unavailable fraction that makes a source's degradation actionable.
+_H9_MIN_SAMPLES = 8
+_H9_EMPTY_RATE = 0.50
+# Reasons that indicate the SOURCE failed (vs. legitimate states like
+# season_no_data_yet / entity_not_found / disabled, which are not source faults).
+_H9_FAILURE_REASONS = ("source_unavailable", "source_returned_empty",
+                       "rate_limited", "parse_error", "schema_mismatch")
+
+
+def _h9_data_source_degradation(memory) -> list[Suggestion]:
+    """Across recent decisions, quantify how often each data source's canonical
+    provenance reported a FAILURE (down / empty payload / rate-limited / parse
+    error). A source failing on > 50% of its consults over the last 24h is
+    degrading every prediction that depends on it — surfaced so the operator
+    fixes the FEED, not the model. Niche-agnostic: reads only the canonical
+    ``data_sources_consulted`` provenance on ``market_decisions`` (Sprint 15)."""
+    try:
+        cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                               time.gmtime(time.time() - 86400))
+        decisions = memory.get_recent_decisions(since_iso=cutoff, limit=5000)
+    except Exception:  # noqa: BLE001 — heuristic is best-effort
+        return []
+
+    total: dict[str, int] = {}
+    failed: dict[str, int] = {}
+    ids: dict[str, list[str]] = {}
+    reasons: dict[str, dict[str, int]] = {}
+    for d in decisions:
+        for meta in (d.get("data_sources_consulted") or []):
+            if not isinstance(meta, dict):
+                continue
+            src = meta.get("source") or "unknown"
+            total[src] = total.get(src, 0) + 1
+            if meta.get("is_empty") and \
+                    meta.get("empty_reason") in _H9_FAILURE_REASONS:
+                failed[src] = failed.get(src, 0) + 1
+                ids.setdefault(src, []).append(d.get("market_id"))
+                rc = reasons.setdefault(src, {})
+                reason = str(meta.get("empty_reason"))
+                rc[reason] = rc.get(reason, 0) + 1
+
+    out: list[Suggestion] = []
+    for src, n in total.items():
+        if n < _H9_MIN_SAMPLES:
+            continue
+        bad = failed.get(src, 0)
+        rate = bad / n
+        if rate <= _H9_EMPTY_RATE:
+            continue
+        breakdown = ", ".join(
+            f"{k}×{v}" for k, v in
+            sorted(reasons.get(src, {}).items(), key=lambda kv: -kv[1])) or "n/a"
+        out.append(Suggestion.create(
+            category="data_source", severity=3,
+            title=f"data source {src} is degrading ({rate:.0%} failed consults)",
+            description=(
+                f"Over the last 24h the {src} source returned a failure on "
+                f"{bad}/{n} ({rate:.0%}) of the times a model consulted it "
+                f"(reasons: {breakdown}). This is a SOURCE problem, not a model "
+                "one — predictions depending on it are running blind or "
+                "abstaining. Legitimate empty states (season not started, entity "
+                "not found, disabled) are excluded from this count."),
+            evidence_markets=[m for m in ids.get(src, [])[:5] if m],
+            evidence_summary=(f"{src}: {bad}/{n} consults failed in 24h "
+                              f"({breakdown})."),
+            suggested_action=(
+                f"Investigate the {src} integration (auth/quota/endpoint shape) "
+                "and its normalizer; add or check health-gating so an unhealthy "
+                "feed lowers confidence rather than silently emptying."),
+            affected_module=f"data_sources/{src}.py"))
     return out

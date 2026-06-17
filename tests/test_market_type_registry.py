@@ -132,5 +132,9 @@ def test_cs2_total_maps_is_low_confidence_prior(memory):
                raw={"metadata": {"match_type": "total_maps", "threshold": 2.5}})
     pred = model.predict(m, m.raw["metadata"], {"memory": memory})
     assert pred.model_name == "cs2_total_maps_v1"
-    assert pred.confidence < 0.3            # honest: no distribution model
+    # Honest: no distribution model and no settled track record. The track-record
+    # term shrinks to neutral when unproven (so this is no longer the old 0.05
+    # universal floor), but a missing required feature still keeps it well below
+    # a confident prediction.
+    assert pred.confidence < 0.4
     assert pred.features["market_type"] == "total_maps"

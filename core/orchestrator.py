@@ -8,10 +8,12 @@ responsible for it, which is what keeps new niches/sources/venues drop-in.
 from __future__ import annotations
 
 import logging
+import os
 import time
 
 from config import cfg_get
 from core.guardian import Guardian
+from core.heartbeat import LivenessHeartbeat
 from core.scheduler import Scheduler
 from core.startup_ritual import StartupRitual
 from core.settlement_poller import SettlementPoller
@@ -37,6 +39,7 @@ from edge.edge_engine import EdgeEngine
 from engine.ai_orchestrator import AIOrchestrator
 from engine.decision_maker import DecisionMaker
 from engine.llm_budget import LLMBudget
+from engine.llm_client import LLMClient
 from engine.quant import QuantEngine
 from niches.registry import build_discoveries, build_niches
 from reporting.discord_reporter import DiscordReporter
@@ -77,7 +80,24 @@ class Orchestrator:
                 max_rows=cfg_get(config, "recent_errors_max_rows", 1000))
         except Exception:  # noqa: BLE001 — observability is never load-bearing
             log.exception("failed to install recent-error logging")
-        self.matcher = NicheMarketMatcher(config)
+        # Sprint 16: ONE shared, cache-aware model client. Owns model selection
+        # by role (tiering: research->Sonnet, trivial jobs->Haiku, audit->Opus)
+        # and prompt caching. Injected into every AI subsystem so model policy
+        # and caching live in a single place (SRP).
+        self.llm = LLMClient(config)
+        # Log the resolved slug per role at startup so a mistyped/unavailable
+        # model is visible immediately instead of failing silently per-call.
+        try:
+            from config.model_policy import model_for
+            log.info(
+                "model tiers resolved: research=%s decision=%s discovery=%s "
+                "web_search=%s audit=%s credit_probe=%s",
+                model_for(config, "research"), model_for(config, "decision"),
+                model_for(config, "discovery"), model_for(config, "web_search"),
+                model_for(config, "audit"), model_for(config, "credit_probe"))
+        except Exception:  # noqa: BLE001 — logging must never block startup
+            log.exception("failed to log resolved model tiers")
+        self.matcher = NicheMarketMatcher(config, llm=self.llm)
 
         # Sprint 13: MLB Stats API (free, no key). Registered after memory so the
         # source can read/cache through it, and before build_niches so the MLB
@@ -99,9 +119,18 @@ class Orchestrator:
             register_source(PyBaseballSource(config))
 
         self.niches = build_niches(config)
-        # Inject memory so niches can read learnings/history at predict time.
+        # Sprint 15: the data-normalization layer. Built once here — after all
+        # data sources are registered above — and injected into every niche so
+        # models consume canonical shapes (TeamStats/PlayerStats/...) with
+        # explicit empty reasons rather than raw source dicts. A disabled/absent
+        # source resolves to a normalizer that reports empty_reason='disabled'.
+        from data_normalization.registry import build_normalizers
+        self.normalizers = build_normalizers()
+        # Inject memory + normalizers so niches can read learnings/history and
+        # canonical data at predict time.
         for niche in self.niches.values():
             niche.memory = self.memory
+            niche.normalizers = self.normalizers
         self.discoveries = build_discoveries(config, matcher=self.matcher,
                                              memory=self.memory)
 
@@ -118,10 +147,10 @@ class Orchestrator:
         # per-prediction AI orchestrator and the hourly auditor — so there is a
         # single rate limiter, a single cache, and one truth. Disabled wholesale
         # when web_search_enabled is off (components degrade to "no search").
-        self.web_search = WebSearch(None, self.memory, config)
+        self.web_search = WebSearch(None, self.memory, config, llm=self.llm)
         self.ai = AIOrchestrator(config, memory=self.memory,
                                  budget=self.llm_budget,
-                                 web_search=self.web_search)
+                                 web_search=self.web_search, llm=self.llm)
         # Sprint 9: the self-improvement layer. A SEPARATE LLM budget (its own
         # ceilings via the audit_* config keys) so the hourly auditor can't
         # starve the prediction loop or be starved by it. The auditor reads
@@ -134,7 +163,8 @@ class Orchestrator:
             calls_cycle_key="audit_llm_max_calls_per_cycle",
             default_budget=5.00, default_calls_day=100, default_calls_cycle=40)
         self.auditor = AuditorAI(None, self.memory, self.ledger,
-                                 self.web_search, self.audit_budget, config)
+                                 self.web_search, self.audit_budget, config,
+                                 llm=self.llm)
         # The discovery decision lives in the coordinator, not here (wiring).
         # Niches are handed in so the coordinator can read each one's
         # scope_definition for the strict series-classification prompt.
@@ -160,6 +190,11 @@ class Orchestrator:
         self.settlement_poller = SettlementPoller()
         self._last_scan_at: dict[str, float] = {}
         self._last_final_brier: dict[str, float] = {}
+        # Sprint 12: the current published phase, mirrored in-process so the 10s
+        # command poll can re-publish it (a liveness heartbeat) during the idle
+        # gap between scans without re-deriving the label.
+        self._phase = "starting"
+        self._phase_detail: dict = {}
         # Latest discovery results per niche; populated by _discovery_pass.
         self._discovered: dict[str, list] = {}
         self._scan_count = 0
@@ -678,10 +713,21 @@ class Orchestrator:
         A cheap update on a single-row table. Niche-agnostic: the phase label and
         any per-niche context arrive from the caller (this helper holds no niche
         knowledge). Best-effort — a publish failure never affects trading."""
+        self._phase = phase
+        self._phase_detail = detail or {}
         try:
-            self.memory.update_orchestrator_phase(phase, detail or {})
+            self.memory.update_orchestrator_phase(phase, self._phase_detail)
         except Exception:  # noqa: BLE001 — instrumentation is never load-bearing
             log.exception("orchestrator: phase publish failed (%s)", phase)
+
+    def _heartbeat(self) -> None:
+        """Re-publish the current phase to refresh its ``last_updated_at`` without
+        changing the label or its 'in this phase since' stamp. Driven by the 10s
+        dashboard-command poll so the liveness signal stays fresh during the idle
+        gap between scans (when the single scheduler thread is free). A long scan
+        keeps the phase fresh on its own via the per-market ``_set_phase`` calls.
+        Best-effort, exactly like ``_set_phase``."""
+        self._set_phase(self._phase, self._phase_detail)
 
     # ------------------------------------------------------------- scan
     def scan_niche(self, niche_name: str) -> dict:
@@ -702,7 +748,16 @@ class Orchestrator:
         markets = self._prioritized_markets(niche_name, niche)
         stats["markets"] = len(markets)
 
-        for market in markets:
+        for idx, market in enumerate(markets, 1):
+            # Heartbeat the phase per market: a niche scan can run for minutes
+            # (quant + AI + web search per market), and the single scheduler
+            # thread is blocked here, so the 10s snapshot/heartbeat job can't
+            # fire meanwhile. Re-publishing "scanning" each market keeps the
+            # dashboard's liveness signal fresh through a long cycle. Generic
+            # detail keys only (no niche knowledge in the phase blob).
+            self._set_phase("scanning", {"niche": niche_name,
+                                         "processing": market.market_id,
+                                         "queued": len(markets) - idx})
             # Advance resting maker orders against a fresh book first.
             if isinstance(self.venue, PaperVenue):
                 for fill in self.venue.tick(market.market_id):
@@ -1008,6 +1063,13 @@ class Orchestrator:
                 log.exception("dashboard command %s failed", ctype)
                 self.memory.mark_dashboard_command(cmd_id, "failed", str(exc))
         self._write_dashboard_snapshot()
+        # Liveness heartbeat: refresh the current phase's last_updated_at so the
+        # /activity "Now" widget doesn't flip to "stale" during the idle gap
+        # between scans (the gap can exceed the 180s staleness threshold). Cheap
+        # single-row touch; runs on the same free-thread 10s cadence as the
+        # snapshot above. During a scan the thread is busy and the per-market
+        # _set_phase calls cover liveness instead.
+        self._heartbeat()
 
     def _write_dashboard_snapshot(self) -> None:
         """Persist the orchestrator's live runtime state the dashboard can't
@@ -1028,6 +1090,19 @@ class Orchestrator:
             self.memory.set_system_state("dashboard_pulse", payload)
         except Exception:  # noqa: BLE001 — liveness snapshot is best-effort
             log.exception("dashboard: snapshot write failed")
+
+    def _write_liveness_pulse(self) -> None:
+        """Process-liveness signal for the dashboard hero. Written by a dedicated
+        daemon thread (``LivenessHeartbeat``) on a fixed cadence, independent of
+        the single scheduler thread — so a long startup ritual or scan can't
+        freeze the 'bot is alive' dot. Deliberately tiny: ONLY a timestamp + pid,
+        never phase or runtime state (those stay on the work thread so a real
+        hang is still visible as a stale phase). Best-effort."""
+        try:
+            self.memory.set_system_state(
+                "liveness_pulse", {"pulse_at": time.time(), "pid": os.getpid()})
+        except Exception:  # noqa: BLE001 — liveness is never load-bearing
+            log.exception("dashboard: liveness pulse write failed")
 
     def _repredict_market(self, market_id: str) -> None:
         """Re-run the full prediction pipeline on a single known market (the
@@ -1140,6 +1215,14 @@ class Orchestrator:
         mode = "LIVE" if self.venue.is_live() else "PAPER"
         log.info("onus4 starting: venue=%s mode=%s niches=%s interval=%ss",
                  self.venue.name, mode, list(self.niches), interval)
+        # Process-liveness heartbeat on its own daemon thread, started BEFORE the
+        # (synchronous, pre-scheduler) startup ritual so a long ritual or scan
+        # can't freeze the dashboard's 'bot alive' pulse. Decoupled from the work
+        # thread by design — see core/heartbeat.py.
+        liveness = LivenessHeartbeat(
+            self._write_liveness_pulse,
+            interval=cfg_get(self.config, "liveness_pulse_interval_seconds", 10))
+        liveness.start()
         # Pause/resume: on startup, re-check whether any data source a followed
         # market was waiting on is now configured, and re-predict if so.
         try:
@@ -1176,6 +1259,12 @@ class Orchestrator:
                 scheduler.stop()
             except Exception:  # noqa: BLE001
                 log.exception("scheduler.stop() failed")
+            # Stop the liveness heartbeat thread (the dashboard pulse will then
+            # correctly go stale once the process is actually down).
+            try:
+                liveness.stop()
+            except Exception:  # noqa: BLE001
+                log.exception("liveness.stop() failed")
             # Then drain and stop the Discord reporter's background threads so
             # zombie threads can't post messages hours after we think we exited.
             try:
@@ -1262,7 +1351,6 @@ class Orchestrator:
         Returns the StartupAuditRecord (or None when disabled)."""
         if not cfg_get(self.config, "startup_ritual_enabled", True):
             return None
-        import os
         self._set_phase("startup_ritual", {"step": "running"})
         ritual = StartupRitual(
             memory=self.memory, decision_maker=self.decision_maker,
@@ -1272,6 +1360,7 @@ class Orchestrator:
             pool_fn=self._startup_portfolio_pool,
             predict_view_fn=self._startup_predict_view,
             audit_prime_fn=self._startup_audit_prime,
+            progress_fn=self._startup_progress,
             reporter=self.reporter, process_pid=os.getpid())
         # The ritual is a one-time burst that front-loads decisions across every
         # enabled niche before the first scan cycle. Give it the larger startup
@@ -1283,6 +1372,14 @@ class Orchestrator:
             return ritual.run()
         finally:
             self._set_phase("idle")
+
+    def _startup_progress(self, detail: dict) -> None:
+        """Republish the 'startup_ritual' phase with the ritual's live progress
+        detail (current step, and decisions done/total during the long step-4
+        decision burst). Refreshes the phase's ``last_updated_at`` as work
+        advances so the activity page shows real progress and a healthy ritual
+        never looks hung. Best-effort, exactly like ``_set_phase``."""
+        self._set_phase("startup_ritual", detail or {})
 
     def data_sources_loaded(self) -> list:
         """Every globally-registered data source instance (Sprint 11)."""
@@ -1296,11 +1393,8 @@ class Orchestrator:
         if not cfg_get(self.config, "ai_enabled", True):
             return {"status": "disabled", "available": None}
         try:
-            import anthropic
-            client = anthropic.Anthropic()
-            client.messages.create(
-                model=cfg_get(self.config, "ai_model", "claude-opus-4-8"),
-                max_tokens=1, messages=[{"role": "user", "content": "ok"}])
+            self.llm.create("credit_probe", max_tokens=1, cache=False,
+                            messages=[{"role": "user", "content": "ok"}])
             return {"status": "ok", "available": True}
         except Exception as exc:  # noqa: BLE001 — a probe failure ≠ a crash
             msg = str(exc).lower()

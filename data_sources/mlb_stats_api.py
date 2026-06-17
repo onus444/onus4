@@ -61,6 +61,31 @@ def _to_int(value) -> Optional[int]:
     return int(f) if f is not None else None
 
 
+def _innings_to_float(value) -> Optional[float]:
+    """MLB reports innings pitched in thirds notation: '123.1' = 123 1/3, '.2' =
+    2/3. Convert to true innings (123.333…) for rate math like FIP. None for a
+    missing/sentinel value."""
+    f = _to_float(value)
+    if f is None:
+        return None
+    whole = int(f)
+    third = round(f - whole, 1)
+    return whole + {0.1: 1.0 / 3.0, 0.2: 2.0 / 3.0}.get(third, 0.0)
+
+
+def _compute_fip(hr, bb, hbp, k, innings, constant) -> Optional[float]:
+    """Fielding Independent Pitching from its raw components:
+    ``(13*HR + 3*(BB+HBP) - 2*K) / IP + league_constant``. FIP isolates a
+    pitcher's skill from the defense/luck behind him and predicts short windows
+    far better than ERA. None when a core component or innings is missing (we
+    never guess). HBP defaults to 0 — a small, sometimes-absent term whose
+    omission changes FIP negligibly."""
+    if None in (hr, bb, k) or not innings:
+        return None
+    hbp = hbp or 0
+    return round((13 * hr + 3 * (bb + hbp) - 2 * k) / innings + constant, 2)
+
+
 class MLBStatsAPISource(DataSource):
     """The MLB Stats API as an onus4 data source."""
 
@@ -83,6 +108,9 @@ class MLBStatsAPISource(DataSource):
         # Season/per-entity stats barely move game-to-game — cache for an hour.
         self._stats_ttl = cfg_get(config, "mlb_team_stats_refresh_seconds", 3600)
         self._schedule_ttl = cfg_get(config, "mlb_stats_api_cache_seconds", 300)
+        # League FIP constant (~3.10-3.20, drifts slightly year to year). Used to
+        # scale computed FIP onto the ERA scale; overridable per season via config.
+        self._fip_constant = cfg_get(config, "mlb_fip_constant", 3.10)
         # A second cache, keyed by accessor+args, for the dict-returning methods
         # (the base-class cache only covers the list[dict] get() path).
         self._memo: dict[tuple, tuple[float, Any]] = {}
@@ -314,12 +342,22 @@ class MLBStatsAPISource(DataSource):
             stats = self._first_stat_block(data)
             if not stats:
                 return None
+            # MLB doesn't publish FIP, but it exposes the raw components — so we
+            # compute it here (official source, keyed by player_id) instead of
+            # scraping FanGraphs. Falls back to None when components are missing.
+            innings = _innings_to_float(stats.get("inningsPitched"))
+            fip = _compute_fip(
+                _to_int(stats.get("homeRuns")),
+                _to_int(stats.get("baseOnBalls")),
+                _to_int(stats.get("hitByPitch")),
+                _to_int(stats.get("strikeOuts")),
+                innings, self._fip_constant)
             return {
                 "player_id": player_id,
                 "season": season,
                 "ERA": _to_float(stats.get("era")),
                 "WHIP": _to_float(stats.get("whip")),
-                "FIP": None,    # not exposed; left absent rather than guessed
+                "FIP": fip,
                 "IP": _to_float(stats.get("inningsPitched")),
                 "K": _to_int(stats.get("strikeOuts")),
                 "BB": _to_int(stats.get("baseOnBalls")),
@@ -375,42 +413,40 @@ class MLBStatsAPISource(DataSource):
     # ------------------------------------------------------- internals
     def _team_stat_split(self, team_id: int, season: int, group: str) -> dict:
         """The flat ``stat`` dict for one stat group (hitting|pitching) of a team
-        season, or {} when unavailable. Parses the Stats API ``teams`` endpoint
-        hydrated with season stats."""
+        season, or {} when unavailable.
+
+        Uses the Stats API ``team_stats`` endpoint. The previous ``teams`` +
+        ``hydrate=stats(...)`` approach silently ignored the ``teamIds`` filter
+        (it returned all 30 teams) and never populated the per-team ``stats``
+        blocks — every call degraded to 'team row has no stats blocks' even
+        mid-season. ``scripts/diagnose_mlb_team_stats.py`` Probe 3 confirmed this
+        endpoint returns real splits; Probe 5 reproduced the broken hydrate."""
         if statsapi is None:
             return {}
         try:
-            resp = statsapi.get("teams", {
-                "teamIds": team_id, "sportId": 1, "season": season,
-                "hydrate": f"stats(group=[{group}],type=[season],season={season})",
+            resp = statsapi.get("team_stats", {
+                "teamId": team_id, "stats": "season", "group": group,
+                "season": season,
             })
         except Exception as exc:  # noqa: BLE001
             log.warning("mlb: team %s %s season stats fetch failed: %s",
                         team_id, group, exc)
             return {}
-        teams = (resp or {}).get("teams", []) or []
-        if not teams:
-            log.warning("mlb: team %s %s season=%s — Stats API returned no team "
-                        "rows (keys=%s)", team_id, group, season,
+        blocks = (resp or {}).get("stats", []) or []
+        if not blocks:
+            log.warning("mlb: team %s %s season=%s — team_stats returned no stat "
+                        "blocks (keys=%s)", team_id, group, season,
                         list((resp or {}).keys()))
             return {}
-        for t in teams:
-            blocks = t.get("stats", []) or []
-            if not blocks:
-                log.warning("mlb: team %s %s season=%s — team row has no stats "
-                            "blocks (no season data yet?)", team_id, group, season)
+        for block in blocks:
+            grp = ((block.get("group") or {}).get("displayName") or "").lower()
+            if grp and grp != group:
                 continue
-            for block in blocks:
-                grp = ((block.get("group") or {}).get("displayName")
-                       or "").lower()
-                if grp and grp != group:
-                    continue
-                splits = block.get("splits") or []
-                if splits:
-                    return splits[0].get("stat", {}) or {}
-                log.warning("mlb: team %s %s season=%s — stats block has empty "
-                            "splits (no season data yet?)", team_id, group,
-                            season)
+            splits = block.get("splits") or []
+            if splits:
+                return splits[0].get("stat", {}) or {}
+            log.warning("mlb: team %s %s season=%s — stat block has empty splits "
+                        "(no season data yet?)", team_id, group, season)
         return {}
 
     def _team_record(self, team_id: int, season: int) -> dict:

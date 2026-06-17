@@ -79,10 +79,23 @@ def compute_confidence(
         1.0, settled_sample_size / max(1, minimum_sample_for_full_credit))
     sample_size_factor = sample_size_factor ** 0.5
 
-    # 4. Geometric mean — missing any one component HURTS overall.
-    overall = max(
-        0.05,
-        (feature_completeness * calibration * sample_size_factor) ** (1 / 3))
+    # 4. Track record: trust the MEASURED calibration only in proportion to how
+    #    much settled data backs it, shrinking toward neutral (0.5) when the
+    #    sample is thin. This is the fix for the universal-floor bug: the old
+    #    formula multiplied sample_size_factor straight into a geometric mean, so
+    #    a model with ZERO settled outcomes (sample_size_factor == 0) had its
+    #    whole score zeroed to the 0.05 floor regardless of how complete its
+    #    features were. A brand-new niche with full features and a sound method
+    #    should report MODERATE confidence (its method is sound; it just hasn't
+    #    earned a track record yet), not the same 0.05 a no-data guess gets.
+    track_record = (calibration * sample_size_factor
+                    + 0.5 * (1.0 - sample_size_factor))
+
+    # 5. Geometric mean of what we can stand behind right now: how complete the
+    #    inputs were and how trustworthy the (sample-weighted) track record is.
+    #    A genuinely empty prediction (no features AND a proven-bad model) still
+    #    floors at 0.05.
+    overall = max(0.05, (feature_completeness * track_record) ** 0.5)
 
     return ConfidenceComponents(
         feature_completeness=feature_completeness,
@@ -91,3 +104,53 @@ def compute_confidence(
         overall=overall,
         notes=notes,
     )
+
+
+def _unit(x) -> float:
+    """Clamp any value into [0, 1]; treat junk/None as 0.0."""
+    try:
+        return max(0.0, min(1.0, float(x)))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+# A quant confidence at or below this is an explicit abstention / "no signal"
+# floor (it matches the decision layer's abstain floor and the chess field-prior
+# floor). The AI's generic self-confidence must NOT rescue such a prediction
+# into a committable decision — abstaining is the intended outcome there.
+ABSTAIN_CONFIDENCE_FLOOR = 0.05
+
+
+def effective_decision_confidence(quant_confidence,
+                                  ai_confidence,
+                                  sample_size_factor=None,
+                                  min_quant_confidence: float
+                                  = ABSTAIN_CONFIDENCE_FLOOR) -> float:
+    """The confidence a DECISION should report/act on, combining the quant
+    model's objective confidence with the AI researcher's own epistemic
+    confidence.
+
+    The reported confidence used to be the quant number alone, so a defensible,
+    well-evidenced AI correction (ai_confidence 0.45) on a thin-track-record
+    niche was published at the same low number as a no-data guess — untruthful.
+    This lets the AI's self-assessed confidence RAISE the reported confidence
+    when the AI actually ran, but only as far as the quant is unproven:
+    influence fades to zero as the quant earns a settled-outcome track record
+    (``sample_size_factor`` → 1), at which point the proven quant leads.
+
+    Guardrails:
+    - It can only ever raise toward the AI's confidence, never lower the quant's
+      (a cautious AI self-score never tanks an otherwise-confident quant).
+    - It will NOT lift a quant that is at/below the abstain floor
+      (``min_quant_confidence``): a deliberate abstention or a floor-confidence
+      base-rate prior must stay an abstention, not be rescued into a decision by
+      the AI's generic confidence.
+    - Returns the quant confidence unchanged when the AI didn't run
+      (ai_confidence None).
+    """
+    q = _unit(quant_confidence)
+    if ai_confidence is None or q <= min_quant_confidence:
+        return q
+    a = _unit(ai_confidence)
+    ai_weight = 1.0 - _unit(sample_size_factor)
+    return q + max(0.0, a - q) * ai_weight

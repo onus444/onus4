@@ -40,15 +40,17 @@ def test_injuries_tool_routes_to_espn_with_mapped_id():
     assert result["injuries"][1]["status"] == "IL-60"
 
 
-def test_unresolved_team_returns_error():
+def test_unresolved_team_returns_canonical_empty():
     tools = _tools({"espn_api": _FakeESPN()})
     result = AIOrchestrator._execute_niche_tool(
         tools, "get_team_injuries", {"team_short_code": "ZZZ"})
-    assert "error" in result
+    assert result["is_empty"] is True
+    assert result["empty_reason"] == "entity_not_found"
 
 
-def test_missing_espn_source_degrades_to_error():
+def test_missing_espn_source_degrades_to_canonical_empty():
     tools = _tools({})
     result = AIOrchestrator._execute_niche_tool(
         tools, "get_team_injuries", {"team_short_code": "NYY"})
-    assert "error" in result
+    assert result["is_empty"] is True
+    assert result["source"] == "espn_api"

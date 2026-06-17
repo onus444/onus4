@@ -37,7 +37,9 @@ def test_standalone_accepts_full_range_estimate(config):
     assert not adj.clamped
 
 
-def test_standalone_null_estimate_degrades_to_half(config):
+def test_standalone_null_estimate_yields_no_baseline(config):
+    """A null from-scratch estimate must NOT become a fabricated 0.5 coin flip —
+    it signals 'no estimate' (None) so the caller skips the market (S4)."""
     orch = AIOrchestrator(config)
     seed = Prediction(niche="chess", market_id="M", venue="paper",
                       quant_prob=0.5, model_name="ai_standalone",
@@ -46,7 +48,20 @@ def test_standalone_null_estimate_degrades_to_half(config):
         {"adjusted_probability": None, "veto": False, "confidence": 0.3,
          "rationale": "no signal"},
         seed, "model", 0, standalone=True)
-    assert adj.applied_prob == pytest.approx(0.5)
+    assert adj.applied_prob is None
+
+
+def test_standalone_null_estimate_skips_market(config, monkeypatch):
+    """End-to-end: when the standalone AI declines to estimate, the market is
+    skipped (None) rather than published at a fabricated 0.5."""
+    config.ai_enabled = True
+    orch = AIOrchestrator(config)
+    monkeypatch.setattr(
+        orch, "_run",
+        lambda *a, **k: AIAdjustment(requested_prob=None, applied_prob=None,
+                                     vetoed=False, rationale="no signal",
+                                     confidence=0.3, model="m"))
+    assert orch.orchestrate_standalone(_market(), niche=None) is None
 
 
 # -------------------------------------------------- orchestrate_standalone
@@ -83,8 +98,13 @@ def test_standalone_failure_returns_none(config, monkeypatch):
     assert orch.orchestrate_standalone(_market(), niche=None) is None
 
 
-# -------------------------------------------- model abstains (the trigger)
-def test_chess_model_returns_none_on_unresolved_subject():
+# ----------------------------- model falls back to a low field base-rate prior
+def test_chess_model_uses_field_prior_on_unresolved_subject():
+    """An unresolved tournament-winner subject must NOT drift to the 0.5
+    standalone seed (the Artemiev failure). The model returns a STRUCTURAL field
+    base-rate prior (~1/field_size) with floor confidence: a sane low anchor the
+    edge engine never bets and the AI refines within its ±band — never a coin
+    flip on a 500-player field."""
     from config.global_config import GlobalConfig
     from niches.chess.models.tournament_winner import (
         ChessTournamentWinnerModel,
@@ -109,6 +129,10 @@ def test_chess_model_returns_none_on_unresolved_subject():
                                           "tournament": "Titled Tuesday"}})
         out = model.predict(market, market.raw["metadata"],
                             {"memory": mem, "player_resolver": resolver})
-        assert out is None
+        assert out is not None
+        assert out.quant_prob < 0.05            # a low single-digit base rate
+        assert out.quant_prob > 0.0             # never an exact-0 fabrication
+        assert out.confidence == pytest.approx(0.05)   # floored: tracked, not bet
+        assert out.features["winrate_method"] == "field_prior_no_resolution"
     finally:
         mem.close()

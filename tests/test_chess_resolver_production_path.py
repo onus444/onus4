@@ -7,8 +7,11 @@ GM got priced off a 600-rated provisional stub. These integration tests exercise
 the real ``predict()`` call chain (resolver included) and assert:
 
   * elite TT regulars resolve to their correct canonical handle + real rating;
-  * an unresolvable subject makes the model ABSTAIN (return None), not fabricate;
-  * a 1-game provisional stub is rejected even when the surname matches.
+  * an unresolvable subject falls back to a STRUCTURAL field base-rate prior
+    (rating-independent ~1/field_size) with floor confidence — never priced off
+    a junk rating, and never left at a 0.5 coin flip;
+  * a 1-game provisional stub's rating never enters the prediction even when the
+    surname matches (the field prior makes no strength claim).
 """
 
 import time
@@ -104,7 +107,20 @@ def test_elite_regulars_resolve_to_correct_handle(memory):
         assert pred.model_name == "chess_tournament_winner_v2"
 
 
-def test_unresolved_subject_makes_model_abstain(memory):
+def _assert_field_prior(pred):
+    """The no-resolution fallback shape: a low, rating-independent base-rate
+    prior with floor confidence — proving no junk rating leaked in and the
+    market is anchored low rather than at a coin flip."""
+    assert pred is not None
+    assert pred.features["winrate_method"] == "field_prior_no_resolution"
+    assert pred.features["player_handle"] is None
+    assert pred.features["player_rating"] is None      # the 600 stub never enters
+    assert pred.quant_prob < 0.05                      # low single-digit base rate
+    assert pred.confidence == pytest.approx(0.05)      # tracked, never bet
+    assert pred.model_name == "chess_tournament_winner_v2"
+
+
+def test_unresolved_subject_falls_back_to_field_prior(memory):
     model = ChessTournamentWinnerModel(GlobalConfig())
 
     class NothingSource:
@@ -117,25 +133,27 @@ def test_unresolved_subject_makes_model_abstain(memory):
                               config=GlobalConfig())
     context = {"memory": memory, "player_resolver": resolver}
     market = _market("Xyz Nonsensename")
-    assert model.predict(market, market.raw["metadata"], context) is None
+    _assert_field_prior(model.predict(market, market.raw["metadata"], context))
 
 
-def test_provisional_stub_is_rejected_end_to_end(memory):
+def test_provisional_stub_rating_never_enters_prediction(memory):
     """A non-curated surname whose only live answer is a 1-game provisional
-    stub: the resolver rejects it, so the model abstains rather than pricing off
-    a 600-rated junk account (the exact production bug)."""
+    stub: the resolver rejects it, so the model prices off the field base rate,
+    NOT the 600-rated junk account (the exact production bug). The stub's rating
+    must not appear anywhere in the prediction."""
     model = ChessTournamentWinnerModel(GlobalConfig())
     context = {"memory": memory, "player_resolver": _resolver(memory)}
     market = _market("Some Stubsurname")
-    assert model.predict(market, market.raw["metadata"], context) is None
+    _assert_field_prior(model.predict(market, market.raw["metadata"], context))
 
 
 def test_no_legacy_direct_lookup_bypass(memory):
-    """With NO resolver in context the model must abstain — there is no longer a
-    direct-lookup fallback that would accept an unvalidated rating."""
+    """With NO resolver in context there is still no direct-lookup fallback that
+    would accept an unvalidated rating: the model emits the rating-independent
+    field prior, proving the bypass is gone (player_rating stays None even
+    though a live lichess source WOULD answer)."""
     model = ChessTournamentWinnerModel(GlobalConfig())
     market = _market("Wesley So")
-    # context without a player_resolver (and with a live lichess source that
-    # WOULD answer) — the model must still abstain, proving the bypass is gone.
-    assert model.predict(market, market.raw["metadata"],
-                         {"memory": memory, "lichess": EliteDirectory()}) is None
+    _assert_field_prior(model.predict(
+        market, market.raw["metadata"],
+        {"memory": memory, "lichess": EliteDirectory()}))

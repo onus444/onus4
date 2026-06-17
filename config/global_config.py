@@ -87,6 +87,18 @@ class GlobalConfig:
         # ------------------------------------------------------------------
         self.ai_enabled = True
         self.ai_model = os.environ.get("ONUS4_AI_MODEL", "claude-opus-4-8")
+        # Sprint 16 model tiering. Each logical AI role maps to a tier
+        # (fast/balanced/deep); each tier resolves to a concrete slug. Defaults
+        # and resolution live in config/model_policy.py — the high-volume jobs
+        # run on cheaper tiers (Sonnet/Haiku) while the auditor stays deep. All
+        # overridable via env (ONUS4_MODEL_FAST/BALANCED/DEEP, ONUS4_MODEL_<ROLE>)
+        # or these dicts. Empty = use model_policy defaults derived from ai_model.
+        self.model_tiers: dict = {}            # tier -> explicit slug override
+        self.model_roles: dict = {}            # role -> tier override
+        self.model_role_overrides: dict = {}   # role -> explicit slug override
+        # Per-tier per-call cost estimate (USD) for the approximate budget guard.
+        self.llm_est_cost_usd_by_tier = {"fast": 0.002, "balanced": 0.01,
+                                         "deep": 0.05}
         # The AI may move a quant probability by at most this much, clamped
         # in code regardless of what the model returns.
         self.ai_max_abs_adjustment = 0.08
@@ -239,6 +251,10 @@ class GlobalConfig:
         # team/pitcher season stats (they barely move game-to-game).
         self.mlb_stats_api_cache_seconds = 300
         self.mlb_team_stats_refresh_seconds = 3600   # team stats once per hour
+        # League FIP constant used to scale FIP (computed from MLB Stats API
+        # components) onto the ERA scale. Drifts slightly year to year (~3.1-3.2);
+        # update annually. Keeps the starting-pitcher signal off FanGraphs.
+        self.mlb_fip_constant = 3.10
         self.discord_webhook_mlb = os.environ.get("DISCORD_WEBHOOK_MLB", "")
 
         # ------------------------------------------------------------------

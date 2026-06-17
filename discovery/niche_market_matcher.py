@@ -26,6 +26,7 @@ import logging
 from typing import Optional
 
 from config import cfg_get
+from engine.llm_client import LLMClient
 
 log = logging.getLogger(__name__)
 
@@ -110,17 +111,21 @@ def _classify_system_prompt(niche_name: str,
 class NicheMarketMatcher:
     """One-batch LLM series classifier shared across niches."""
 
-    def __init__(self, config) -> None:
+    def __init__(self, config, llm=None) -> None:
         self.config = config
-        self._client = None
+        # The shared, cache-aware model client. Series classification is a
+        # trivial labelling task — it runs on the fast (Haiku) tier.
+        self.llm = llm or LLMClient(config)
 
-    # Lazy import/init so the system runs without the anthropic package or an
-    # API key when ai_enabled is false (mirrors AIOrchestrator).
-    def _get_client(self):
-        if self._client is None:
-            import anthropic
-            self._client = anthropic.Anthropic()
-        return self._client
+    # Back-compat shim: tests historically set ``m._client = FakeClient(...)``.
+    # Route that through the shared LLMClient's inner client.
+    @property
+    def _client(self):
+        return self.llm._client
+
+    @_client.setter
+    def _client(self, value):
+        self.llm._client = value
 
     @property
     def enabled(self) -> bool:
@@ -174,8 +179,6 @@ class NicheMarketMatcher:
     # ------------------------------------------------------------------
     def _classify_batch(self, niche_name: str, batch: list[dict],
                         scope_definition: Optional[str] = None) -> list[dict]:
-        client = self._get_client()
-        model = cfg_get(self.config, "ai_model", "claude-opus-4-8")
         max_tokens = cfg_get(self.config, "ai_max_tokens", 2000)
 
         lines = "\n".join(
@@ -184,9 +187,8 @@ class NicheMarketMatcher:
         user = (f"Classify each of these Kalshi series for the {niche_name} "
                 f"niche:\n\n{lines}")
 
-        response = client.messages.create(
-            model=model,
-            max_tokens=max_tokens,
+        response, _ = self.llm.create(
+            "discovery", max_tokens=max_tokens,
             system=_classify_system_prompt(niche_name, scope_definition),
             tools=[CLASSIFY_SERIES_TOOL],
             tool_choice={"type": "tool", "name": "classify_series"},

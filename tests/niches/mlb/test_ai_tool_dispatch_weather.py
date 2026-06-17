@@ -53,9 +53,13 @@ def test_dome_team_short_circuits_without_calling_source():
     assert weather.calls == []
 
 
-def test_missing_source_degrades_to_error_payload():
+def test_missing_source_degrades_to_canonical_empty():
     tools = _tools({})    # open_meteo not registered
     result = AIOrchestrator._execute_niche_tool(
         tools, "get_weather_for_game",
         {"team_short_code": "NYY", "game_datetime_utc": "2026-06-15T23:05:00Z"})
-    assert "error" in result
+    # Canonical contract (Sprint 15): structured empty, not an ad-hoc error key.
+    assert result["is_empty"] is True
+    assert result["empty_reason"] in ("disabled", "source_unavailable",
+                                      "source_returned_empty")
+    assert result["source"] == "open_meteo"

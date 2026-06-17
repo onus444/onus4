@@ -15,6 +15,7 @@ import time
 from typing import Any, Optional
 
 from edge.edge_engine import BetIntent
+from engine.confidence import effective_decision_confidence
 from engine.prediction import Prediction
 from store.migrations import LEDGER as LEDGER_MIGRATIONS
 from venues.base import Fill, Order
@@ -54,14 +55,17 @@ class Ledger:
             "INSERT OR REPLACE INTO predictions "
             "(prediction_id, niche, market_id, venue, quant_prob, final_prob, "
             "confidence, model_name, features_json, rationale, data_as_of, "
-            "created_at, confidence_components_json, decline_reason) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "created_at, confidence_components_json, decline_reason, "
+            "data_sources_consulted_json) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (p.prediction_id, p.niche, p.market_id, p.venue, p.quant_prob,
              p.final_prob, p.confidence, p.model_name,
              json.dumps(p.features, default=str), p.rationale,
              p.data_as_of, p.created_at,
              json.dumps(p.confidence_components or {}, default=str),
-             p.decline_reason or ""),
+             p.decline_reason or "",
+             json.dumps(list(getattr(p, "data_sources_consulted", []) or []),
+                        default=str)),
         )
         adj = p.ai_adjustment
         if adj is not None:
@@ -257,7 +261,8 @@ class Ledger:
         rows = self._query(
             "SELECT p.niche, p.market_id, p.quant_prob, p.final_prob, "
             "p.confidence, p.model_name, p.rationale, p.confidence_components_json, "
-            "p.decline_reason, a.applied_prob AS ai_applied_prob, "
+            "p.decline_reason, p.data_sources_consulted_json, "
+            "a.applied_prob AS ai_applied_prob, "
             "a.confidence AS ai_confidence, a.rationale AS ai_rationale, "
             "a.reasoning_human, a.evidence_used_json, a.data_wishlist_json, "
             "a.error AS ai_error "
@@ -277,12 +282,21 @@ class Ledger:
 
         reasoning = (r.get("reasoning_human") or r.get("ai_rationale")
                      or r.get("rationale") or "")
+        # The decision should act on the most defensible confidence available:
+        # the quant's objective number, raised toward the AI researcher's own
+        # confidence when the AI actually ran and the quant is still unproven
+        # (see engine.confidence.effective_decision_confidence). The raw quant
+        # breakdown is preserved untouched in confidence_components.
+        components = _loads(r.get("confidence_components_json"), {})
+        confidence = effective_decision_confidence(
+            r.get("confidence") or 0.0, r.get("ai_confidence"),
+            components.get("sample_size_factor"))
         return {
             "market_id": r.get("market_id"),
             "niche": r.get("niche"),
             "probability": r.get("final_prob"),
-            "confidence": r.get("confidence") or 0.0,
-            "confidence_components": _loads(r.get("confidence_components_json"), {}),
+            "confidence": confidence,
+            "confidence_components": components,
             "quant_prob": r.get("quant_prob"),
             "quant_model": r.get("model_name"),
             "ai_adjusted_prob": r.get("ai_applied_prob"),
@@ -290,6 +304,8 @@ class Ledger:
             "ai_reasoning": reasoning,
             "evidence_used": _loads(r.get("evidence_used_json"), []),
             "data_wishlist": _loads(r.get("data_wishlist_json"), []),
+            "data_sources_consulted": _loads(
+                r.get("data_sources_consulted_json"), []),
             "decline_reason": r.get("decline_reason") or "",
         }
 

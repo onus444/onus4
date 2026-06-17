@@ -119,8 +119,13 @@ def _phase_summary(phase: str, detail: dict) -> str:
         return " · ".join(bits)
     if phase == "idle" and detail.get("interval_seconds"):
         return f"next scan cycle ~{int(detail['interval_seconds']) // 60}m"
-    if phase == "startup_ritual" and detail.get("step"):
-        return f"step: {detail['step']}"
+    if phase == "startup_ritual":
+        step = detail.get("step")
+        done, total = detail.get("done"), detail.get("total")
+        if step and done is not None and total:
+            return f"{step} ({done}/{total})"
+        if step:
+            return f"step: {step}"
     return " · ".join(f"{k}={v}" for k, v in detail.items())
 
 

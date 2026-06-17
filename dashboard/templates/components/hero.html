@@ -1,4 +1,5 @@
 {# Home hero status bar. Refreshed every 5s via HTMX (see home.html). #}
+{% include "components/startup_progress.html" %}
 <div class="hero">
   <div class="hero-item">
     <span class="kv-label">Mode</span>
@@ -55,7 +56,18 @@
     </span>
   </div>
   {% endif %}
+  {% if hero.phase and hero.phase not in ['idle', 'unknown'] %}
   <div class="hero-item" style="margin-left:auto;">
+    <span class="kv-label">Phase</span>
+    <span class="v">
+      {{ hero.phase_label }}{% if hero.phase_summary %}
+      <span class="muted-note">· {{ hero.phase_summary }}</span>{% endif %}
+    </span>
+  </div>
+  <div class="hero-item">
+  {% else %}
+  <div class="hero-item" style="margin-left:auto;">
+  {% endif %}
     <span class="kv-label">Orchestrator pulse</span>
     <span class="v">
       <span class="dot dot-pulse dot-{{ hero.pulse_dot }}"></span>

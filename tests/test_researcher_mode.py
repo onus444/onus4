@@ -96,7 +96,13 @@ def test_researcher_mode_records_decision(orch):
     assert out.ai_adjustment is not None
     assert out.ai_adjustment.applied_prob == pytest.approx(0.64)
     # The ACTIVE niche's domain-expert prompt was used, not the generic one.
-    assert any("chess analyst" in (s or "").lower() for s in orch._client.systems)
+    # The wrapper sends system as cache-tagged content blocks (a list), so pull
+    # the text back out before checking.
+    def _systxt(s):
+        if isinstance(s, list):
+            return " ".join(b.get("text", "") for b in s if isinstance(b, dict))
+        return s or ""
+    assert any("chess analyst" in _systxt(s).lower() for s in orch._client.systems)
 
 
 def test_researcher_veto_path(orch):

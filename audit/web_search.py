@@ -19,6 +19,7 @@ import logging
 from typing import Literal
 
 from config import cfg_get
+from engine.llm_client import LLMClient
 
 log = logging.getLogger(__name__)
 
@@ -59,21 +60,14 @@ POLICY: dict[str, dict] = {
 class WebSearch:
     """Bounded web-search interface. Constructed once and shared."""
 
-    def __init__(self, anthropic_client, memory, config) -> None:
-        self.client = anthropic_client
+    def __init__(self, anthropic_client, memory, config, llm=None) -> None:
         self.memory = memory
         self.config = config
-
-    # Lazy client init so a deployment without the anthropic package / key still
-    # imports and runs (the search just degrades to "not configured").
-    def _get_client(self):
-        if self.client is None:
-            try:
-                import anthropic
-            except ImportError:
-                return None
-            self.client = anthropic.Anthropic()
-        return self.client
+        # The shared, cache-aware model client. ``anthropic_client`` is honored
+        # for back-compat (tests pass a stub here); otherwise the shared
+        # LLMClient is injected, or one is built lazily. Web search runs on the
+        # fast tier and never caches (single short server-tool call).
+        self.llm = llm or LLMClient(config, client=anthropic_client)
 
     def enabled(self) -> bool:
         """Web search is on only when the config flag allows it. Defaults False
@@ -172,14 +166,9 @@ class WebSearch:
         """Run the query through Anthropic's server-side web_search tool and
         return a list of ``{title, url, snippet}`` results. Best-effort parsing:
         any shape we don't recognize collapses to a single text summary."""
-        client = self._get_client()
-        if client is None:
-            return []
-        model = cfg_get(self.config, "ai_model", "claude-opus-4-8")
         max_uses = int(cfg_get(self.config, "web_search_max_uses", 3))
-        resp = client.messages.create(
-            model=model,
-            max_tokens=1024,
+        resp, _ = self.llm.create(
+            "web_search", max_tokens=1024, cache=False,
             tools=[{"type": "web_search_20250305", "name": "web_search",
                     "max_uses": max_uses}],
             messages=[{"role": "user", "content": (

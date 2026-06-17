@@ -1,0 +1,28 @@
+{# Startup-ritual progress banner. Included inside the hero fragment, so it
+   auto-refreshes on the home page's 5s poll. Shown ONLY while the orchestrator
+   is in its startup ritual; a determinate bar once the decision burst reports
+   done/total, an indeterminate sweep during the earlier steps. #}
+{% if hero.phase == 'startup_ritual' %}
+<div class="startup-banner" role="status" aria-live="polite">
+  <div class="startup-banner-row">
+    <span class="dot dot-pulse dot-amber"></span>
+    <span class="startup-banner-title">Starting up</span>
+    {% if hero.phase_summary %}
+    <span class="muted-note">· {{ hero.phase_summary }}</span>{% endif %}
+  </div>
+  <div class="startup-progress">
+    {% if hero.phase_progress %}
+    <div class="startup-progress-fill"
+         style="width: {{ hero.phase_progress.pct }}%;"></div>
+    {% else %}
+    <div class="startup-progress-fill indeterminate"></div>
+    {% endif %}
+  </div>
+  {% if hero.phase_progress %}
+  <div class="startup-progress-label muted-note">
+    {{ hero.phase_progress.done }}/{{ hero.phase_progress.total }} decisions
+    · {{ hero.phase_progress.pct }}%
+  </div>
+  {% endif %}
+</div>
+{% endif %}

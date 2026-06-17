@@ -64,20 +64,24 @@ class ChessTournamentWinnerModel(QuantModel):
 
         handle, rating = self._resolve(player_name, context)
 
-        # S4 abstention: no confident handle → return None instead of
-        # fabricating a 0.001 floor signal. The orchestrator runs the AI in
-        # standalone (no-baseline) mode; the edge engine never bets a
-        # fabricated number. Pairs with the resolver fix (S5).
-        if handle is None:
-            log.info("chess_tournament_winner_v2: abstaining on %s "
-                     "(unresolved subject %r)", market.market_id, player_name)
-            return None
-        # Resolved to an account but no usable rating → also abstain. The
-        # resolver should already reject these; this is defense in depth.
-        if rating is None or rating < 2000:
-            log.info("chess_tournament_winner_v2: abstaining on %s "
-                     "(no usable rating for %s)", market.market_id, handle)
-            return None
+        # No confident handle, or no usable rating → fall back to the STRUCTURAL
+        # field base rate (~1/field_size), NOT to abstention. For a large-field
+        # winner market the unconditional prior that any single named entrant
+        # wins is low single digits — leaving such a market to drift to the 0.5
+        # standalone seed (the Artemiev failure) is catastrophically wrong.
+        #
+        # This is safe where the old match-winner stub-account hazard was not:
+        # the field prior makes NO claim about THIS player's strength (it uses
+        # rating=None → pure 1/field_size), so a misresolved/low-rated handle
+        # cannot inflate the number. It floors confidence so the edge engine
+        # tracks but never bets it, and the AI refines within its ±band from a
+        # sane low anchor rather than a coin flip.
+        if handle is None or rating is None or rating < 2000:
+            log.info("chess_tournament_winner_v2: no confident resolution for "
+                     "%s (handle=%r rating=%r) — using field base-rate prior",
+                     market.market_id, handle, rating)
+            return self._field_prior_prediction(
+                market, player_name, metadata, field_median, field_size)
 
         prob, method, empirical_used = self._probability(
             handle, rating, field_size, memory)
@@ -125,6 +129,41 @@ class ChessTournamentWinnerModel(QuantModel):
         )
 
     # ----------------------------------------------------------- internals
+    def _field_prior_prediction(self, market, player_name, metadata,
+                                field_median, field_size) -> Prediction:
+        """The no-resolution fallback: a structural field base-rate prior with
+        floor confidence. Uses ``rating=None`` so the probability is purely
+        ``~1/field_size`` — a base rate, not a (possibly-misresolved) strength
+        estimate. Floor confidence keeps the edge engine from betting it while
+        still giving the AI a sane low anchor to refine within its ±band, so no
+        large-field market can ever publish near 0.5."""
+        prob = chess_model._tournament_winner_prob(None, field_median,
+                                                   field_size)
+        return Prediction(
+            niche="chess",
+            market_id=market.market_id,
+            venue=market.venue,
+            quant_prob=prob,
+            model_name=self.model_name,
+            confidence=0.05,
+            confidence_components={},
+            features={
+                "player_a": player_name,
+                "player_handle": None,
+                "player_rating": None,
+                "field_median": field_median,
+                "field_size": field_size,
+                "tournament": metadata.get("tournament"),
+                "market_type": self.market_type,
+                "winrate_method": "field_prior_no_resolution",
+            },
+            rationale=(
+                f"{player_name or '?'} tournament winner: subject unresolved — "
+                f"field base-rate prior 1/{field_size} → P(win)={prob:.4f} "
+                "(floor confidence; AI refines from this low anchor)"),
+            data_as_of=time.time(),
+        )
+
     def _resolve(self, player_name, context) -> tuple[str | None, float | None]:
         """(handle, blitz_rating) via the credibility-gated PlayerResolver, or
         (None, None) when no confident handle exists.

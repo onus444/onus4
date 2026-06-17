@@ -2,6 +2,7 @@
 
 import types
 
+from data_normalization.normalizers.mlb_stats_api import MLBStatsAPINormalizer
 from niches.mlb.models.total_runs import MLBTotalRunsModel
 from niches.mlb.team_resolver import MLBTeamResolver
 
@@ -20,8 +21,10 @@ class _FakeAPI:
 
 
 def _ctx(stats):
-    return {"mlb_stats_api": _FakeAPI(stats),
-            "mlb_team_resolver": MLBTeamResolver(), "memory": None}
+    api = _FakeAPI(stats)
+    return {"mlb_stats_api": api,
+            "mlb_team_resolver": MLBTeamResolver(), "memory": None,
+            "normalizers": {"mlb_stats_api": MLBStatsAPINormalizer(api)}}
 
 
 def _league_avg_stats():

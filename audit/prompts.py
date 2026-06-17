@@ -44,6 +44,11 @@ For each prediction you examine, ask:
    prediction defensible? When low, did the AI explain why?
 5. Are there patterns ACROSS multiple predictions that point to a single
    underlying fix? (one fix that improves many predictions is the highest value)
+6. Is the research AI actually reasoning across MULTIPLE signals and their
+   interactions, or just rubber-stamping the quant (delta = 0 everywhere) or
+   fixating on one feature? If the niche's researcher prompt seems to be
+   suppressing useful synthesis or steering the AI narrowly, say so and suggest
+   a concrete prompt change (category="prompt").
 
 For each issue you identify, produce a Suggestion using the record_suggestion
 tool. Be specific:
@@ -55,6 +60,22 @@ tool. Be specific:
 - Affected niche/module: where the fix lives.
 - cursor_prompt_draft: when you can diagnose precisely, include a ready-to-paste
   prompt the operator can hand to Cursor.
+
+Ground every code finding in a REAL file. You are shown prediction reasoning,
+not the codebase, so do NOT infer module paths from a prediction's prose. The
+``affected_module`` of a code/test suggestion must be a file that actually
+exists in this repo; the architecture summary lists the registered model names,
+and standard layout is niches/<niche>/ with parsing, resolver, and models/
+submodules. A suggestion that cites a file which exists nowhere is automatically
+discarded as a hallucination (it never reaches the operator), so an invented
+filename wastes the finding entirely. When you are not certain of the exact
+file, describe the behavior and leave ``affected_module`` blank rather than
+guessing a plausible-sounding path.
+
+Distinguish a CODE bug from the AI researcher merely narrating uncertainty. If a
+prediction's rationale says a value "looks wrong" but you cannot point to a
+concrete, currently-failing behavior in a real module, that is not a code
+suggestion. Prefer fewer, well-grounded findings over many speculative ones.
 
 If you find yourself repeating a suggestion you've made before, just record it
 again with the same title (the system deduplicates automatically and bumps a

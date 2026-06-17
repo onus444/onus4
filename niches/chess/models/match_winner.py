@@ -13,6 +13,7 @@ import logging
 import time
 
 from config import cfg_get
+from data_normalization.canonical_shapes import record_consulted
 from engine.confidence import compute_confidence
 from engine.prediction import Prediction
 from niches.base import QuantModel
@@ -121,31 +122,26 @@ class ChessMatchWinnerModel(QuantModel):
 
     # ----------------------------------------------------------- internals
     def _player_features(self, candidates, time_control, context):
-        """First resolvable PlayerFeatures across the context's chess sources."""
+        """First resolvable PlayerFeatures across the chess normalizers.
+
+        Source fetching, the lichess/chesscom record shapes, and the empty-data
+        reasons now live in the normalization layer. This method only expresses
+        the niche's source preference (lichess first) and turns a canonical
+        ``PlayerStats`` into the niche's ``PlayerFeatures`` — it never touches a
+        raw source or a source-specific dict key."""
         min_games = cfg_get(self.config, "chess_min_player_games", 10)
+        normalizers = context.get("normalizers") or {}
         for source_name in ("lichess", "chesscom"):
-            source = context.get(source_name)
-            if source is None:
+            norm = normalizers.get(source_name)
+            if norm is None:
                 continue
             for username in candidates:
-                try:
-                    ratings = source.get({"kind": "player",
-                                          "username": username})
-                except Exception as exc:  # noqa: BLE001
-                    log.info("chess: %s lookup of %r failed: %s",
-                             source_name, username, exc)
+                stats = norm.get_player_stats(username, time_control)
+                record_consulted(context, stats.meta)
+                if stats.meta.is_empty:
                     continue
-                if not any(r.get("player") == username.lower()
-                           and r.get("time_control") == time_control
-                           and r.get("rating") is not None for r in ratings):
-                    continue
-                try:
-                    games = source.get({"kind": "recent_games",
-                                        "username": username})
-                except Exception as exc:  # noqa: BLE001
-                    log.info("chess: %s games for %r failed: %s",
-                             source_name, username, exc)
-                    games = []
+                ratings = stats.extras.get("ratings") or []
+                games = stats.extras.get("recent_games") or []
                 feats = build_player_features(username, time_control, ratings,
                                               games, min_games=min_games)
                 if feats is not None:

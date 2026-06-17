@@ -145,6 +145,33 @@ body { background: var(--bg); color: var(--txt); }
 .hero-item { display: flex; flex-direction: column; gap: 2px; }
 .hero-item .v { font-family: "JetBrains Mono", monospace; font-size: 1.05rem;
   font-weight: 600; }
+
+/* ------------------------------------------------ startup ritual progress */
+.startup-banner {
+  display: flex; flex-direction: column; gap: 0.55rem;
+  background: color-mix(in srgb, var(--warn) 9%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--border));
+  border-radius: 12px; padding: 0.85rem 1.1rem; margin-bottom: 1rem;
+}
+.startup-banner-row { display: flex; align-items: center; gap: 0.55rem;
+  flex-wrap: wrap; }
+.startup-banner-title { font-weight: 700; color: var(--warn); }
+.startup-progress {
+  position: relative; height: 8px; border-radius: 999px; overflow: hidden;
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+}
+.startup-progress-fill {
+  position: absolute; inset: 0 auto 0 0; height: 100%;
+  background: var(--warn); border-radius: 999px;
+  transition: width 0.6s ease;
+}
+.startup-progress-fill.indeterminate {
+  width: 35% !important; animation: startup-indeterminate 1.4s ease-in-out infinite;
+}
+@keyframes startup-indeterminate {
+  0% { left: -35%; } 100% { left: 100%; }
+}
+.startup-progress-label { font-family: "JetBrains Mono", monospace; }
 .badge { padding: 0.15rem 0.5rem; border-radius: 6px; font-size: 0.72rem;
   font-weight: 700; letter-spacing: 0.04em; }
 .badge-paper { background: color-mix(in srgb, var(--info) 18%, transparent);

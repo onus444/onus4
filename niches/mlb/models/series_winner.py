@@ -13,6 +13,7 @@ import logging
 import math
 import time
 
+from data_normalization.canonical_shapes import record_consulted
 from engine.confidence import compute_confidence
 from engine.prediction import Prediction
 from niches.base import QuantModel
@@ -50,8 +51,8 @@ class MLBSeriesWinnerModel(QuantModel):
     # ------------------------------------------------------------------
     def predict(self, market, metadata, context) -> Prediction | None:
         resolver = context.get("mlb_team_resolver") or self.team_resolver
-        mlb_api = context.get("mlb_stats_api") or self.mlb_api
-        if resolver is None or mlb_api is None:
+        mlb = (context.get("normalizers") or {}).get("mlb_stats_api")
+        if resolver is None or mlb is None:
             return None
 
         team_a = resolver.resolve(metadata.get("subject_team"))
@@ -59,12 +60,16 @@ class MLBSeriesWinnerModel(QuantModel):
         if team_a is None or team_b is None:
             return None
 
-        stats_a = mlb_api.get_team_season_stats(team_a["team_id"]) or {}
-        stats_b = mlb_api.get_team_season_stats(team_b["team_id"]) or {}
-        rs_a, ra_a = stats_a.get("runs_scored"), stats_a.get("runs_allowed")
-        rs_b, ra_b = stats_b.get("runs_scored"), stats_b.get("runs_allowed")
-        if None in (rs_a, ra_a, rs_b, ra_b):
+        stats_a = mlb.get_team_stats(team_a["team_id"])
+        stats_b = mlb.get_team_stats(team_b["team_id"])
+        record_consulted(context, stats_a.meta, stats_b.meta)
+        if not stats_a.has_runs_data() or not stats_b.has_runs_data():
+            log.info("mlb_series_winner: abstaining on %s — team stats empty "
+                     "(a:[%s] b:[%s])", market.market_id,
+                     stats_a.meta.empty_reason, stats_b.meta.empty_reason)
             return None
+        rs_a, ra_a = stats_a.points_scored, stats_a.points_allowed
+        rs_b, ra_b = stats_b.points_scored, stats_b.points_allowed
 
         pyth_a = MLBMatchWinnerModel._pythagorean(rs_a, ra_a)
         pyth_b = MLBMatchWinnerModel._pythagorean(rs_b, ra_b)
@@ -74,8 +79,7 @@ class MLBSeriesWinnerModel(QuantModel):
         prob = self._series_prob(per_game, games)
         prob = max(0.05, min(0.95, prob))
 
-        sample = (stats_a.get("games_played") or 0) + (stats_b.get("games_played")
-                                                       or 0)
+        sample = (stats_a.games_played or 0) + (stats_b.games_played or 0)
         memory = context.get("memory")
         brier, n = (memory.get_model_calibration(
             "mlb", self.model_name, self.market_type) if memory else (None, 0))

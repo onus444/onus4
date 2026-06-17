@@ -2,6 +2,7 @@
 
 import types
 
+from data_normalization.normalizers.mlb_stats_api import MLBStatsAPINormalizer
 from niches.mlb.models.match_winner import MLBMatchWinnerModel
 from niches.mlb.team_resolver import MLBTeamResolver
 
@@ -26,6 +27,19 @@ class _FakeAPI:
 
     def get_schedule(self, start_date, end_date=None):
         return []
+
+
+def _ctx(api, resolver=None, memory=None):
+    """Model context with the data-normalization layer wired (Sprint 15): models
+    consume canonical shapes via ``context['normalizers']``, never the raw
+    source. ``mlb_stats_api`` is kept too (the model still reads the schedule
+    through it for probable-pitcher ids)."""
+    return {
+        "mlb_stats_api": api,
+        "mlb_team_resolver": resolver or MLBTeamResolver(),
+        "memory": memory,
+        "normalizers": {"mlb_stats_api": MLBStatsAPINormalizer(api)},
+    }
 
 
 # ----------------------------------------------------------- pure math
@@ -59,9 +73,7 @@ def test_home_field_advantage_applied():
     stats = {147: {"runs_scored": 600, "runs_allowed": 600, "games_played": 80},
              119: {"runs_scored": 600, "runs_allowed": 600, "games_played": 80}}
     model = MLBMatchWinnerModel()
-    resolver = MLBTeamResolver()
-    ctx = {"mlb_stats_api": _FakeAPI(stats), "mlb_team_resolver": resolver,
-           "memory": None}
+    ctx = _ctx(_FakeAPI(stats))
 
     home_meta = {"subject_team": "NYY", "opponent_team": "LAD", "is_home": True}
     away_meta = {"subject_team": "NYY", "opponent_team": "LAD", "is_home": False}
@@ -80,8 +92,7 @@ def test_pitcher_adjustment_capped():
             "probable_pitcher_subject_id": 10,
             "probable_pitcher_opponent_id": 20}
     model = MLBMatchWinnerModel()
-    ctx = {"mlb_stats_api": _FakeAPI(stats, pitchers),
-           "mlb_team_resolver": MLBTeamResolver(), "memory": None}
+    ctx = _ctx(_FakeAPI(stats, pitchers))
     pred = model.predict(_market(), meta, ctx)
     # base 0.5 + capped pitcher +0.12 - home 0.04 = 0.58.
     assert pred.features["pitcher_adjustment"] == 0.12
@@ -90,8 +101,7 @@ def test_pitcher_adjustment_capped():
 
 def test_abstains_on_unresolved_team():
     model = MLBMatchWinnerModel()
-    ctx = {"mlb_stats_api": _FakeAPI({}), "mlb_team_resolver": MLBTeamResolver(),
-           "memory": None}
+    ctx = _ctx(_FakeAPI({}))
     meta = {"subject_team": "ZZZ", "opponent_team": "LAD", "is_home": True}
     assert model.predict(_market(), meta, ctx) is None
 
@@ -100,8 +110,7 @@ def test_abstains_on_missing_runs():
     stats = {147: {"runs_scored": None, "runs_allowed": None,
                    "games_played": 0}}
     model = MLBMatchWinnerModel()
-    ctx = {"mlb_stats_api": _FakeAPI(stats), "mlb_team_resolver": MLBTeamResolver(),
-           "memory": None}
+    ctx = _ctx(_FakeAPI(stats))
     meta = {"subject_team": "NYY", "opponent_team": "LAD", "is_home": True}
     assert model.predict(_market(), meta, ctx) is None
 
@@ -115,8 +124,7 @@ def test_strong_favorite_is_not_a_placeholder():
             "probable_pitcher_subject_id": 10,
             "probable_pitcher_opponent_id": 20}
     model = MLBMatchWinnerModel()
-    ctx = {"mlb_stats_api": _FakeAPI(stats, pitchers),
-           "mlb_team_resolver": MLBTeamResolver(), "memory": None}
+    ctx = _ctx(_FakeAPI(stats, pitchers))
     pred = model.predict(_market(), meta, ctx)
     assert pred.quant_prob > 0.6
     assert pred.model_name == "mlb_match_winner_v2"

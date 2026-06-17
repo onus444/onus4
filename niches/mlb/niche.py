@@ -74,7 +74,8 @@ class MLBNiche(Niche):
         splits, advanced pitcher stats) to the AI researcher. The orchestrator
         registers and dispatches these generically — see niches/mlb/research_tools.py."""
         if self._research_tools is None:
-            self._research_tools = MLBResearchTools(self._resolver())
+            self._research_tools = MLBResearchTools(
+                self._resolver(), normalizers=self.normalizers)
         return self._research_tools.tools()
 
     @property
@@ -107,13 +108,16 @@ class MLBNiche(Niche):
                      market_type, market.market_id)
             return None
         model = self.models[model_key]
+        ctx = self._build_context()
         try:
-            prediction = model.predict(market, meta, self._build_context())
+            prediction = model.predict(market, meta, ctx)
         except Exception:  # noqa: BLE001 — one bad market ≠ stop the scan
             log.exception("mlb: model %s crashed on %s",
                           model.model_name, market.market_id)
             return None
         self._last_data_at = time.time()
+        if prediction is not None and ctx.get("data_sources_consulted"):
+            prediction.data_sources_consulted = ctx["data_sources_consulted"]
         return prediction
 
     # ---------------------------------------------------- data richness
@@ -144,6 +148,10 @@ class MLBNiche(Niche):
             "open_meteo": get_source("open_meteo"),
             "espn_api": get_source("espn_api"),
             "pybaseball_source": get_source("pybaseball_source"),
+            "normalizers": self.normalizers,
+            # Sprint 15: models append CanonicalMeta dicts here as they consult
+            # normalizers; predict() attaches the list to the Prediction.
+            "data_sources_consulted": [],
             "niche_name": "mlb",
         }
 

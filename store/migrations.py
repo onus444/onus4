@@ -718,6 +718,22 @@ def _mem_018_niche_status(conn: sqlite3.Connection) -> None:
     """)
 
 
+@MEMORY.register(19, "decision_data_sources_consulted")
+def _mem_019_data_sources_consulted(conn: sqlite3.Connection) -> None:
+    """Sprint 15: provenance of the data-normalization layer on each decision.
+
+    ``data_sources_consulted_json`` stores the canonical ``CanonicalMeta`` blocks
+    (source_name + empty_reason + ...) for every normalizer a quant model touched
+    while producing the decision. This makes the abstain/empty story durable, so
+    the auditor's H9 heuristic can quantify per-source degradation directly from
+    the track record instead of re-deriving it. Additive + PRAGMA-guarded — the
+    immutable decision rows are never recreated."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(market_decisions)")}
+    if "data_sources_consulted_json" not in cols:
+        conn.execute("ALTER TABLE market_decisions "
+                     "ADD COLUMN data_sources_consulted_json TEXT")
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================
@@ -843,3 +859,16 @@ def _led_004_decision_evidence(conn: sqlite3.Connection) -> None:
     for col in ("evidence_used_json", "data_wishlist_json", "reasoning_human"):
         if col not in adj_cols:
             conn.execute(f"ALTER TABLE ai_adjustments ADD COLUMN {col} TEXT")
+
+
+@LEDGER.register(5, "prediction_data_sources_consulted")
+def _led_005_data_sources_consulted(conn: sqlite3.Connection) -> None:
+    """Sprint 15: carry the data-normalization provenance on the prediction so it
+    survives to the decoupled decision committer (which builds its snapshot from
+    the ledger, not the live scan). ``data_sources_consulted_json`` holds the
+    canonical ``CanonicalMeta`` dicts for the normalizers the quant model
+    consulted. Additive + PRAGMA-guarded."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(predictions)")}
+    if "data_sources_consulted_json" not in cols:
+        conn.execute("ALTER TABLE predictions "
+                     "ADD COLUMN data_sources_consulted_json TEXT")

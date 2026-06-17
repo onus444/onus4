@@ -7,6 +7,9 @@ cleanly to the un-shrunk baseline.
 
 import types
 
+from data_normalization.normalizers.mlb_stats_api import MLBStatsAPINormalizer
+from data_normalization.normalizers.open_meteo import OpenMeteoNormalizer
+from data_normalization.normalizers.pybaseball import PyBaseballNormalizer
 from niches.mlb.models.match_winner import MLBMatchWinnerModel
 from niches.mlb.team_resolver import MLBTeamResolver
 
@@ -52,9 +55,15 @@ _META = {"subject_team": "NYY", "opponent_team": "COL", "is_home": False}
 
 
 def _predict(park_source):
-    ctx = {"mlb_stats_api": _FakeAPI(_STATS),
+    api = _FakeAPI(_STATS)
+    ctx = {"mlb_stats_api": api,
            "mlb_team_resolver": MLBTeamResolver(), "memory": None,
-           "pybaseball_source": park_source, "open_meteo": None}
+           "pybaseball_source": park_source, "open_meteo": None,
+           "normalizers": {
+               "mlb_stats_api": MLBStatsAPINormalizer(api),
+               "open_meteo": OpenMeteoNormalizer(None),
+               "pybaseball_source": PyBaseballNormalizer(park_source),
+           }}
     return MLBMatchWinnerModel().predict(_market(), dict(_META), ctx)
 
 

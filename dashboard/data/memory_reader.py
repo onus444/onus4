@@ -9,6 +9,7 @@ here.
 
 from __future__ import annotations
 
+import calendar
 import json
 import logging
 import sqlite3
@@ -464,3 +465,36 @@ def get_system_state(path: str, key: str = "dashboard_pulse") -> Optional[dict]:
         return json.loads(rows[0]["value_json"] or "{}")
     except (json.JSONDecodeError, ValueError):
         return None
+
+
+def get_liveness_pulse_epoch(path: str) -> float:
+    """Epoch of the process-liveness heartbeat (``system_state.liveness_pulse``),
+    or 0.0 if absent. Written every ~10s by a dedicated daemon thread that's
+    independent of the single scheduler thread, so it stays fresh even while a
+    long startup ritual or scan blocks the work thread. This is the authoritative
+    'the process is up' signal; the phase epoch separately shows work progress."""
+    snap = get_system_state(path, "liveness_pulse") or {}
+    try:
+        return float(snap.get("pulse_at") or 0.0)
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def get_orchestrator_pulse_epoch(path: str) -> float:
+    """Epoch of the orchestrator's most recent phase heartbeat
+    (``orchestrator_state.last_updated_at``), or 0.0 when the row/table is
+    absent. A second liveness signal alongside the dashboard snapshot's
+    ``pulse_at``: it stays fresh per-market through a long scan cycle (when the
+    single scheduler thread is blocked and can't write the snapshot)."""
+    rows = _q(path, "SELECT last_updated_at FROM orchestrator_state "
+              "WHERE state_id = 1 LIMIT 1")
+    if not rows:
+        return 0.0
+    val = rows[0]["last_updated_at"]
+    if not val:
+        return 0.0
+    try:
+        return float(calendar.timegm(
+            time.strptime(str(val), "%Y-%m-%dT%H:%M:%SZ")))
+    except (ValueError, TypeError):
+        return 0.0

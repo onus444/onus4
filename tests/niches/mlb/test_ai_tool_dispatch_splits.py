@@ -52,9 +52,10 @@ def test_pitcher_advanced_tool_routes_to_pybaseball():
     assert result["FIP"] == 2.71
 
 
-def test_missing_source_degrades_to_error():
+def test_missing_source_degrades_to_canonical_empty():
     tools = _tools({})
     result = AIOrchestrator._execute_niche_tool(
         tools, "get_team_splits",
         {"team_short_code": "LAD", "split_type": "platoon"})
-    assert "error" in result
+    assert result["is_empty"] is True
+    assert result["source"] == "pybaseball_source"

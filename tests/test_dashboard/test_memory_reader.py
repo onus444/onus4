@@ -69,6 +69,16 @@ def test_known_niches_and_player_handle(dbs):
     assert handle["handle"] == "MagnusCarlsen" and handle["blitz_rating"] == 3200
 
 
+def test_liveness_pulse_epoch(dbs):
+    """The dedicated process-liveness pulse round-trips; absent → 0.0."""
+    from store.market_memory import MarketMemory
+    assert mr.get_liveness_pulse_epoch(dbs["memory_path"]) == 0.0
+    m = MarketMemory(dbs["memory_path"])
+    m.set_system_state("liveness_pulse", {"pulse_at": 1781575309.0, "pid": 123})
+    m.close()
+    assert mr.get_liveness_pulse_epoch(dbs["memory_path"]) == 1781575309.0
+
+
 def test_missing_database_returns_empty(tmp_path):
     # A path that was never migrated must degrade to [] not raise.
     empty = str(tmp_path / "nonexistent.sqlite")

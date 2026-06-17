@@ -151,6 +151,7 @@ class DecisionMaker:
             data_wishlist=_get(prediction, "data_wishlist", []),
             market_state=self._market_state(market, prediction),
             origin=origin,
+            data_sources_consulted=_get(prediction, "data_sources_consulted", []),
         )
 
     @staticmethod

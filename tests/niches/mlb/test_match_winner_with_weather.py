@@ -6,6 +6,9 @@ the baseline with no weather adjustment.
 
 import types
 
+from data_normalization.normalizers.mlb_stats_api import MLBStatsAPINormalizer
+from data_normalization.normalizers.open_meteo import OpenMeteoNormalizer
+from data_normalization.normalizers.pybaseball import PyBaseballNormalizer
 from niches.mlb.models.match_winner import MLBMatchWinnerModel
 from niches.mlb.team_resolver import MLBTeamResolver
 
@@ -50,9 +53,15 @@ _WIND_OUT = {"temperature_f": 72.0, "wind_speed_mph": 14.0,
 
 
 def _predict(weather_source):
-    ctx = {"mlb_stats_api": _FakeAPI(), "mlb_team_resolver": MLBTeamResolver(),
+    api = _FakeAPI()
+    ctx = {"mlb_stats_api": api, "mlb_team_resolver": MLBTeamResolver(),
            "memory": None, "pybaseball_source": None,
-           "open_meteo": weather_source}
+           "open_meteo": weather_source,
+           "normalizers": {
+               "mlb_stats_api": MLBStatsAPINormalizer(api),
+               "open_meteo": OpenMeteoNormalizer(weather_source),
+               "pybaseball_source": PyBaseballNormalizer(None),
+           }}
     return MLBMatchWinnerModel().predict(_market(), dict(_META), ctx)
 
 
@@ -100,8 +109,14 @@ def test_dome_skips_weather_lookup():
         def get_schedule(self, s, e=None):
             return []
 
-    ctx = {"mlb_stats_api": _API(), "mlb_team_resolver": MLBTeamResolver(),
-           "memory": None, "pybaseball_source": None, "open_meteo": fake}
+    api = _API()
+    ctx = {"mlb_stats_api": api, "mlb_team_resolver": MLBTeamResolver(),
+           "memory": None, "pybaseball_source": None, "open_meteo": fake,
+           "normalizers": {
+               "mlb_stats_api": MLBStatsAPINormalizer(api),
+               "open_meteo": OpenMeteoNormalizer(fake),
+               "pybaseball_source": PyBaseballNormalizer(None),
+           }}
     pred = MLBMatchWinnerModel().predict(_market(), meta, ctx)
     assert fake.calls == 0
     assert pred.features["weather"] is None

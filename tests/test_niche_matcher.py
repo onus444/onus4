@@ -95,7 +95,10 @@ def test_forces_tool_choice(config):
     m.classify_series("chess", SERIES)
     kw = m._client.last_kwargs
     assert kw["tool_choice"] == {"type": "tool", "name": "classify_series"}
-    assert kw["tools"] == [CLASSIFY_SERIES_TOOL]
+    # The wrapper may tag the last tool with a cache_control breakpoint; the
+    # tool itself is still the single classify_series schema.
+    assert len(kw["tools"]) == 1
+    assert kw["tools"][0]["name"] == "classify_series"
 
 
 def test_one_batch_call_for_all_series(config):

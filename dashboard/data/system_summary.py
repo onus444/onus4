@@ -120,8 +120,16 @@ def _wrap_list(label: str, items: list[str], width: int = 40) -> list[str]:
     return [first] + rest
 
 
-def _capabilities(snapshot: dict, startup: dict, niches: list[str]) -> list[str]:
+def _census_current(startup: dict) -> dict:
+    """The capability census the startup ritual persists. Step 1 wraps the raw
+    census under ``current`` (alongside ``deltas_added`` / ``summary``); older or
+    test-fixture rows may store it flat. Resolve to whichever holds the fields."""
     census = startup.get("step_1_capabilities") or {}
+    return census.get("current") or census
+
+
+def _capabilities(snapshot: dict, startup: dict, niches: list[str]) -> list[str]:
+    census = _census_current(startup)
     health = startup.get("step_2_data_sources") or {}
     models_by_niche = census.get("models_by_niche") or {}
     models = sorted({m for ms in models_by_niche.values() for m in (ms or [])})
@@ -286,8 +294,8 @@ def _last_startup(startup: dict) -> list[str]:
     step1 = startup.get("step_1_capabilities") or {}
     step3 = startup.get("step_3_portfolio") or {}
     step4 = startup.get("step_4_decisions") or {}
-    gained = len(step1.get("gained", []) or [])
-    lost = len(step1.get("lost", []) or [])
+    gained = len(step1.get("deltas_added") or step1.get("gained") or [])
+    lost = len(step1.get("deltas_removed") or step1.get("lost") or [])
     body = [
         f"Startup #{startup.get('startup_id', '?')} at {when}",
         f"Duration: {dur:.1f}s" if isinstance(dur, (int, float)) else "Duration: —",
@@ -306,7 +314,7 @@ def _configuration(snapshot: dict, startup: dict) -> list[str]:
     The dashboard process has no GlobalConfig object, so this reflects the live
     values the orchestrator publishes (audit cadence, web-search flag) rather
     than re-importing the config module."""
-    census = startup.get("step_1_capabilities") or {}
+    census = _census_current(startup)
     audit_interval = snapshot.get("audit_interval_seconds")
     web_on = census.get("web_search_enabled")
     body = [

@@ -116,6 +116,7 @@ class StartupRitual:
                  pool_fn: Callable[[str], list],
                  predict_view_fn: Callable[[dict, object], Optional[dict]],
                  audit_prime_fn: Callable[[], dict],
+                 progress_fn: Optional[Callable[[dict], None]] = None,
                  reporter=None, process_pid: Optional[int] = None) -> None:
         self.memory = memory
         self.decision_maker = decision_maker
@@ -126,8 +127,21 @@ class StartupRitual:
         self._pool_fn = pool_fn
         self._predict_view_fn = predict_view_fn
         self._audit_prime_fn = audit_prime_fn
+        self._progress_fn = progress_fn
         self.reporter = reporter
         self.process_pid = process_pid
+
+    def _progress(self, detail: dict) -> None:
+        """Report ritual progress to the injected observer (the orchestrator's
+        phase publisher), if any. The ritual itself stays niche/UI-agnostic — it
+        just announces 'where am I now'; the observer decides what to do with it.
+        Best-effort: an instrumentation failure never affects the ritual."""
+        if self._progress_fn is None:
+            return
+        try:
+            self._progress_fn(detail)
+        except Exception:  # noqa: BLE001 — progress reporting is never load-bearing
+            log.debug("startup ritual: progress_fn failed", exc_info=True)
 
     # ------------------------------------------------------------------ run
     def run(self) -> StartupAuditRecord:
@@ -154,6 +168,7 @@ class StartupRitual:
             ("step_5_audit_prime", "auditor priming", self._step_audit_prime),
         ]
         for attr, name, fn in steps:
+            self._progress({"step": name})
             elapsed = (now_utc() - started).total_seconds()
             if cap is not None and elapsed >= cap:
                 # Over the time budget: record a partial result and stop so the
@@ -354,12 +369,14 @@ class StartupRitual:
         skipped: list = []
         if not cfg_get(self.config, "startup_force_decisions", True):
             return {"decisions_made": made, "decisions_skipped": skipped}
+        # Build the work plan first so progress can be reported as "done/total".
+        # A disabled niche is fully inert here: no decisions, no predict pass, no
+        # AI/LLM-budget consumption. Its existing follows are left untouched (they
+        # still settle via the poller). This stops a disabled niche's stale
+        # followed list from burning the startup LLM budget before enabled niches
+        # (e.g. MLB) are reached.
+        plan: list = []
         for niche_name, niche in self.niches.items():
-            # A disabled niche is fully inert here: no decisions, no predict
-            # pass, no AI/LLM-budget consumption. Its existing follows are left
-            # untouched (they still settle via the poller). This stops a disabled
-            # niche's stale followed list from burning the startup LLM budget
-            # before enabled niches (e.g. MLB) are reached.
             if self._niche_disabled(niche_name):
                 log.info("startup decisions (%s): niche disabled — skipping",
                          niche_name)
@@ -368,10 +385,17 @@ class StartupRitual:
                 followed = self.memory.get_followed_markets(niche_name)
             except Exception:  # noqa: BLE001
                 followed = []
+            plan.append((niche_name, niche, followed))
+        total = sum(len(followed) for _, _, followed in plan)
+        done = 0
+        for niche_name, niche, followed in plan:
             for row in followed:
                 market_id = row.get("market_id")
                 if not market_id:
                     continue
+                done += 1
+                self._progress({"step": "definitive decisions",
+                                "done": done, "total": total})
                 try:
                     view = self._predict_view_fn(row, niche)
                 except Exception:  # noqa: BLE001 — one market ≠ stop the rest

@@ -39,7 +39,7 @@ def _follow(memory, market_id="KX-1", niche="chess"):
 
 
 def _build(memory, config, *, census=None, health=None, pool=None,
-           predict=None, audit=None, niches=None):
+           predict=None, audit=None, niches=None, progress=None):
     return StartupRitual(
         memory=memory, decision_maker=DecisionMaker(memory, config),
         niches=niches if niches is not None else {"chess": object()},
@@ -48,7 +48,8 @@ def _build(memory, config, *, census=None, health=None, pool=None,
         health_fn=health or (lambda: {}),
         pool_fn=pool or (lambda n: []),
         predict_view_fn=predict or (lambda row, niche: None),
-        audit_prime_fn=audit or (lambda: {"status": "queued"}))
+        audit_prime_fn=audit or (lambda: {"status": "queued"}),
+        progress_fn=progress)
 
 
 def test_all_five_steps_run_and_record_persisted(memory, config):
@@ -127,6 +128,44 @@ def test_duration_is_recorded_and_capped(memory, config):
     # With a 0s cap the ritual stops before step 1 and notes it.
     assert "capped" in (record.notes or "")
     assert record.step_1_capabilities == {}
+
+
+def test_progress_fn_reports_steps_and_per_market_decisions(memory, config):
+    """The ritual announces each step, and during the long step-4 decision burst
+    it emits 'done/total' progress per market — what drives the home hero's
+    'startup ritual (14/25)' indicator. A null progress_fn is a no-op."""
+    _follow(memory, "KX-1")
+    _follow(memory, "KX-2")
+    pool = [ScoredMarket("KX-1", 0.6, MarketType.HEAD_TO_HEAD),
+            ScoredMarket("KX-2", 0.6, MarketType.HEAD_TO_HEAD)]
+    view = {"market_id": "KX-1", "niche": "chess", "probability": 0.62,
+            "confidence": 0.3}
+    updates: list = []
+    ritual = _build(memory, config,
+                    pool=lambda n: pool,
+                    predict=lambda row, niche: {**view,
+                                                "market_id": row["market_id"]},
+                    progress=updates.append)
+    ritual.run()
+
+    steps = [u.get("step") for u in updates]
+    assert "capability census" in steps
+    assert "definitive decisions" in steps
+    # Per-market progress reached the final market with a consistent total.
+    decision_updates = [u for u in updates if u.get("step") == "definitive decisions"
+                        and u.get("total")]
+    assert decision_updates, "expected per-market decision progress"
+    assert decision_updates[-1]["done"] == decision_updates[-1]["total"] == 2
+
+
+def test_null_progress_fn_is_a_noop(memory, config):
+    _follow(memory, "KX-1")
+    ritual = _build(memory, config,
+                    pool=lambda n: [ScoredMarket("KX-1", 0.6,
+                                                 MarketType.HEAD_TO_HEAD)],
+                    predict=lambda row, niche: None)
+    # Default progress_fn is None — run must not raise.
+    assert ritual.run().completed_at is not None
 
 
 def test_reporter_receives_startup_audit(memory, config):

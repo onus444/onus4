@@ -1416,13 +1416,18 @@ class MarketMemory:
         data_wishlist: Optional[list] = None,
         market_state: Optional[dict] = None,
         origin: str = "scheduled",
+        data_sources_consulted: Optional[list] = None,
     ) -> int:
         """Insert an immutable decision snapshot; returns its decision_id.
 
         ``origin`` (Sprint 11) records what triggered the snapshot
         ('startup_ritual' | 'scheduled' | 'rotation_trigger' | 'auditor_trigger'
         | 'manual') so the dashboard can badge a standing decision and the
-        refresh cadence can treat a fresh startup decision specially."""
+        refresh cadence can treat a fresh startup decision specially.
+
+        ``data_sources_consulted`` (Sprint 15) is the list of canonical
+        ``CanonicalMeta`` dicts for the normalizers the quant model consulted —
+        the provenance H9 audits for per-source degradation."""
         with self._lock:
             cur = self._conn.execute(
                 "INSERT INTO market_decisions "
@@ -1430,8 +1435,9 @@ class MarketMemory:
                 "confidence, confidence_components_json, quant_prob, quant_model, "
                 "ai_adjusted_prob, ai_confidence, ai_reasoning, evidence_used_json, "
                 "web_search_calls_json, data_wishlist_json, "
-                "market_state_at_decision_json, origin) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "market_state_at_decision_json, origin, "
+                "data_sources_consulted_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (market_id, niche, _now_iso(), direction, float(probability),
                  float(confidence),
                  json.dumps(confidence_components or {}, default=str),
@@ -1440,7 +1446,8 @@ class MarketMemory:
                  json.dumps(list(web_search_calls or []), default=str),
                  json.dumps(list(data_wishlist or []), default=str),
                  json.dumps(market_state or {}, default=str),
-                 str(origin or "scheduled")))
+                 str(origin or "scheduled"),
+                 json.dumps(list(data_sources_consulted or []), default=str)))
             self._conn.commit()
             return int(cur.lastrowid)
 
@@ -1518,6 +1525,29 @@ class MarketMemory:
             out.append(d)
         return out
 
+    def get_recent_decisions(self, niche: Optional[str] = None,
+                             since_iso: Optional[str] = None,
+                             limit: int = 2000) -> list[dict]:
+        """Recent decisions (resolved or not), newest first. Powers the auditor's
+        H9 data-source-degradation heuristic, which needs the canonical
+        provenance on fresh decisions before they settle. ``decided_at`` is an
+        ISO ``%Y-%m-%dT%H:%M:%SZ`` string that sorts chronologically, so a
+        ``since_iso`` cutoff is a plain string comparison."""
+        sql = "SELECT * FROM market_decisions"
+        clauses: list[str] = []
+        params: list = []
+        if niche:
+            clauses.append("niche=?")
+            params.append(niche)
+        if since_iso:
+            clauses.append("decided_at >= ?")
+            params.append(since_iso)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY decided_at DESC, decision_id DESC LIMIT ?"
+        params.append(int(max(1, limit)))
+        return [self._decision_row(r) for r in self._query(sql, tuple(params))]
+
     @staticmethod
     def _decision_row(r: sqlite3.Row) -> dict:
         d = dict(r)
@@ -1525,6 +1555,7 @@ class MarketMemory:
                          ("evidence_used_json", "evidence_used"),
                          ("web_search_calls_json", "web_search_calls"),
                          ("data_wishlist_json", "data_wishlist"),
+                         ("data_sources_consulted_json", "data_sources_consulted"),
                          ("market_state_at_decision_json", "market_state")):
             try:
                 d[key] = json.loads(d.get(raw) or ("{}" if "components" in key
