@@ -91,6 +91,7 @@ class StartupAuditRecord:
     step_1_capabilities: dict = field(default_factory=dict)
     step_2_data_sources: dict = field(default_factory=dict)
     step_3_portfolio: dict = field(default_factory=dict)
+    step_3b_settlement: dict = field(default_factory=dict)
     step_4_decisions: dict = field(default_factory=dict)
     step_5_audit_prime: dict = field(default_factory=dict)
     process_pid: Optional[int] = None
@@ -116,6 +117,7 @@ class StartupRitual:
                  pool_fn: Callable[[str], list],
                  predict_view_fn: Callable[[dict, object], Optional[dict]],
                  audit_prime_fn: Callable[[], dict],
+                 settle_fn: Optional[Callable[[], dict]] = None,
                  progress_fn: Optional[Callable[[dict], None]] = None,
                  reporter=None, process_pid: Optional[int] = None) -> None:
         self.memory = memory
@@ -127,6 +129,7 @@ class StartupRitual:
         self._pool_fn = pool_fn
         self._predict_view_fn = predict_view_fn
         self._audit_prime_fn = audit_prime_fn
+        self._settle_fn = settle_fn
         self._progress_fn = progress_fn
         self.reporter = reporter
         self.process_pid = process_pid
@@ -163,6 +166,8 @@ class StartupRitual:
              self._step_data_source_health),
             ("step_3_portfolio", "portfolio reassessment",
              self._step_portfolio_reassessment),
+            ("step_3b_settlement", "reconcile resolved markets",
+             self._step_settle_reconciliation),
             ("step_4_decisions", "definitive decisions",
              self._step_definitive_decisions),
             ("step_5_audit_prime", "auditor priming", self._step_audit_prime),
@@ -359,6 +364,18 @@ class StartupRitual:
         except Exception:  # noqa: BLE001 — rotation logging is best-effort
             log.debug("startup: record_portfolio_rotation failed", exc_info=True)
 
+    # ----------------------------------------------------------- step 3b
+    def _step_settle_reconciliation(self) -> dict:
+        """Reconcile any markets that resolved while the bot was offline BEFORE
+        we commit fresh startup decisions — so we never burn LLM budget pricing
+        a dead market. Thin wiring over an injected ``settle_fn`` (the
+        orchestrator passes ``SettlementPoller.poll``)."""
+        if not cfg_get(self.config, "settle_at_startup", True):
+            return {"status": "skipped"}
+        if self._settle_fn is None:
+            return {"status": "no_settle_fn"}
+        return self._settle_fn() or {}
+
     # ------------------------------------------------------------- step 4
     def _step_definitive_decisions(self) -> dict:
         """Force a fresh decision snapshot on every currently-followed market —
@@ -392,6 +409,10 @@ class StartupRitual:
             for row in followed:
                 market_id = row.get("market_id")
                 if not market_id:
+                    continue
+                if row.get("settled"):
+                    skipped.append({"market_id": market_id,
+                                    "reason": "market already settled"})
                     continue
                 done += 1
                 self._progress({"step": "definitive decisions",

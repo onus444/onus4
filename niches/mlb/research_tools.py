@@ -23,7 +23,9 @@ from data_normalization.normalizers.espn_api import ESPNAPINormalizer
 from data_normalization.normalizers.open_meteo import OpenMeteoNormalizer
 from data_normalization.normalizers.pybaseball import PyBaseballNormalizer
 from data_sources import get_source
+from niches.mlb.game_resolution import UNRESOLVED_TEAMS, MLBGameResolver
 from niches.mlb.known_teams import team_context
+from niches.mlb.ticker_parser import parse_mlb_ticker
 
 log = logging.getLogger(__name__)
 
@@ -75,6 +77,10 @@ class MLBResearchTools:
     def tools(self) -> dict:
         """``{tool_name: {"definition": <schema>, "handler": callable}}``."""
         return {
+            "get_game_schedule": {
+                "definition": self._schedule_def(),
+                "handler": self.get_game_schedule,
+            },
             "get_weather_for_game": {
                 "definition": self._weather_def(),
                 "handler": self.get_weather_for_game,
@@ -94,6 +100,40 @@ class MLBResearchTools:
         }
 
     # ----------------------------------------------------------- handlers
+    def get_game_schedule(self, tool_input: dict) -> dict:
+        """Confirm which real game a Kalshi ticker refers to. Returns the
+        authoritative matchup from the MLB Stats API schedule — the real home/away
+        team, venue, start time, gamePk, and probable starters — so the AI never
+        has to guess the game from the ticker or stale memory. ``schedule_status``
+        tells it how much to trust the answer (matched / mismatch / not_published)."""
+        ticker = str(tool_input.get("ticker", "")).strip()
+        if not ticker:
+            return self._empty("mlb_stats_api", "entity_not_found",
+                               "ticker required")
+        meta = parse_mlb_ticker(ticker)
+        if meta.get("market_type") == "unknown":
+            return self._empty("mlb_stats_api", "parse_failed",
+                               meta.get("parse_error", ""), ticker=ticker)
+        res = MLBGameResolver(
+            self.resolver, self._get_source("mlb_stats_api")).resolve(meta)
+        empty = res.status == UNRESOLVED_TEAMS
+        return {
+            "ticker": ticker, "source": "mlb_stats_api", "is_empty": empty,
+            "empty_reason": res.status if empty else "ok",
+            "empty_detail": res.note if empty else "",
+            "schedule_status": res.status,
+            "ticker_game_date": meta.get("game_date"),
+            "subject_team": meta.get("subject_team"),
+            "opponent_team": meta.get("opponent_team"),
+            "subject_is_home": res.is_home,
+            "home_team_id": res.home_id, "away_team_id": res.away_id,
+            "venue": res.venue, "game_datetime_utc": res.game_datetime,
+            "game_pk": res.game_pk,
+            "probable_pitcher_subject": res.probable_pitcher_subject,
+            "probable_pitcher_opponent": res.probable_pitcher_opponent,
+            "note": res.note,
+        }
+
     def get_weather_for_game(self, tool_input: dict) -> dict:
         code = str(tool_input.get("team_short_code", "")).strip()
         ctx = self._team_ctx(code)
@@ -202,6 +242,35 @@ class MLBResearchTools:
         return team_context(team.get("team_id"))
 
     # ----------------------------------------------------------- schemas
+    @staticmethod
+    def _schedule_def() -> dict:
+        return {
+            "name": "get_game_schedule",
+            "description": (
+                "Confirm which real MLB game a Kalshi ticker refers to. Pass the "
+                "market ticker (e.g. 'KXMLBGAME-26JUN181410CLEMIL-MIL') and get "
+                "back the authoritative matchup from the MLB Stats API: the real "
+                "HOME and AWAY team, venue, start time, gamePk, and probable "
+                "starting pitchers. The matchup, home/away, venue and probable "
+                "starters have ALREADY been resolved and given to you in the "
+                "Features block (schedule_status='matched' means validated), so "
+                "DO NOT spend a call here just to re-confirm them — only call "
+                "this if those facts are missing, or to investigate a suspected "
+                "mismatch. 'schedule_status' is "
+                "'matched' (trust it), 'mismatch' (the encoded pairing is NOT on "
+                "the published slate — do not price), or 'not_published' (the "
+                "slate isn't loaded yet; the ticker pairing stands)."),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "ticker": {
+                        "type": "string",
+                        "description": "The Kalshi MLB market ticker."},
+                },
+                "required": ["ticker"],
+            },
+        }
+
     @staticmethod
     def _weather_def() -> dict:
         return {

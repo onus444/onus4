@@ -47,14 +47,14 @@ def test_resurface_increments_and_preserves_first_seen(mem):
     assert second[0].first_seen_at == first_seen
 
 
-def test_resurface_preserves_human_status(mem):
+def test_dismissed_suggestion_is_not_resurfaced(mem):
     out = triage_suggestions([_payload()], mem)
     mem.upsert_suggestion(out[0])
     mem.mark_suggestion_status(out[0].suggestion_id, "dismissed", note="nope")
 
     again = triage_suggestions([_payload()], mem)
-    # Re-finding a dismissed suggestion must not reset it to open.
-    assert again[0].status == "dismissed"
+    # Terminal statuses stay out of the live queue — no resurface bump.
+    assert again == []
 
 
 def test_stable_id_matches_helper():

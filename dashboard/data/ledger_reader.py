@@ -8,6 +8,7 @@ here.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import time
@@ -16,6 +17,14 @@ from typing import Optional
 from dashboard.data._conn import ro_connect
 
 log = logging.getLogger(__name__)
+
+
+def _loads(raw, default):
+    """Parse a JSON column into a Python value, tolerating NULL/garbage."""
+    try:
+        return json.loads(raw) if raw else default
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return default
 
 
 def _q(path: str, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
@@ -160,12 +169,18 @@ def get_latest_prediction(path: str, market_id: str) -> Optional[dict]:
               "a.applied_prob AS ai_applied_prob, a.vetoed AS ai_vetoed, "
               "a.clamped AS ai_clamped, a.confidence AS ai_confidence, "
               "a.rationale AS ai_rationale, a.model AS ai_model, "
+              "a.summary AS ai_summary, a.key_points_json, a.quant_flags_json, "
               "a.error AS ai_error, a.data_requests AS ai_data_requests "
               "FROM predictions p LEFT JOIN ai_adjustments a "
               "ON a.prediction_id = p.prediction_id "
               "WHERE p.market_id = ? ORDER BY p.created_at DESC LIMIT 1",
               (market_id,))
-    return dict(rows[0]) if rows else None
+    if not rows:
+        return None
+    row = dict(rows[0])
+    row["key_points"] = _loads(row.get("key_points_json"), [])
+    row["quant_flags"] = _loads(row.get("quant_flags_json"), [])
+    return row
 
 
 def get_ai_call_history(path: str, filters: Optional[dict] = None,

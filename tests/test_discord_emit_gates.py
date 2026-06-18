@@ -60,24 +60,35 @@ def _prediction_and_decision(config):
 
 
 # ----------------------------------------------------------- predictions
-def test_prediction_suppressed_by_default(reporter, posts, config, caplog):
-    assert reporter.EMIT_PREDICTIONS is False
+def test_prediction_on_by_default(reporter):
+    assert reporter.EMIT_PREDICTIONS is True
+
+
+def test_prediction_suppressed_when_disabled(reporter, posts, config, caplog):
+    reporter.EMIT_PREDICTIONS = False
     prediction, market, decision = _prediction_and_decision(config)
     with caplog.at_level(logging.INFO, logger="reporting.discord_reporter"):
         reporter.prediction_made("chess", prediction, market, decision)
     _drain(reporter)
-    assert posts == []                                   # nothing sent
+    assert posts == []
     assert any("suppressed from Discord" in r.getMessage()
-               for r in caplog.records)                  # but logged to stdout
+               for r in caplog.records)
 
 
 def test_prediction_emitted_when_enabled(reporter, posts, config):
-    reporter.EMIT_PREDICTIONS = True
     prediction, market, decision = _prediction_and_decision(config)
     reporter.prediction_made("chess", prediction, market, decision)
     _drain(reporter)
     assert len(posts) == 1
     assert posts[0][0] == CHESS_URL
+
+
+def test_prediction_dedup_skips_repeat(reporter, posts, config):
+    prediction, market, decision = _prediction_and_decision(config)
+    reporter.prediction_made("chess", prediction, market, decision)
+    reporter.prediction_made("chess", prediction, market, decision)
+    _drain(reporter)
+    assert len(posts) == 1
 
 
 # ---------------------------------------------------------------- pulse

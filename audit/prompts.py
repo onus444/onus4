@@ -77,9 +77,13 @@ prediction's rationale says a value "looks wrong" but you cannot point to a
 concrete, currently-failing behavior in a real module, that is not a code
 suggestion. Prefer fewer, well-grounded findings over many speculative ones.
 
-If you find yourself repeating a suggestion you've made before, just record it
-again with the same title (the system deduplicates automatically and bumps a
-resurface counter). High resurface counts signal high priority.
+Do NOT re-record a suggestion that already appears in the CURRENTLY-OPEN
+SUGGESTIONS list — it is already tracked, and re-recording it only inflates a
+resurface counter without adding signal. Only record a suggestion when you see a
+symptom in THIS cycle's predictions that is NOT already represented by an open
+suggestion. Re-record an existing open issue ONLY when you have materially new
+evidence (new market IDs, a sharper diagnosis) worth attaching — and say what's
+new. If it's an exact repeat with nothing new, leave it; the system already has it.
 
 If a previously-open suggestion appears to have been fixed (you can see the
 symptom is gone in recent predictions), call mark_suggestion_obsolete with a
@@ -126,8 +130,9 @@ def build_audit_context_text(architecture: dict, open_suggestions: list[dict],
         "SYSTEM ARCHITECTURE:",
         json.dumps(architecture, default=str)[:2000],
         "",
-        "CURRENTLY-OPEN SUGGESTIONS (mark obsolete if the symptom is gone; "
-        "re-record if still present to bump priority):",
+        "CURRENTLY-OPEN SUGGESTIONS (these are ALREADY TRACKED — do not "
+        "re-record them; mark obsolete if the symptom is gone, or re-record ONLY "
+        "with materially new evidence):",
         json.dumps(open_suggestions, default=str)[:4000],
         "",
         "HEURISTIC FINDINGS DETECTED THIS CYCLE (deterministic; corroborate or "

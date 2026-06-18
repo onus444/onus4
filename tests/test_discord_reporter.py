@@ -43,7 +43,8 @@ def _drain_all(reporter):
 
 
 # --------------------------------------------------------------- routing
-def test_niche_event_routes_to_niche_webhook(reporter, posts):
+def test_niche_event_routes_to_niche_webhook(reporter, posts, config):
+    config.report_scan_summary = True
     reporter.niche_scan_complete("chess", {"markets": 3, "predictions": 1,
                                            "orders": 0, "rejections": {}})
     _drain_all(reporter)
@@ -58,7 +59,8 @@ def test_system_event_routes_to_system_webhook(reporter, posts):
     assert posts[0][0] == SYSTEM_URL
 
 
-def test_unconfigured_niche_falls_back_to_system_with_label(reporter, posts):
+def test_unconfigured_niche_falls_back_to_system_with_label(reporter, posts, config):
+    config.report_scan_summary = True
     reporter.niche_scan_complete("cs2", {"markets": 1, "rejections": {}})
     _drain_all(reporter)
     assert posts[0][0] == SYSTEM_URL
@@ -166,7 +168,8 @@ def test_send_failure_never_raises(reporter, monkeypatch):
 
 
 # ---------------------------------------------------------------- embeds
-def test_embed_footer_has_niche_and_central_time(reporter, posts):
+def test_embed_footer_has_niche_and_central_time(reporter, posts, config):
+    config.report_scan_summary = True
     # Sprint 6: footers display Central time (Dallas), not UTC.
     reporter.niche_scan_complete("chess", {"rejections": {}})
     _drain_all(reporter)
@@ -175,7 +178,8 @@ def test_embed_footer_has_niche_and_central_time(reporter, posts):
     assert footer.endswith("CDT") or footer.endswith("CST")
 
 
-def test_scan_summary_shows_top_pass_reason(reporter, posts):
+def test_scan_summary_shows_top_pass_reason(reporter, posts, config):
+    config.report_scan_summary = True
     reporter.niche_scan_complete("chess", {
         "markets": 5, "predictions": 4, "orders": 1,
         "rejections": {"edge_below_cushion": 2, "spread_too_wide": 1},
@@ -247,5 +251,5 @@ def test_settlement_colors_by_pnl(reporter, posts):
     win, loss = posts[0][1]["embeds"][0], posts[1][1]["embeds"][0]
     assert win["color"] == dr.GOOD
     assert loss["color"] == dr.BAD
-    note = next(f["value"] for f in win["fields"] if f["name"] == "Calibration")
-    assert note == "model predicted 0.71, outcome YES — correct"
+    assert "correct" in win["fields"][0]["value"]
+    assert "wrong" in loss["fields"][0]["value"]

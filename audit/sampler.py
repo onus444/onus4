@@ -388,7 +388,36 @@ def find_heuristic_suggestions(memory, ledger,
     findings += _h7_startup_portfolio_churn(memory)
     findings += _h8_stale_decisions(memory)
     findings += _h9_data_source_degradation(memory)
-    return findings
+    # Capability floor for EVERY heuristic (not just H5): if a niche registered a
+    # capability within the suppression window, a fresh fix likely addressed the
+    # symptom — suppress that niche's findings until post-fix data accumulates,
+    # so a just-applied fix isn't immediately re-flagged. Findings with no
+    # affected_niche (system- or source-scoped) are never suppressed here.
+    return _suppress_recently_fixed(findings, memory, now,
+                                    phantom_suppression_hours)
+
+
+def _suppress_recently_fixed(findings: list[Suggestion], memory, now: float,
+                             hours: float) -> list[Suggestion]:
+    """Drop findings whose ``affected_niche`` had a capability registered within
+    ``hours`` — the phantom-suppression floor applied uniformly to all
+    heuristics. Caches the per-niche check so each niche is looked up once."""
+    decided: dict[str, bool] = {}
+    kept: list[Suggestion] = []
+    for s in findings:
+        niche = getattr(s, "affected_niche", None)
+        if not niche:
+            kept.append(s)
+            continue
+        if niche not in decided:
+            decided[niche] = _recently_capability_fixed(memory, niche, now, hours)
+        if decided[niche]:
+            log.info("auditor: suppressing heuristic finding %r — %s capability "
+                     "registered within %.0fh (phantom suppression)",
+                     s.title, niche, hours)
+            continue
+        kept.append(s)
+    return kept
 
 
 def _recently_capability_fixed(memory, niche: str, now: float,
@@ -425,6 +454,7 @@ def _h1_model_cant_predict(recent: list[dict], now: float) -> list[Suggestion]:
         floored = sum(1 for r in rows
                       if (r.get("confidence") or 0) < 0.10)
         if floored / len(rows) > 0.90:
+            niche = next((r.get("niche") for r in rows if r.get("niche")), None)
             out.append(Suggestion.create(
                 category="architecture", severity=3,
                 title=f"model {model} floors confidence on nearly every market",
@@ -441,6 +471,7 @@ def _h1_model_cant_predict(recent: list[dict], now: float) -> list[Suggestion]:
                     "Inspect the model's required_features vs what's actually "
                     "present at predict time; either wire the missing feed or "
                     "rethink the model's shape."),
+                affected_niche=niche,
                 affected_module=model))
     return out
 

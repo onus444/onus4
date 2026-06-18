@@ -36,6 +36,7 @@ import requests
 
 from config import cfg_get
 from core.timefmt import fmt_central, fmt_footer, fmt_relative, from_epoch, now_utc
+from reporting.embeds import prediction_card, pulse_card, settlement_card
 
 log = logging.getLogger(__name__)
 
@@ -404,6 +405,11 @@ class DiscordReporter:
         # data_wishlist dedup: (niche, what) -> last posted epoch.
         self._wishlist_last: dict[tuple[str, str], float] = {}
         self._wishlist_lock = threading.Lock()
+        # Curated prediction dedup: (niche, market_id) -> (direction, prob).
+        self._last_prediction_post: dict[tuple[str, str], tuple[str, float]] = {}
+        self._prediction_lock = threading.Lock()
+        # One-time warning per niche missing its own webhook.
+        self._webhook_warned: set[str] = set()
         # Sprint 6 noise control: suppress identical consecutive prioritization
         # embeds. niche -> (n_prioritized, n_total) last posted.
         self._last_prioritization: dict[str, tuple[int, int]] = {}
@@ -461,6 +467,12 @@ class DiscordReporter:
             return
         url = self.niche_webhooks.get(niche_name, "")
         if not url:
+            if niche_name not in self._webhook_warned:
+                self._webhook_warned.add(niche_name)
+                log.warning(
+                    "discord: no webhook for niche %r — messages fall back to "
+                    "the system channel (set DISCORD_WEBHOOK_%s in .env)",
+                    niche_name, niche_name.upper())
             url = self.system_webhook
             embed = dict(embed)
             embed["title"] = f"[{niche_name}] {embed.get('title', '')}"
@@ -506,6 +518,25 @@ class DiscordReporter:
         if description:
             embed["description"] = str(description)[:4000]
         return embed
+
+    @staticmethod
+    def _reasoning_block(adj) -> str:
+        """Structured AI reasoning for the embed: a one-line summary, any quant
+        flags (prefixed with a warning), then the key_points bullets. Falls back
+        to the legacy prose (reasoning_human / rationale) for older adjustments
+        that have no structured fields."""
+        key_points = list(getattr(adj, "key_points", ()) or ())
+        if not key_points:
+            return (getattr(adj, "reasoning_human", "")
+                    or getattr(adj, "rationale", "") or "")
+        lines: list[str] = []
+        summary = getattr(adj, "summary", "")
+        if summary:
+            lines.append(f"**{summary}**")
+        for f in (getattr(adj, "quant_flags", ()) or ()):
+            lines.append(f"⚠ {f}")
+        lines.extend(f"• {p}" for p in key_points)
+        return "\n".join(lines)
 
     @staticmethod
     def _confidence_block(prediction) -> str | None:
@@ -612,34 +643,10 @@ class DiscordReporter:
 
     # ============================================================ events
     def pulse(self, payload: dict) -> None:
-        """System channel, every 5 minutes. Full system status — proves the bot
-        is alive. The sole high-frequency embed Discord still receives."""
+        """System channel heartbeat — compact, phone-readable."""
         if not self.EMIT_PULSE:
             return
-        guardian = payload.get("guardian", {})
-        tripped = guardian.get("circuit_breaker_latched")
-        last_scans = payload.get("last_scans", {})
-        scans = "\n".join(
-            f"{n}: {_ts(t) if t else 'never'}"
-            for n, t in sorted(last_scans.items())
-        ) or "no scans yet"
-        fields = [
-            ("Mode", str(payload.get("mode", "?")), True),
-            ("Venue", str(payload.get("venue", "?")), True),
-            ("Cash", f"${payload.get('cash', 0):.2f}", True),
-            ("Exposure", f"${payload.get('exposure', 0):.2f}", True),
-            ("Day P&L", f"${guardian.get('day_pnl', 0):+.2f}", True),
-            ("Week P&L", f"${guardian.get('week_pnl', 0):+.2f}", True),
-            ("Guardian", "kill switch ACTIVE" if guardian.get("kill_switch")
-             else "nominal", True),
-            ("Circuit breaker",
-             f"TRIPPED ({guardian.get('tripped_reason', '')})" if tripped
-             else "armed", True),
-            ("Active niches", ", ".join(payload.get("niches", [])) or "none", True),
-            ("Last scan per niche", scans, False),
-        ]
-        self.send_to_system(self._embed("onus4 — System Pulse", fields,
-                                        WARN if tripped else INFO),
+        self.send_to_system(pulse_card(payload),
                             priority=MessagePriority.LOW)
 
     def niche_scan_complete(self, niche: str, stats: dict) -> None:
@@ -661,106 +668,65 @@ class DiscordReporter:
             f"🔍 {niche} scan complete", fields, INFO, footer_niche=niche),
             priority=MessagePriority.LOW)
 
-    def prediction_made(self, niche: str, prediction, market, decision) -> None:
-        """Niche channel, EVERY prediction (bet or pass) — the main
-        visibility event. Full Sprint 4 layout: market context, model output,
-        fee math, AI reasoning paragraph, evidence used, decision.
+    def _should_post_curated_prediction(self, niche: str, market_id: str,
+                                        probability: float) -> bool:
+        """Post only when direction flips or probability moves materially."""
+        direction = "YES" if probability > 0.5 else "NO"
+        min_delta = float(cfg_get(self.config, "discord_prediction_min_delta",
+                                  0.05))
+        key = (niche, market_id)
+        with self._prediction_lock:
+            last = self._last_prediction_post.get(key)
+            if last is None:
+                return True
+            last_dir, last_prob = last
+            if last_dir != direction:
+                return True
+            return abs(probability - last_prob) >= min_delta
 
-        Sprint 8 follow-up: per-prediction cards no longer go to Discord by
-        default (the dashboard owns the live prediction view). When suppressed we
-        still log a one-liner so the operator can grep the terminal, and the
-        prediction is persisted to the ledger/memory the dashboard reads."""
+    def _record_curated_prediction(self, niche: str, market_id: str,
+                                   probability: float) -> None:
+        with self._prediction_lock:
+            self._last_prediction_post[(niche, market_id)] = (
+                "YES" if probability > 0.5 else "NO", float(probability))
+
+    def prediction_made(self, niche: str, prediction, market, decision,
+                        labels=None) -> None:
+        """Niche channel: curated, phone-friendly prediction card. Posts only
+        when the call is new or materially changed (direction flip or prob
+        delta >= discord_prediction_min_delta).
+
+        ``labels`` is an optional OutcomeLabels (from ``niche.outcome_labels``)
+        naming what YES/NO mean; the reporter stays niche-agnostic and only
+        renders it."""
+        market_id = getattr(market, "market_id", "?")
+        final = getattr(prediction, "final_prob", None)
+        quant = getattr(prediction, "quant_prob", None)
+        if final is None:
+            final = quant
         if not self.EMIT_PREDICTIONS:
-            quant = getattr(prediction, "quant_prob", None)
-            final = getattr(prediction, "final_prob", None)
-            if final is None:
-                final = quant
             conf = getattr(prediction, "confidence", None)
             log.info("prediction(%s): %s quant=%s final=%s conf=%s "
-                     "(suppressed from Discord)", niche,
-                     getattr(market, "market_id", "?"),
+                     "(suppressed from Discord)", niche, market_id,
                      f"{quant:.3f}" if isinstance(quant, (int, float)) else "—",
                      f"{final:.3f}" if isinstance(final, (int, float)) else "—",
                      f"{conf:.3f}" if isinstance(conf, (int, float)) else "—")
             return
         if not cfg_get(self.config, "report_all_predictions", True):
             return
-        # Sprint 5: a market with no executable orderbook can't be traded —
-        # skip its PASS embed silently until liquidity appears (no "no_quotes"
-        # flood). Bets/accepts always post.
         accepted = bool(getattr(decision, "accepted", False))
         if (not accepted
                 and cfg_get(self.config, "skip_markets_without_quotes", True)
                 and getattr(market, "mid", None) is None):
             return
-        adj = prediction.ai_adjustment
-        raw = getattr(market, "raw", {}) or {}
-        meta = raw.get("metadata", {}) if isinstance(raw, dict) else {}
-        series = raw.get("series_ticker", "") if isinstance(raw, dict) else ""
-        tournament = meta.get("tournament") or meta.get("game") or ""
-
-        # ROW 1 — market context (inline)
-        series_label = series + (f" ({tournament})" if tournament else "")
-        fields = [
-            ("Series", series_label or "—", True),
-            ("Closes", _rel_time(market.close_time), True),
-            ("Volume", _money(getattr(market, "volume", 0)), True),
-        ]
-
-        # ROW 2 — model output (inline)
-        quant = prediction.quant_prob
-        final = prediction.final_prob
-        delta = final - quant
-        ai_line = (f"{final:.3f} ({delta:+.3f})" if adj is not None
-                   and not getattr(adj, "error", "") else "—")
-        fields += [
-            ("Quant prob", f"{quant:.3f} ({prediction.model_name})", True),
-            ("AI adjusted", ai_line, True),
-            ("AI confidence",
-             f"{adj.confidence:.2f}" if adj is not None and not adj.error
-             else "n/a", True),
-        ]
-        implied = market.mid
-        fields.append(("Implied", f"{implied:.3f} (YES {_cents(implied)})"
-                       if implied is not None else "—", True))
-
-        # ROW 2.5 — objective confidence breakdown (Sprint 7), when present.
-        conf_block = self._confidence_block(prediction)
-        if conf_block is not None:
-            fields.append(("Confidence (objective)", conf_block, False))
-
-        # ROW 3 — fee math (full width, monospace)
-        fields.append(("Fee math", self._fee_math_block(decision), False))
-
-        # ROW 4 — AI reasoning paragraph (full width, NOT inline)
-        if adj is not None and not adj.error:
-            reasoning = adj.reasoning_human or adj.rationale
-            if reasoning:
-                fields.append(("💭 AI reasoning", reasoning[:1024], False))
-            # ROW 5 — evidence used (full width list). Coerce defensively in
-            # case the AI returned a single string instead of the schema's list.
-            evidence = _render_evidence(getattr(adj, "evidence_used", ()))
-            if not evidence and adj.sources_queried:
-                evidence = [f"queried {s}" for s in adj.sources_queried]
-            if evidence:
-                fields.append(("Evidence used",
-                               "\n".join(f"• {e}" for e in evidence[:8]), False))
-            # Data wishlist (when applicable) — the full ask is also routed to
-            # the system channel; here it's a compact one-liner per item.
-            wishlist = list(getattr(adj, "data_wishlist", ()) or ())
-            if wishlist:
-                fields.append(("🔮 Data wishlist", "\n".join(
-                    f"• {str(w.get('what', ''))[:90]}" for w in wishlist[:4]),
-                    False))
-
-        # ROW 6 — decision (inline)
-        fields.extend(self._decision_fields(decision))
-
-        verb = "🎯" if accepted else "🤔"
-        title = f"{verb} {niche} — {market.title}"
-        # A placed bet is CRITICAL; a prediction/PASS is HIGH (rarely dropped).
-        self.send_to_niche(niche, self._embed(
-            title, fields, GOOD if accepted else EDGE, footer_niche=niche),
+        prob = float(final or 0.5)
+        if not self._should_post_curated_prediction(niche, market_id, prob):
+            log.debug("prediction(%s): %s unchanged — skipping Discord",
+                      niche, market_id)
+            return
+        self._record_curated_prediction(niche, market_id, prob)
+        self.send_to_niche(
+            niche, prediction_card(niche, prediction, market, decision, labels),
             priority=(MessagePriority.CRITICAL if accepted
                       else MessagePriority.HIGH))
 
@@ -858,76 +824,21 @@ class DiscordReporter:
                    pnl: float, prediction_prob: float,
                    title: str = "", calibration: dict | None = None,
                    learning: dict | None = None,
-                   decision: dict | None = None) -> None:
-        """Niche channel: market resolved — outcome, P&L, calibration, and
-        what we learned. ``title``/``calibration``/``learning``/``decision`` are
-        optional enrichments; the core Calibration note is unchanged. ``decision``
-        is the bot's official committed call (Sprint 10 §A) — its verdict and
-        Brier contribution ride the embed when present."""
+                   decision: dict | None = None, labels=None) -> None:
+        """Niche channel: compact resolution card with verdict.
+
+        ``labels`` is an optional OutcomeLabels naming what the resolved YES/NO
+        outcome means; rendering stays niche-agnostic here."""
         if not self.EMIT_SETTLEMENTS:
             log.info("settlement(%s): %s outcome=%s pnl=%+.2f predicted=%.3f "
                      "(suppressed from Discord)", niche, market_id,
                      "YES" if outcome_yes else "NO", pnl, prediction_prob)
             return
-        outcome = "YES" if outcome_yes else "NO"
-        correct = (prediction_prob >= 0.5) == outcome_yes
-        note = (f"model predicted {prediction_prob:.2f}, outcome {outcome} — "
-                + ("correct" if correct else "wrong"))
-        # Correct call → green (we read the market right) regardless of paper
-        # P&L sign (a maker order may not have filled).
-        if correct:
-            color = GOOD
-        elif pnl < -0.005:
-            color = BAD
-        else:
-            color = WARN
-        fields = [
-            ("Market", (title or market_id)[:256], False),
-            ("Outcome", outcome, True),
-            ("Our prediction",
-             f"{prediction_prob:.3f} ({'correct' if correct else 'wrong'})", True),
-            ("Paper P&L", f"${pnl:+.2f}", True),
-            ("Calibration", note, False),
-        ]
-        # Sprint 10 §A: the bot's official decision (committed call) and verdict.
-        if decision:
-            d_correct = decision.get("correct")
-            verdict = "✅ correct" if d_correct else "❌ wrong"
-            brier = decision.get("brier_contribution")
-            fields.append((
-                "Bot's call",
-                f"{decision.get('direction', '?')} at "
-                f"p={float(decision.get('probability', 0.0)):.2f}", True))
-            fields.append((
-                "Verdict",
-                verdict + (f" (brier {brier:.3f})" if brier is not None else ""),
-                True))
-        if calibration:
-            brier = calibration.get("brier")
-            prev = calibration.get("prev_brier")
-            if brier is not None:
-                trend = ""
-                if prev is not None:
-                    trend = (" (improving ↓)" if brier < prev - 1e-9
-                             else " (worsening ↑)" if brier > prev + 1e-9
-                             else " (flat)")
-                fields.append(("Niche Brier (recent)",
-                               f"{brier:.3f}{trend}", True))
-            helped = calibration.get("ai_helped")
-            hurt = calibration.get("ai_hurt")
-            if helped is not None or hurt is not None:
-                fields.append(("AI helped/hurt",
-                               f"{helped or 0}/{hurt or 0}", True))
-        if learning:
-            value = learning.get("value", {}) or {}
-            summary = ", ".join(f"{k}={v}" for k, v in value.items())[:400]
-            fields.append((
-                f"📚 Learning ({learning.get('learning_type', '—')})",
-                f"{learning.get('subject', '')}: {summary}"[:1024] or "—",
-                False))
-        self.send_to_niche(niche, self._embed(
-            f"🎯 Settled: {(title or market_id)[:80]}", fields, color,
-            footer_niche=niche), critical=True)
+        self.send_to_niche(
+            niche,
+            settlement_card(niche, market_id, outcome_yes, pnl, prediction_prob,
+                            title=title, decision=decision, labels=labels),
+            critical=True)
 
     def ai_adjustment(self, niche: str, prediction, market) -> None:
         """Niche channel: AI actually moved the probability."""

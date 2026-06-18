@@ -24,8 +24,8 @@ ALLOWED_COMMANDS = {
     "toggle_niche", "set_niche_enabled", "set_llm_daily_budget", "reset_llm_cycle",
     "force_discovery", "force_prioritization", "reevaluate_market",
     "reevaluate_followed", "pause_orchestrator", "resume_orchestrator",
-    "rerun_bootstrap", "reset_circuit_breaker", "update_suggestion_status",
-    "bulk_update_suggestion_status",
+    "rerun_bootstrap", "reset_circuit_breaker", "reset_niche_memory",
+    "update_suggestion_status", "bulk_update_suggestion_status",
 }
 
 

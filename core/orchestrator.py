@@ -609,6 +609,8 @@ class Orchestrator:
         if niche is None:
             return
         for row in self.memory.get_followed_markets(niche_name):
+            if row.get("settled"):
+                continue
             market = self._market_from_memory_row(row)
             try:
                 prediction = self.quant.predict(niche, market)
@@ -623,8 +625,9 @@ class Orchestrator:
                     remaining_market_capacity=(
                         self.guardian.remaining_market_capacity(
                             market.market_id)))
-                self.reporter.prediction_made(niche_name, prediction, market,
-                                              decision)
+                self.reporter.prediction_made(
+                    niche_name, prediction, market, decision,
+                    labels=self._outcome_labels(niche, market))
                 self._remember_prediction(niche_name, market, prediction,
                                           decision)
             except Exception:  # noqa: BLE001 — one market must not stop the rest
@@ -653,7 +656,7 @@ class Orchestrator:
         for niche_name, niche in self.niches.items():
             for row in self.memory.get_followed_markets(niche_name):
                 market_id = row.get("market_id")
-                if not market_id:
+                if not market_id or row.get("settled"):
                     continue
                 prediction = self._decision_view(market_id)
                 if prediction is None:
@@ -692,18 +695,22 @@ class Orchestrator:
             view["web_search_calls"] = []
         return view
 
-    def _settlement_pass(self) -> None:
+    def _settlement_pass(self) -> dict:
+        """Poll Kalshi for resolved markets and run the full learning pipeline.
+        Returns a summary dict (for the startup ritual audit record)."""
         self._set_phase("settling")
         try:
-            self.settlement_poller.poll(
+            n = self.settlement_poller.poll(
                 self.memory, self.ledger, self.catalog, self.reporter,
                 venue=self.venue,
                 min_sample=cfg_get(self.config, "learning_min_sample_size", 5),
                 min_confidence=cfg_get(self.config, "learning_min_confidence",
                                        0.65),
                 niches=self.niches)
-        except Exception:  # noqa: BLE001
+            return {"settled": n}
+        except Exception as exc:  # noqa: BLE001
             log.exception("settlement pass failed")
+            return {"error": str(exc)[:300]}
         finally:
             self._set_phase("idle")
 
@@ -864,8 +871,9 @@ class Orchestrator:
                 remaining_market_capacity=self.guardian.remaining_market_capacity(
                     market.market_id),
             )
-            self.reporter.prediction_made(niche_name, prediction, market,
-                                          decision)
+            self.reporter.prediction_made(
+                niche_name, prediction, market, decision,
+                labels=self._outcome_labels(niche, market))
             self._remember_prediction(niche_name, market, prediction, decision)
             self._track_top_edge(stats, market, decision)
             if not decision.accepted:
@@ -1109,7 +1117,7 @@ class Orchestrator:
         dashboard's 'reevaluate this market' command). Mirrors one iteration of
         ``_repredict_followed``."""
         row = self.memory.get_market(market_id)
-        if row is None:
+        if row is None or row.get("settled"):
             return
         niche_name = row.get("niche", "")
         niche = self.niches.get(niche_name)
@@ -1128,11 +1136,27 @@ class Orchestrator:
                 prediction, market, bankroll=balance.cash,
                 remaining_market_capacity=(
                     self.guardian.remaining_market_capacity(market.market_id)))
-            self.reporter.prediction_made(niche_name, prediction, market,
-                                          decision)
+            self.reporter.prediction_made(
+                niche_name, prediction, market, decision,
+                labels=self._outcome_labels(niche, market))
             self._remember_prediction(niche_name, market, prediction, decision)
         except Exception:  # noqa: BLE001 — one market must not stop the rest
             log.exception("re-predict failed for %s", market_id)
+
+    @staticmethod
+    def _outcome_labels(niche, market):
+        """The niche's plain-language YES/NO labels for a market, or None.
+
+        Best-effort: labeling is presentational and must never break the
+        prediction or settlement path. The niche owns the semantics; the
+        orchestrator only forwards the result to the reporter."""
+        if niche is None:
+            return None
+        try:
+            return niche.outcome_labels(market)
+        except Exception:  # noqa: BLE001 — labels are cosmetic
+            log.debug("outcome_labels failed", exc_info=True)
+            return None
 
     # ----------------------------------------------------------- settle
     def settle_market(self, market_id: str, outcome_yes: bool) -> None:
@@ -1169,9 +1193,18 @@ class Orchestrator:
                         self.reporter.learning_stored(niche_name, learning)
                 except Exception:  # noqa: BLE001
                     log.exception("settle: learning extraction failed")
+        labels = None
+        niche = self.niches.get(niche_name)
+        if niche is not None:
+            row = self.memory.get_market(market_id) or {}
+            meta = row.get("metadata") or {}
+            try:
+                labels = niche.outcome_labels_from_metadata(meta)
+            except Exception:  # noqa: BLE001 — labels are cosmetic
+                labels = None
         self.reporter.settlement(
             niche_name, market_id, outcome_yes,
-            pnl=pnl, prediction_prob=last.get("final_prob", 0.5))
+            pnl=pnl, prediction_prob=last.get("final_prob", 0.5), labels=labels)
 
     # ------------------------------------------------------------- loop
     def run_forever(self) -> None:
@@ -1360,6 +1393,7 @@ class Orchestrator:
             pool_fn=self._startup_portfolio_pool,
             predict_view_fn=self._startup_predict_view,
             audit_prime_fn=self._startup_audit_prime,
+            settle_fn=self._settlement_pass,
             progress_fn=self._startup_progress,
             reporter=self.reporter, process_pid=os.getpid())
         # The ritual is a one-time burst that front-loads decisions across every

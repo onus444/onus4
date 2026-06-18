@@ -12,6 +12,7 @@ import abc
 from enum import Enum
 from typing import Optional
 
+from engine.outcome_labels import OutcomeLabels, default_outcome_labels
 from engine.prediction import Prediction
 from venues.base import Market
 
@@ -240,6 +241,48 @@ class Niche(abc.ABC):
             if a or b:
                 return a, b
         return None, None
+
+    # ----------------------------------------------------- outcome labels
+    # A niche owns what YES/NO MEAN for its markets so every human-facing
+    # surface (Discord, dashboard) can name the side instead of showing a bare
+    # "NO" next to a generic matchup title. The renderers never branch on the
+    # niche name — they consume the OutcomeLabels this returns.
+    def outcome_labels(self, market) -> OutcomeLabels:
+        """Plain-language meaning of this market's YES/NO sides, from a venue
+        Market or DiscoveredMarket. Delegates to the metadata-only form so
+        callers holding a raw metadata dict (e.g. settlement) share one path."""
+        return self.outcome_labels_from_metadata(self._market_metadata(market))
+
+    def outcome_labels_from_metadata(self, meta: dict) -> OutcomeLabels:
+        """Outcome labels from a metadata dict. Base implementation names the
+        YES side from the first subject key pair; niches override for canonical
+        names and market-shape-specific phrasing (series vs game, over/under)."""
+        subject_a = None
+        for a_key, _ in self._SUBJECT_KEY_PAIRS:
+            if meta.get(a_key):
+                subject_a = meta.get(a_key)
+                break
+        return default_outcome_labels(subject_a)
+
+    # ------------------------------------------------ canonical subject keys
+    # Memory (per-subject ratings, calibration history, batch learnings) keys
+    # off the subject string. A niche may store a market's subjects under more
+    # than one form (Kalshi short code "CHC" vs canonical "Chicago Cubs"); this
+    # is the single place that says what those canonical forms are, so the
+    # subject-keyed stores can be unified. Default: the raw subjects_of values.
+    def canonical_subjects(self, meta: dict) -> list[str]:
+        """All subject identity strings this market should be remembered under,
+        most-canonical first. The base returns the raw metadata subjects; niches
+        override to add a canonical name so memory written under either form is
+        cross-referenceable. Empty list for subject-less markets (over/under)."""
+        out: list[str] = []
+        for a_key, b_key in self._SUBJECT_KEY_PAIRS:
+            for v in (meta.get(a_key), meta.get(b_key)):
+                if v and str(v) not in out:
+                    out.append(str(v))
+            if out:
+                break
+        return out
 
     def _subject_covered(self, subject) -> bool:
         """Whether a data source can cover ``subject``. Default: a named subject

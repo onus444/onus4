@@ -42,8 +42,15 @@ class AIAdjustment:
 
     # --- Sprint 4: the "make the thinking visible" fields. Surfaced to the
     # prediction embed so a human can see WHAT the AI considered and WHY. ---
-    # 2-4 sentences of plain-English reasoning for the embed.
+    # 2-4 sentences of plain-English reasoning for the embed. Legacy/optional now
+    # that the AI emits the structured summary + key_points below.
     reasoning_human: str = ""
+    # One-line takeaway + the reasoning rendered as bullets (replaces the prose
+    # paragraph in the dashboard). ``quant_flags`` are the specific problems the
+    # AI detected with the quant baseline, surfaced as their own group.
+    summary: str = ""
+    key_points: tuple = ()
+    quant_flags: tuple = ()
     # Data sources / facts that influenced the call (for the Evidence row).
     evidence_used: tuple = ()
     # Data the AI wishes it had. Each item:

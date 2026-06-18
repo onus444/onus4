@@ -35,11 +35,9 @@ from data_normalization.canonical_shapes import record_consulted
 from engine.confidence import compute_confidence
 from engine.prediction import Prediction
 from niches.base import QuantModel
+from niches.mlb.game_resolution import MLBGameResolver, resolution_from_metadata
 from niches.mlb.known_teams import team_context
-from niches.mlb.schedule_resolver import (
-    MISMATCH as SCHEDULE_MISMATCH,
-    MLBScheduleResolver,
-)
+from store.subject_ratings import SubjectRatingStore
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +54,11 @@ class MLBMatchWinnerModel(QuantModel):
     MAX_PITCHER_ADJUSTMENT = 0.12
     PITCHER_GAP_COEFF = 0.03          # prob shift per run of ERA/FIP gap
     LEAGUE_AVG_ERA = 4.10
+    LEAGUE_AVG_FIP = 4.10             # league-average FIP, the one-sided baseline
+    # When only ONE starter's stats resolve, rate that starter against the
+    # league-average baseline at reduced weight (a one-sided read is noisier than
+    # a true head-to-head gap). Better than discarding a known ace-vs-unknown edge.
+    ONE_SIDED_PITCHER_WEIGHT = 0.5
     # Park factor: ~100 = league average. Extreme parks shrink the favorite
     # toward 0.5 (more variance); the shrink is deliberately small and capped.
     LEAGUE_AVG_PARK_FACTOR = 100.0
@@ -68,9 +71,19 @@ class MLBMatchWinnerModel(QuantModel):
     COLD_ADJUSTMENT = 0.015           # toward the better run-prevention team
     RAIN_PROB_THRESHOLD = 0.50
     RAIN_CONFIDENCE_FACTOR = 0.80     # multiply confidence on a likely-rain game
+    # Starting-pitcher quality is the single largest game-level factor. When it's
+    # entirely absent (neither starter resolved) the prediction rests on team
+    # season strength alone, so reported confidence is discounted to stay honest
+    # — a coin-flip game with no pitcher read should NOT report ~0.67. A
+    # one-sided read (only one starter) gets a smaller discount.
+    NO_PITCHER_CONFIDENCE_FACTOR = 0.82
+    ONE_SIDED_PITCHER_CONFIDENCE_FACTOR = 0.93
     # Final clamp — no MLB regular-season game predicts outside this band.
     MIN_PROB = 0.10
     MAX_PROB = 0.90
+    # Cap on the learned per-team residual shift (online learning from settled
+    # games) — it nudges the sabermetric baseline, never overrides it.
+    MAX_SUBJECT_SHIFT = 0.05
     # Full sample-size credit at ~120 combined team games (both teams ~mid-season).
     FULL_SAMPLE_GAMES = 120
 
@@ -131,25 +144,29 @@ class MLBMatchWinnerModel(QuantModel):
         rs_a, ra_a = stats_a.points_scored, stats_a.points_allowed
         rs_b, ra_b = stats_b.points_scored, stats_b.points_allowed
 
-        # Schedule cross-validation: confirm the ticker's pairing actually plays
-        # on the stated date and derive home/away from the MLB Stats API (the
-        # ticker's AWAY+HOME order is a convention, not ground truth). A
-        # published-but-contradicting slate means we'd be pricing the wrong game
-        # entirely → abstain. A not-yet-published far-future date keeps the
-        # ticker-derived home/away (never suppress a legitimate far-out market).
-        schedule = MLBScheduleResolver(mlb_api).resolve(
-            metadata.get("game_date"), team_a["team_id"], team_b["team_id"])
-        if schedule.status == SCHEDULE_MISMATCH:
+        # Authoritative game resolution. In production the niche resolves once
+        # before dispatch and stamps the metadata (home/away, venue, starters);
+        # on a direct model call we resolve here via the SAME shared resolver, so
+        # the wrong-game guard and the API-derived home/away behave identically
+        # either way. A published-but-contradicting slate means we'd be pricing
+        # the wrong game entirely → abstain. A not-yet-published far-future date
+        # keeps the ticker-derived home/away (never suppress a far-out market).
+        resolution = resolution_from_metadata(metadata)
+        if resolution is None:
+            resolution = MLBGameResolver(resolver, mlb_api).resolve(metadata)
+            metadata = {**metadata, **resolution.metadata_patch()}
+        if resolution.is_mismatch:
             log.warning("mlb_match_winner: abstaining on %s (schedule_mismatch) "
                         "— %s vs %s on %s: %s", market.market_id,
                         team_a.get("canonical_name"),
                         team_b.get("canonical_name"),
-                        metadata.get("game_date"), schedule.note)
+                        metadata.get("game_date"), resolution.note)
             return None
-        if schedule.matched:
-            is_home = (schedule.home_id == team_a["team_id"])
+        if resolution.is_home is not None:
+            is_home = resolution.is_home
         else:
             is_home = bool(metadata.get("is_home", False))
+        schedule_status = resolution.status
 
         pyth_a = self._pythagorean(rs_a, ra_a)
         pyth_b = self._pythagorean(rs_b, ra_b)
@@ -176,6 +193,12 @@ class MLBMatchWinnerModel(QuantModel):
         home_adj = self.HOME_FIELD_ADVANTAGE if is_home else -self.HOME_FIELD_ADVANTAGE
         prob += home_adj
 
+        # 7. Learned per-team residual (online learning from settled games):
+        #    bounded nudge toward what actually happens when our sabermetric
+        #    baseline has systematically mis-rated either team.
+        subject_shift = self._subject_shift(team_a, team_b, context)
+        prob += subject_shift
+
         prob = max(self.MIN_PROB, min(self.MAX_PROB, prob))
 
         sample = (stats_a.games_played or 0) + (stats_b.games_played or 0)
@@ -183,6 +206,12 @@ class MLBMatchWinnerModel(QuantModel):
         comps = self._confidence(stats_a, stats_b, have_pitchers, have_weather,
                                  park_factor is not None, context, sample)
         confidence = comps.overall
+        # Discount when the dominant signal (starting pitchers) is missing or
+        # only half-known, so an enrichment-starved coin-flip reports honestly.
+        if not have_pitchers:
+            confidence *= self.NO_PITCHER_CONFIDENCE_FACTOR
+        elif pitcher_stat and pitcher_stat.endswith("*"):   # one-sided read
+            confidence *= self.ONE_SIDED_PITCHER_CONFIDENCE_FACTOR
         if weather_info.get("rain_likely"):
             confidence *= self.RAIN_CONFIDENCE_FACTOR
 
@@ -194,6 +223,16 @@ class MLBMatchWinnerModel(QuantModel):
                 "market_type": self.market_type,
                 "subject_team": team_a["canonical_name"],
                 "opponent_team": team_b["canonical_name"],
+                # Resolved game facts surfaced for the AI researcher so it never
+                # spends a data-request call re-confirming the matchup the quant
+                # already validated against the MLB schedule.
+                "home_team": (team_a if is_home else team_b)["canonical_name"],
+                "away_team": (team_b if is_home else team_a)["canonical_name"],
+                "venue": metadata.get("venue") or metadata.get("resolved_venue"),
+                "probable_pitcher_subject":
+                    metadata.get("probable_pitcher_subject"),
+                "probable_pitcher_opponent":
+                    metadata.get("probable_pitcher_opponent"),
                 "pythagorean_a": round(pyth_a, 4),
                 "pythagorean_b": round(pyth_b, 4),
                 "pitcher_adjustment": round(pitcher_adj, 4) if have_pitchers
@@ -205,7 +244,9 @@ class MLBMatchWinnerModel(QuantModel):
                 "weather": weather_info or None,
                 "home_field": home_adj,
                 "is_home": is_home,
-                "schedule_status": schedule.status,
+                "schedule_status": schedule_status,
+                "subject_rating_shift": round(subject_shift, 4) if subject_shift
+                else None,
                 "combined_games_played": sample,
             },
             rationale=(
@@ -216,8 +257,37 @@ class MLBMatchWinnerModel(QuantModel):
                 + (f", park({park_factor:.0f}) shrink -{park_shrink:.3f}"
                    if park_shrink else "")
                 + (f", weather {weather_adj:+.3f}" if weather_adj else "")
+                + (f", learned {subject_shift:+.3f}" if subject_shift else "")
                 + f", home {home_adj:+.3f} → P={prob:.3f}"),
             data_as_of=time.time())
+
+    # ------------------------------------------------------- learning hook
+    def _subject_shift(self, team_a, team_b, context) -> float:
+        """Bounded shift from the rolling per-team residual learned at
+        settlement. 0.0 without memory or when neither team has a track record."""
+        memory = context.get("memory")
+        if memory is None:
+            return 0.0
+        return SubjectRatingStore(memory).subject_shift(
+            "mlb", self.market_type, team_a["canonical_name"],
+            team_b["canonical_name"], cap=self.MAX_SUBJECT_SHIFT)
+
+    def update_from_outcome(self, prediction_record, outcome_yes, context):
+        """Online per-team learning: fold this settled game's residual into both
+        teams' rolling ratings so the next prediction is sharper. Best-effort —
+        the settlement poller guards against exceptions, and missing memory or
+        subjects simply skips the update."""
+        memory = context.get("memory")
+        if memory is None:
+            return
+        feats = prediction_record.get("features") or {}
+        subject = feats.get("subject_team")
+        opponent = feats.get("opponent_team")
+        if not subject or not opponent:
+            return
+        SubjectRatingStore(memory).record_settlement(
+            "mlb", self.market_type, subject, opponent,
+            prediction_record.get("quant_prob"), bool(outcome_yes))
 
     # ----------------------------------------------------------- internals
     def _pitcher_adjustment(self, metadata, mlb_api, context, team_a, team_b,
@@ -226,8 +296,15 @@ class MLBMatchWinnerModel(QuantModel):
         and falling back to the ERA gap. FIP is sourced first from the official
         MLB Stats API (computed from its components, keyed by reliable player_id),
         then from FanGraphs via pybaseball as an optional secondary. Returns
-        ``(adjustment, have_pitchers, stat_label)`` where stat_label is 'FIP',
-        'ERA', or None. Fully optional — any miss yields (0.0, False, None)."""
+        ``(adjustment, have_pitchers, stat_label)`` where stat_label is e.g.
+        'FIP', 'ERA', or 'FIP*' (one-sided vs league average). Fully optional —
+        only (0.0, False, None) when NEITHER starter resolves at all.
+
+        Two-sided gaps (both starters' stats present) are preferred; when only
+        one starter resolves we still rate it against the league-average baseline
+        at reduced weight, rather than discarding a real ace-vs-unknown edge —
+        the historical 'null on nearly every game' failure mode came from
+        requiring BOTH sides."""
         sub_id, opp_id, sub_name, opp_name = self._pitcher_ids_and_names(
             metadata, mlb_api, team_a, team_b, is_home)
         mlb = (context.get("normalizers") or {}).get("mlb_stats_api")
@@ -236,31 +313,41 @@ class MLBMatchWinnerModel(QuantModel):
         record_consulted(context, getattr(pa, "meta", None),
                          getattr(pb, "meta", None))
 
-        # 1. Prefer FIP from the official MLB Stats API (healthy, id-keyed). The
-        #    starters were already fetched above for ERA, so this is free.
+        # Gather each side's FIP (API first, then FanGraphs via pybaseball) and
+        # ERA, so both two-sided and one-sided reads can be decided uniformly.
         fip_a = pa.extras.get("FIP") if (pa and not pa.meta.is_empty) else None
         fip_b = pb.extras.get("FIP") if (pb and not pb.meta.is_empty) else None
-        if fip_a is not None and fip_b is not None:
-            return self._cap_pitcher(fip_b - fip_a), True, "FIP"
-
-        # 2. Secondary FIP from FanGraphs via pybaseball (name-matched, optional;
-        #    only consulted when the official FIP is unavailable).
-        fip_a = self._pitcher_fip(context, sub_name)
-        fip_b = self._pitcher_fip(context, opp_name)
-        if fip_a is not None and fip_b is not None:
-            return self._cap_pitcher(fip_b - fip_a), True, "FIP"
-
-        # 3. Fall back to the Stats API ERA gap (Sprint-13 behavior). Canonical
-        #    PlayerStats keeps ERA in extras; an empty shape means no usable starter.
+        if fip_a is None:
+            fip_a = self._pitcher_fip(context, sub_name)
+        if fip_b is None:
+            fip_b = self._pitcher_fip(context, opp_name)
         era_a = pa.extras.get("ERA") if (pa and not pa.meta.is_empty) else None
         era_b = pb.extras.get("ERA") if (pb and not pb.meta.is_empty) else None
+
+        # 1. Two-sided FIP gap — the strongest signal (skill vs skill).
+        if fip_a is not None and fip_b is not None:
+            return self._cap_pitcher(fip_b - fip_a), True, "FIP"
+        # 2. Two-sided ERA gap (Sprint-13 behavior) — real data on both sides.
         if era_a is not None and era_b is not None:
             return self._cap_pitcher(era_b - era_a), True, "ERA"
+        # 3. One-sided FIP vs league average — rate the known starter alone.
+        if fip_a is not None or fip_b is not None:
+            a = fip_a if fip_a is not None else self.LEAGUE_AVG_FIP
+            b = fip_b if fip_b is not None else self.LEAGUE_AVG_FIP
+            return (self._cap_pitcher(b - a, self.ONE_SIDED_PITCHER_WEIGHT),
+                    True, "FIP*")
+        # 4. One-sided ERA vs league average.
+        if era_a is not None or era_b is not None:
+            a = era_a if era_a is not None else self.LEAGUE_AVG_ERA
+            b = era_b if era_b is not None else self.LEAGUE_AVG_ERA
+            return (self._cap_pitcher(b - a, self.ONE_SIDED_PITCHER_WEIGHT),
+                    True, "ERA*")
         return 0.0, False, None
 
-    def _cap_pitcher(self, gap: float) -> float:
+    def _cap_pitcher(self, gap: float, weight: float = 1.0) -> float:
         return max(-self.MAX_PITCHER_ADJUSTMENT,
-                   min(self.MAX_PITCHER_ADJUSTMENT, gap * self.PITCHER_GAP_COEFF))
+                   min(self.MAX_PITCHER_ADJUSTMENT,
+                       gap * self.PITCHER_GAP_COEFF * weight))
 
     @staticmethod
     def _pitcher_fip(context, pitcher_name):

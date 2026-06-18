@@ -150,9 +150,33 @@ RECORD_DECISION_TOOL = {
             "confidence": {"type": "number", "minimum": 0, "maximum": 1,
                            "description": "Confidence in this decision, 0 to 1."},
             "rationale": {"type": "string",
-                          "description": "Concrete, evidence-based reason. Cite data checked."},
+                          "description": "Concrete, evidence-based reason. Cite data checked. Keep it SHORT (1-2 sentences) — the bullets below carry the detail."},
+            "summary": {"type": "string",
+                        "description": "One-line takeaway for a human (<=140 chars). The single most important thing about this call."},
+            "key_points": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 2},
+                "description": (
+                    "2-5 short bullet strings of plain-English reasoning — one "
+                    "idea per bullet, NOT a paragraph. Each is a crisp clause, "
+                    "e.g. 'Recent form favors the away side (14W-2L last 30d)'."
+                ),
+                "minItems": 2,
+                "maxItems": 5,
+            },
+            "quant_flags": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 2},
+                "description": (
+                    "0-3 short bullet strings flagging SPECIFIC problems you "
+                    "detected with the quant baseline this market (e.g. 'Quant "
+                    "used a blind 0.50 prior', 'Home/away looks inverted'). "
+                    "Leave EMPTY when the quant looks right — do not invent flags."
+                ),
+                "maxItems": 3,
+            },
             "reasoning_human": {"type": "string",
-                                "description": "2-4 sentences of plain-English reasoning for a human."},
+                                "description": "Optional. Legacy plain-English reasoning; prefer summary + key_points. May be left blank."},
             "evidence_used": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 2},
@@ -173,8 +197,9 @@ RECORD_DECISION_TOOL = {
                                          "description": "What the human should do. Empty when not required."},
         },
         "required": ["adjusted_probability", "veto", "confidence", "rationale",
-                     "reasoning_human", "evidence_used", "data_wishlist",
-                     "human_action_required", "human_action_description"],
+                     "summary", "key_points", "quant_flags", "evidence_used",
+                     "data_wishlist", "human_action_required",
+                     "human_action_description"],
     },
 }
 
@@ -372,6 +397,9 @@ class AIOrchestrator:
             "human_action_required": adj.human_action_required,
             "human_action_description": adj.human_action_description,
             "reasoning_human": adj.reasoning_human,
+            "summary": adj.summary,
+            "key_points": list(adj.key_points),
+            "quant_flags": list(adj.quant_flags),
             "evidence_used": list(adj.evidence_used),
             "data_wishlist": list(adj.data_wishlist),
         }
@@ -394,6 +422,9 @@ class AIOrchestrator:
             human_action_description=str(
                 cached.get("human_action_description", "")),
             reasoning_human=str(cached.get("reasoning_human", "")),
+            summary=str(cached.get("summary", "")),
+            key_points=tuple(cached.get("key_points", ())),
+            quant_flags=tuple(cached.get("quant_flags", ())),
             evidence_used=tuple(cached.get("evidence_used", ())),
             data_wishlist=tuple(cached.get("data_wishlist", ())),
         )
@@ -814,8 +845,10 @@ class AIOrchestrator:
                 "content": ("Record your decision for this market using the "
                             "record_decision tool. If no adjustment is needed, "
                             "use adjusted_probability null and veto false. "
-                            "Always fill reasoning_human (2-4 sentences), "
-                            "evidence_used, and data_wishlist.\n\n"
+                            "Always fill summary (one line), key_points (2-5 "
+                            "bullets), quant_flags (problems with the quant "
+                            "baseline, or empty), evidence_used, and "
+                            "data_wishlist.\n\n"
                             + (text or "(no analysis text — keep quant probability)")),
             }],
         )
@@ -873,6 +906,13 @@ class AIOrchestrator:
             human_action_description=str(
                 decision.get("human_action_description", ""))[:2000],
             reasoning_human=str(decision.get("reasoning_human", ""))[:2000],
+            summary=str(decision.get("summary", ""))[:200],
+            key_points=tuple(
+                str(k)[:200] for k in (decision.get("key_points") or [])
+                if k)[:5],
+            quant_flags=tuple(
+                str(q)[:200] for q in (decision.get("quant_flags") or [])
+                if q)[:3],
             evidence_used=tuple(
                 str(e)[:200] for e in (decision.get("evidence_used") or [])
                 if e)[:12],

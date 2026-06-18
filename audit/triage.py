@@ -17,9 +17,17 @@ Reads ``store/`` (via ``memory.get_suggestion``) only.
 
 from __future__ import annotations
 
+import logging
 import time
 
 from audit.suggestion import Suggestion
+
+log = logging.getLogger(__name__)
+
+# A suggestion the operator (or the auditor) has already closed. Re-finding the
+# same issue must NOT drag it back into the live queue or bump its resurface
+# counter — that was the "fixed issues keep getting re-flagged" failure mode.
+_TERMINAL_STATUSES = ("applied", "dismissed", "obsolete")
 
 
 def _now_iso() -> str:
@@ -69,12 +77,20 @@ def triage_suggestions(raw_items, memory=None) -> list[Suggestion]:
             except Exception:  # noqa: BLE001 — a missing row ≠ a crash
                 prior = None
         if prior:
+            prior_status = prior.get("status") or "open"
+            # A closed suggestion stays closed: re-finding it must not resurface
+            # it or bump its counter. Drop it from this cycle's output entirely
+            # so it never re-enters the live queue (the operator can reopen it
+            # manually if the issue genuinely returns).
+            if prior_status in _TERMINAL_STATUSES:
+                log.debug("triage: skipping resurface of %s (status=%s)",
+                          s.suggestion_id, prior_status)
+                continue
             s.first_seen_at = prior.get("first_seen_at") or now
             s.last_seen_at = now
             s.times_resurfaced = int(prior.get("times_resurfaced") or 0) + 1
-            # Preserve human triage: never stomp a dismissed/applied/in_progress
-            # status back to 'open', and keep the operator's note.
-            prior_status = prior.get("status") or "open"
+            # Preserve human triage: never stomp an in_progress status back to
+            # 'open', and keep the operator's note.
             if prior_status != "open":
                 s.status = prior_status
             s.notes_from_human = prior.get("notes_from_human") or ""

@@ -17,6 +17,7 @@ import time
 from typing import Optional
 
 from dashboard.data._conn import ro_connect
+from engine.niche_labels import outcome_labels_for_niche
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +55,14 @@ def _market_dict(row: sqlite3.Row) -> dict:
                       or meta.get("subject_a"))
     d["subject_b"] = (meta.get("player_b") or meta.get("team_b")
                       or meta.get("subject_b"))
+    # Plain-language meaning of the YES/NO sides so a bare direction badge is
+    # legible (YES = "Colorado Rockies wins", not bare "YES"). Routed through
+    # the niche's label module when one exists (MLB uses canonical team names).
+    niche = d.get("niche") or ""
+    labels = outcome_labels_for_niche(niche, meta)
+    d["yes_label"] = labels.yes
+    d["no_label"] = labels.no
+    d["subject_handle"] = labels.subject
     return d
 
 
@@ -96,6 +105,21 @@ def get_settled_markets(path: str, niche: str, limit: int = 30) -> list[dict]:
               "ORDER BY d.last_seen_at DESC LIMIT ?",
               (niche, int(max(1, limit))))
     return [_market_dict(r) for r in rows]
+
+
+def get_niche_memory_summary(path: str, niche: str) -> dict:
+    """Read-only per-table row counts of what memory holds for ``niche`` — the
+    same inventory the maintenance repo's reset acts on, so the control page can
+    show the operator exactly what a wipe would clear. Defensive: a missing table
+    counts as 0."""
+    from store.repos.maintenance import NICHE_MEMORY_TABLES
+    counts: dict[str, int] = {}
+    for table in NICHE_MEMORY_TABLES:
+        rows = _q(path, f"SELECT COUNT(*) AS c FROM {table} WHERE niche = ?",
+                  (niche,))
+        counts[table] = int(rows[0]["c"]) if rows else 0
+    return {"niche": niche, "counts": counts,
+            "labels": dict(NICHE_MEMORY_TABLES)}
 
 
 def get_prediction_detail(path: str, market_id: str) -> dict:
@@ -273,7 +297,9 @@ def _decision_dict(row: sqlite3.Row) -> dict:
     d["market_state"] = _parse_meta(d.get("market_state_at_decision_json"))
     for raw, key in (("evidence_used_json", "evidence_used"),
                      ("web_search_calls_json", "web_search_calls"),
-                     ("data_wishlist_json", "data_wishlist")):
+                     ("data_wishlist_json", "data_wishlist"),
+                     ("key_points_json", "key_points"),
+                     ("quant_flags_json", "quant_flags")):
         try:
             d[key] = json.loads(d.get(raw) or "[]")
         except (json.JSONDecodeError, ValueError):

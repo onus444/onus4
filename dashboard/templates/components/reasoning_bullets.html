@@ -1,0 +1,32 @@
+{# AI reasoning rendered as a scannable bulleted layout:
+   - `summary`: one-line takeaway (string, optional)
+   - `key_points`: list of short reasoning bullets
+   - `quant_flags`: list of problems the AI detected with the quant baseline,
+     shown as their own visually-distinct group
+   - `fallback`: legacy free-prose reasoning, rendered ONLY when there are no
+     key_points (older predictions/decisions that predate structured output)
+#}
+{% macro reasoning_bullets(summary, key_points, quant_flags, fallback) %}
+{% if key_points %}
+  {% if summary %}
+    <div class="reasoning-summary" style="font-weight:600; margin-bottom:.45rem;">{{ summary }}</div>
+  {% endif %}
+  {% if quant_flags %}
+    <div class="reasoning-quant-flags" style="margin-bottom:.55rem; padding:.45rem .6rem; border-radius:6px; background:var(--surface-2); border-left:3px solid var(--bad);">
+      <div class="kv-label" style="color:var(--bad); display:flex; align-items:center; gap:.35rem;">
+        <span aria-hidden="true">⚠</span> Quant flags
+      </div>
+      <ul style="margin:.3rem 0 0; padding-left:1.1rem; list-style:disc;">
+        {% for f in quant_flags %}<li>{{ f }}</li>{% endfor %}
+      </ul>
+    </div>
+  {% endif %}
+  <ul class="reasoning-points" style="margin:0; padding-left:1.1rem; list-style:disc;">
+    {% for p in key_points %}<li style="margin-bottom:.2rem;">{{ p }}</li>{% endfor %}
+  </ul>
+{% elif fallback %}
+  <div class="reasoning-prose">{{ fallback }}</div>
+{% else %}
+  <div class="muted-note">No reasoning recorded.</div>
+{% endif %}
+{% endmacro %}

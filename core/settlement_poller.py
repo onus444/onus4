@@ -127,11 +127,21 @@ class SettlementPoller:
         bot_decision = max(resolved_decisions,
                            key=lambda d: d.get("decision_id", 0),
                            default=None)
+        # Name the YES/NO sides for the embed so "Settled NO" reads as
+        # "Colorado Rockies did not win". The niche owns the semantics.
+        labels = None
+        niche_obj = (niches_map or {}).get(niche)
+        if niche_obj is not None:
+            try:
+                labels = niche_obj.outcome_labels_from_metadata(
+                    market.get("metadata") or {})
+            except Exception:  # noqa: BLE001 — labels are cosmetic
+                labels = None
         reporter.settlement(
             last.get("niche", niche), ticker, outcome_yes,
             pnl=pnl, prediction_prob=last.get("final_prob", 0.5),
             title=market.get("title", ""), calibration=calibration,
-            decision=bot_decision)
+            decision=bot_decision, labels=labels)
         log.info("settlement: %s settled YES=%s pnl %+.2f", ticker,
                  outcome_yes, pnl)
 
@@ -155,8 +165,21 @@ class SettlementPoller:
         final = last.get("final_prob")
         ai_adj = final if (final is not None and quant is not None
                            and abs(final - quant) > 1e-9) else None
-        subjects = [s for s in (meta.get("player_a"), meta.get("player_b"),
-                                meta.get("team_a"), meta.get("team_b")) if s]
+        # Remember the calibration point under every canonical form of the
+        # subject (the niche owns that mapping — e.g. MLB stores both 'CHC' and
+        # 'Chicago Cubs') so this history cross-references the online per-team
+        # ratings (which key on canonical names) instead of splitting the team
+        # across two records. Falls back to the raw metadata subjects.
+        niche_obj = (niches_map or {}).get(niche)
+        subjects = []
+        if niche_obj is not None and hasattr(niche_obj, "canonical_subjects"):
+            try:
+                subjects = list(niche_obj.canonical_subjects(meta))
+            except Exception:  # noqa: BLE001 — best-effort enrichment
+                subjects = []
+        if not subjects:
+            subjects = [s for s in (meta.get("player_a"), meta.get("player_b"),
+                                    meta.get("team_a"), meta.get("team_b")) if s]
         try:
             memory.record_outcome_for_calibration(
                 market_id=market["market_id"], niche=niche,

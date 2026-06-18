@@ -15,10 +15,13 @@ from typing import Optional
 
 from config import cfg_get
 from data_sources import get_source
+from niches.mlb.labels import canonical_subjects as mlb_canonical_subjects
+from niches.mlb.labels import outcome_labels_from_metadata as mlb_outcome_labels
 from engine.prediction import Prediction
 from niches.base import MarketType, Niche, QuantModel
 from niches.mlb.config import MLBConfig
 from niches.mlb.discovery import MLBDiscovery
+from niches.mlb.game_resolution import MLBGameResolver
 from niches.mlb.models.match_winner import MLBMatchWinnerModel
 from niches.mlb.models.series_winner import MLBSeriesWinnerModel
 from niches.mlb.models.total_runs import MLBTotalRunsModel
@@ -82,6 +85,12 @@ class MLBNiche(Niche):
     def scope_definition(self) -> str:
         return MLB_SCOPE
 
+    def outcome_labels_from_metadata(self, meta: dict):
+        return mlb_outcome_labels(meta)
+
+    def canonical_subjects(self, meta: dict) -> list[str]:
+        return mlb_canonical_subjects(meta)
+
     def match_market(self, market: Market) -> bool:
         text = f" {market.title} {market.niche_hint} ".lower()
         keywords = cfg_get(self.mlb_cfg, "market_keywords", ["mlb"])
@@ -107,6 +116,21 @@ class MLBNiche(Niche):
             log.info("mlb: no model for market_type %r (%s) — abstaining",
                      market_type, market.market_id)
             return None
+
+        # Authoritative game resolution, ONCE, before any model runs: match the
+        # ticker pairing to a real scheduled game so home/away, venue, datetime,
+        # and probable starters come from the API (not the ticker convention) and
+        # EVERY model (match_winner, total_runs, series_winner) is protected from
+        # pricing the wrong game. A published-but-contradicting slate aborts the
+        # whole market — pricing the wrong game is worse than not pricing.
+        resolution = MLBGameResolver(self._resolver(),
+                                     get_source("mlb_stats_api")).resolve(meta)
+        if resolution.is_mismatch:
+            log.warning("mlb: abstaining on %s (schedule_mismatch) — %s",
+                        market.market_id, resolution.note)
+            return None
+        meta = {**meta, **resolution.metadata_patch()}
+
         model = self.models[model_key]
         ctx = self._build_context()
         try:

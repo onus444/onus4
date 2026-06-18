@@ -18,6 +18,7 @@ from engine.confidence import compute_confidence
 from engine.prediction import Prediction
 from niches.base import QuantModel
 from niches.mlb.models.match_winner import MLBMatchWinnerModel
+from store.subject_ratings import SubjectRatingStore
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +28,9 @@ MODEL_NAME = "mlb_series_winner_v1"
 class MLBSeriesWinnerModel(QuantModel):
     # Regular-season series run 3-4 games; default to a best-of-3 majority.
     DEFAULT_SERIES_GAMES = 3
+    # Cap on the learned per-team residual shift (online learning from settled
+    # series) — a bounded nudge, never an override of the binomial baseline.
+    MAX_SUBJECT_SHIFT = 0.05
 
     def __init__(self, mlb_api=None, team_resolver=None) -> None:
         self.mlb_api = mlb_api
@@ -77,6 +81,10 @@ class MLBSeriesWinnerModel(QuantModel):
 
         games = int(metadata.get("series_games") or self.DEFAULT_SERIES_GAMES)
         prob = self._series_prob(per_game, games)
+
+        # Learned per-team residual (online learning from settled series).
+        subject_shift = self._subject_shift(team_a, team_b, context)
+        prob += subject_shift
         prob = max(0.05, min(0.95, prob))
 
         sample = (stats_a.games_played or 0) + (stats_b.games_played or 0)
@@ -100,6 +108,8 @@ class MLBSeriesWinnerModel(QuantModel):
                 "opponent_team": team_b["canonical_name"],
                 "per_game_prob": round(per_game, 4),
                 "series_games": games,
+                "subject_rating_shift": round(subject_shift, 4) if subject_shift
+                else None,
                 "combined_games_played": sample,
             },
             rationale=(
@@ -107,6 +117,33 @@ class MLBSeriesWinnerModel(QuantModel):
                 f"{team_b['canonical_name']}: per-game {per_game:.3f} over "
                 f"best-of-{games} → P(series)={prob:.3f}"),
             data_as_of=time.time())
+
+    # ------------------------------------------------------- learning hook
+    def _subject_shift(self, team_a, team_b, context) -> float:
+        """Bounded shift from the rolling per-team series residual. 0.0 without
+        memory or when neither team has a settled-series track record."""
+        memory = context.get("memory")
+        if memory is None:
+            return 0.0
+        return SubjectRatingStore(memory).subject_shift(
+            "mlb", self.market_type, team_a["canonical_name"],
+            team_b["canonical_name"], cap=self.MAX_SUBJECT_SHIFT)
+
+    def update_from_outcome(self, prediction_record, outcome_yes, context):
+        """Online per-team learning from a settled series (mirror of the
+        match_winner hook, keyed by the series market_type so series and single-
+        game residuals stay separate)."""
+        memory = context.get("memory")
+        if memory is None:
+            return
+        feats = prediction_record.get("features") or {}
+        subject = feats.get("subject_team")
+        opponent = feats.get("opponent_team")
+        if not subject or not opponent:
+            return
+        SubjectRatingStore(memory).record_settlement(
+            "mlb", self.market_type, subject, opponent,
+            prediction_record.get("quant_prob"), bool(outcome_yes))
 
     # ----------------------------------------------------------- internals
     @staticmethod

@@ -30,6 +30,7 @@ _PARAM_KEYS = {
     "resume_orchestrator": (),
     "rerun_bootstrap": ("niche", "capability", "weeks"),
     "reset_circuit_breaker": (),
+    "reset_niche_memory": ("niche", "scope"),
 }
 
 
@@ -37,15 +38,19 @@ _PARAM_KEYS = {
 def control_page(request: Request):
     c = ctx.cfg(request)
     snap = mem.get_system_state(c.memory_path) or {}
+    niches = ctx.niche_names(c)
+    memory_summaries = {n: mem.get_niche_memory_summary(c.memory_path, n)
+                        for n in niches}
     return ctx.render(request, "control.html", {
         "page": "control",
-        "niches": ctx.niche_names(c),
+        "niches": niches,
         "snapshot": snap,
         "guardian": snap.get("guardian", {}) or {},
         "budget": snap.get("llm_budget", {}) or {},
         "paused": bool(snap.get("paused")),
         "disabled_niches": snap.get("disabled_niches", []) or [],
         "niche_statuses": mem.list_niche_statuses(c.memory_path),
+        "memory_summaries": memory_summaries,
         "recent": cmd.get_recent_commands(c.memory_path, limit=15),
     })
 
@@ -81,7 +86,7 @@ async def submit(request: Request):
     command_type = str(form.get("command_type", ""))
     raw = {k: form.get(k) for k in
            ("niche", "enabled", "usd", "market_id", "capability", "weeks",
-            "reason", "notes")}
+            "reason", "notes", "scope")}
     keys = _PARAM_KEYS.get(command_type, ())
     params = {k: _coerce(k, raw.get(k)) for k in keys if raw.get(k) is not None}
 

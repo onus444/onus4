@@ -734,6 +734,55 @@ def _mem_019_data_sources_consulted(conn: sqlite3.Connection) -> None:
                      "ADD COLUMN data_sources_consulted_json TEXT")
 
 
+@MEMORY.register(20, "decision_bullet_reasoning")
+def _mem_020_bullet_reasoning(conn: sqlite3.Connection) -> None:
+    """Carry the structured bullet reasoning onto the immutable decision snapshot
+    so the Standing Decision panel can render it (and refresh it on every
+    re-commit): a one-line ``summary``, ``key_points_json`` reasoning bullets, and
+    ``quant_flags_json`` problems the AI flagged with the quant baseline. Legacy
+    rows fall back to ``ai_reasoning``. Additive + PRAGMA-guarded."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(market_decisions)")}
+    for col in ("summary", "key_points_json", "quant_flags_json"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE market_decisions ADD COLUMN {col} TEXT")
+
+
+@MEMORY.register(21, "startup_settlement_step")
+def _mem_021_startup_settlement(conn: sqlite3.Connection) -> None:
+    """Persist the startup ritual's settlement-reconciliation step (markets
+    resolved while offline, reconciled before definitive decisions)."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(startup_audits)")}
+    if "step_3b_settlement_json" not in cols:
+        conn.execute("ALTER TABLE startup_audits "
+                     "ADD COLUMN step_3b_settlement_json TEXT")
+
+
+@MEMORY.register(22, "subject_ratings")
+def _mem_022_subject_ratings(conn: sqlite3.Connection) -> None:
+    """Per-subject online learning: a rolling residual rating updated the instant
+    a market settles (via each model's ``update_from_outcome`` hook), keyed by
+    (niche, subject, market_type) so cs2 teams, mlb teams, and chess players never
+    mix.
+
+    ``rating`` is an EWMA of the realized residual (outcome − predicted_prob) for
+    that subject: positive ⇒ the subject wins MORE than the model predicts (the
+    model under-rates them), so the next prediction shifts their probability up;
+    negative ⇒ the model over-rates them. This is the online complement to the
+    batch ``market_learnings`` extraction — it closes the per-team learning loop
+    that ``update_from_outcome`` was always meant to power but never did."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS subject_ratings (
+            niche TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            market_type TEXT NOT NULL,
+            rating REAL NOT NULL DEFAULT 0.0,
+            n INTEGER NOT NULL DEFAULT 0,
+            last_updated TEXT,
+            PRIMARY KEY (niche, subject, market_type)
+        );
+    """)
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================
@@ -872,3 +921,16 @@ def _led_005_data_sources_consulted(conn: sqlite3.Connection) -> None:
     if "data_sources_consulted_json" not in cols:
         conn.execute("ALTER TABLE predictions "
                      "ADD COLUMN data_sources_consulted_json TEXT")
+
+
+@LEDGER.register(6, "ai_adjustment_bullet_reasoning")
+def _led_006_bullet_reasoning(conn: sqlite3.Connection) -> None:
+    """Structured, human-readable reasoning on the AI adjustment: a one-line
+    ``summary``, the reasoning as ``key_points_json`` bullets, and a separate
+    ``quant_flags_json`` list of problems the AI detected with the quant baseline.
+    These replace the free-prose ``reasoning_human`` paragraph on the dashboard
+    (legacy rows fall back to it). Additive + PRAGMA-guarded."""
+    adj_cols = {r[1] for r in conn.execute("PRAGMA table_info(ai_adjustments)")}
+    for col in ("summary", "key_points_json", "quant_flags_json"):
+        if col not in adj_cols:
+            conn.execute(f"ALTER TABLE ai_adjustments ADD COLUMN {col} TEXT")

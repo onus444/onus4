@@ -106,3 +106,45 @@ def test_model_falls_back_to_era_when_fip_absent():
     assert pred is not None
     assert pred.features["pitcher_stat"] == "ERA"
     assert pred.features["pitcher_adjustment"] > 0
+
+
+def test_model_rates_one_starter_against_league_when_opponent_missing():
+    # Only the subject's ace resolves; the opponent's starter is unknown. The
+    # model must still produce a (reduced-weight) adjustment vs league average
+    # rather than null — the old behavior dropped the whole signal.
+    pitchers = {1: {"player_id": 1, "ERA": 4.0, "FIP": 2.8, "IP": 100}}
+    ctx = _ctx(_FakeAPI(_TEAMS, pitchers))
+    pred = MLBMatchWinnerModel().predict(_market(), dict(_META), ctx)
+    assert pred is not None
+    assert pred.features["pitcher_stat"] == "FIP*"        # one-sided marker
+    assert pred.features["pitcher_adjustment"] is not None
+    assert pred.features["pitcher_adjustment"] > 0        # ace below league FIP
+
+
+def test_missing_pitchers_discounts_confidence():
+    """An enrichment-starved game (no pitcher read) reports lower confidence than
+    the same matchup with both starters known — confidence must be honest."""
+    full = {1: {"player_id": 1, "ERA": 4.0, "FIP": 3.0, "IP": 100},
+            2: {"player_id": 2, "ERA": 3.9, "FIP": 3.1, "IP": 100}}
+    none = {}  # neither starter resolves
+    p_full = MLBMatchWinnerModel().predict(_market(), dict(_META),
+                                           _ctx(_FakeAPI(_TEAMS, full)))
+    p_none = MLBMatchWinnerModel().predict(_market(), dict(_META),
+                                           _ctx(_FakeAPI(_TEAMS, none)))
+    assert p_none.features["pitcher_adjustment"] is None
+    assert p_none.confidence < p_full.confidence
+
+
+def test_one_sided_adjustment_is_smaller_than_two_sided():
+    """A one-sided read is down-weighted vs the same gap measured two-sided."""
+    two_sided = {1: {"player_id": 1, "ERA": 4.0, "FIP": 2.8, "IP": 100},
+                 2: {"player_id": 2, "ERA": 4.0, "FIP": 4.1, "IP": 100}}
+    one_sided = {1: {"player_id": 1, "ERA": 4.0, "FIP": 2.8, "IP": 100}}
+    p2 = MLBMatchWinnerModel().predict(_market(), dict(_META),
+                                       _ctx(_FakeAPI(_TEAMS, two_sided)))
+    p1 = MLBMatchWinnerModel().predict(_market(), dict(_META),
+                                       _ctx(_FakeAPI(_TEAMS, one_sided)))
+    # Same subject FIP (2.8) vs league 4.1 ≈ opponent 4.1, but one-sided is
+    # weighted down, so its adjustment magnitude is strictly smaller.
+    assert abs(p1.features["pitcher_adjustment"]) < abs(
+        p2.features["pitcher_adjustment"])

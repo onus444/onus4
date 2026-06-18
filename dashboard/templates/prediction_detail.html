@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "components/confidence_breakdown.html" import confidence_breakdown %}
 {% from "components/fee_math.html" import fee_math %}
+{% from "components/reasoning_bullets.html" import reasoning_bullets %}
 {% block title %}{{ market.title if market else market_id }}{% endblock %}
 {% block content %}
 
@@ -52,7 +53,10 @@
   <div class="section-title">Standing decision</div>
   <div class="standing-decision-header" style="display:flex; align-items:center; gap:.8rem; flex-wrap:wrap;">
     <span class="badge {{ 'badge-paper' if d.direction == 'YES' else 'badge-live' }}" style="font-size:1.1rem;">{{ d.direction }}</span>
+    {% set call_meaning = (market.yes_label if d.direction == 'YES' else market.no_label) if market else none %}
+    {% if call_meaning %}<span class="muted-note">{{ call_meaning }}</span>{% endif %}
     <span class="kv-value">{{ d.probability | pct }}</span>
+    {% if market and market.yes_label %}<span class="muted-note">P({{ market.yes_label }})</span>{% endif %}
     <span class="muted-note">conf {{ d.confidence | prob }}</span>
     {% if d.origin == 'startup_ritual' %}<span class="chip" title="committed during the startup ritual">startup</span>
     {% elif d.origin == 'scheduled' %}<span class="chip" title="6-hourly refresh">6h-refresh</span>
@@ -63,13 +67,16 @@
   <div class="standing-decision-context muted-note" style="margin-top:.35rem;">
     Committed {{ d.decided_at | relative }}
   </div>
-  {% if d.ai_reasoning %}
-    <div class="standing-decision-reasoning" style="margin-top:.6rem;">{{ d.ai_reasoning }}</div>
+  {% if d.key_points or d.ai_reasoning %}
+    <div class="standing-decision-reasoning" style="margin-top:.6rem;">
+      {{ reasoning_bullets(d.summary, d.key_points, d.quant_flags, d.ai_reasoning) }}
+    </div>
   {% endif %}
   {% if d.resolved_at %}
     <div class="resolution-banner verdict-{{ 'correct' if d.correct else 'wrong' }}"
          style="margin-top:.7rem; padding:.5rem .7rem; border-radius:6px; background:var(--surface-2);">
-      Resolved {{ d.resolved_at | relative }}: outcome was {{ d.resolved_outcome }}.
+      {% set outcome_meaning = (market.yes_label if d.resolved_outcome == 'YES' else market.no_label) if market else none %}
+      Resolved {{ d.resolved_at | relative }}: outcome was {{ d.resolved_outcome }}{% if outcome_meaning %} ({{ outcome_meaning }}){% endif %}.
       Bot was {{ '✅ correct' if d.correct else '❌ wrong' }}.
       {% if d.brier_contribution is not none %}Brier contribution: {{ '%.3f' | format(d.brier_contribution) }}.{% endif %}
     </div>
@@ -93,10 +100,13 @@
       <div><div class="kv-label">Implied</div>
         <div class="kv-value">{{ (detail.latest.implied_prob if detail.latest else none) | prob }}</div></div>
     </div>
-    {% if ledger_pred and ledger_pred.ai_rationale %}
+    {% if ledger_pred and (ledger_pred.key_points or ledger_pred.ai_rationale) %}
       <div style="margin-top:.8rem;">
         <div class="kv-label">Latest AI reasoning</div>
-        <div style="margin-top:.3rem;">{{ ledger_pred.ai_rationale }}</div>
+        <div style="margin-top:.3rem;">
+          {{ reasoning_bullets(ledger_pred.ai_summary, ledger_pred.key_points,
+                               ledger_pred.quant_flags, ledger_pred.ai_rationale) }}
+        </div>
       </div>
     {% endif %}
   </div>

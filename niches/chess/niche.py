@@ -77,8 +77,10 @@ Your output is structured via the record_decision tool. You will:
   small, well-grounded move from a sharp insight is exactly the goal, while a
   fabricated move grounded in nothing hurts calibration. An honest delta = 0 is
   a fine answer when the quant already has it right.
-- Write 3-5 plain-English sentences (reasoning_human). Imagine explaining your
-  call to a smart friend in Discord; put the evidence-cited reason in rationale.
+- Give a one-line summary, then 2-5 short key_points bullets (one idea each, not
+  a paragraph) — imagine explaining your call to a smart friend in Discord. Put
+  any problems you spot with the quant baseline in quant_flags (leave empty when
+  the quant looks right). Keep rationale to 1-2 sentences.
 - List the 3-5 features that most influenced your thinking in evidence_used.
 - Score your confidence 0.0-1.0 honestly. Use adjusted_probability for your
   final YES estimate (or null to keep the quant's). Calling record_decision

@@ -67,8 +67,9 @@ Your output is structured via the record_decision tool. You will:
 - Adjust the quant probability only when you can articulate a specific reason; a
   small, well-grounded move beats both a fabricated one and false precision. An
   honest delta = 0 is fine when the quant already has it right.
-- Write 3-5 plain-English sentences (reasoning_human); put the evidence-cited
-  reason in rationale.
+- Give a one-line summary, then 2-5 short key_points bullets (one idea each, not
+  a paragraph). Put any problems you spot with the quant baseline in quant_flags
+  (leave empty when the quant looks right). Keep rationale to 1-2 sentences.
 - List the 3-5 features that most influenced your thinking in evidence_used.
 - Score your confidence 0.0-1.0 honestly. Use adjusted_probability for your final
   YES estimate (or null to keep the quant's). For map-specific markets without

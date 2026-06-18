@@ -11,6 +11,8 @@ Commands:
     reset-breaker             manually re-arm the circuit breaker
     bootstrap-chess           build the titled-player crosswalk + TT history
     health                    health-check every data source
+    inspect-memory --niche X  show what memory holds for a niche
+    reset-memory --niche X    wipe a niche's learned memory (scope learned|all)
 """
 
 from __future__ import annotations
@@ -152,6 +154,57 @@ def cmd_bootstrap_chess(args) -> int:
     return 0
 
 
+def _open_memory():
+    from config import cfg_get
+    from config.global_config import GlobalConfig
+    from store.market_memory import MarketMemory
+    config = GlobalConfig()
+    return MarketMemory(cfg_get(config, "memory_path", "onus4_memory.sqlite"))
+
+
+def cmd_inspect_memory(args) -> int:
+    """Print a read-only snapshot of what the database remembers for a niche —
+    per-table row counts and the strongest learned per-team/per-player ratings."""
+    memory = _open_memory()
+    try:
+        summary = memory.maintenance.summarize_niche_memory(args.niche)
+    finally:
+        memory.close()
+    counts = summary["counts"]
+    labels = summary["labels"]
+    print(f"memory for niche {args.niche!r}:")
+    for table, n in counts.items():
+        print(f"  {labels.get(table, table):24s} {n:6d}")
+    top = summary["top_subject_ratings"]
+    if top:
+        print("  strongest per-subject ratings (|rating|, n settlements):")
+        for r in top:
+            print(f"    {r['subject']:24s} {r['market_type']:14s} "
+                  f"rating={r['rating']:+.4f} n={r['n']}")
+    return 0
+
+
+def cmd_reset_memory(args) -> int:
+    """Wipe a single niche's remembered data. ``--scope learned`` (default)
+    clears the regenerable soft memory + caches; ``--scope all`` also clears the
+    calibration history and series classifications. Requires --yes to proceed."""
+    if not args.yes:
+        print(f"This will wipe '{args.scope}' memory for niche "
+              f"{args.niche!r}. Re-run with --yes to confirm.")
+        return 1
+    memory = _open_memory()
+    try:
+        deleted = memory.maintenance.reset_niche_memory(args.niche, args.scope)
+    finally:
+        memory.close()
+    total = sum(deleted.values())
+    print(f"reset '{args.scope}' memory for niche {args.niche!r} "
+          f"({total} rows):")
+    for table, n in deleted.items():
+        print(f"  {table:28s} {n:6d}")
+    return 0
+
+
 def cmd_health(args) -> int:
     from data_sources import all_sources, register_source
     from data_sources.chesscom import ChessComSource
@@ -229,6 +282,21 @@ def main(argv: list[str] | None = None) -> int:
                        help="build the titled-player crosswalk + TT history")
     p.add_argument("--weeks", type=int, default=52)
     p.set_defaults(fn=cmd_bootstrap_chess)
+
+    p = sub.add_parser("inspect-memory",
+                       help="show what memory holds for a niche (read-only)")
+    p.add_argument("--niche", required=True)
+    p.set_defaults(fn=cmd_inspect_memory)
+
+    p = sub.add_parser("reset-memory",
+                       help="wipe a niche's learned memory")
+    p.add_argument("--niche", required=True)
+    p.add_argument("--scope", choices=["learned", "all"], default="learned",
+                   help="'learned' = ratings/learnings/caches (default); "
+                        "'all' = also calibration history + classifications")
+    p.add_argument("--yes", action="store_true",
+                   help="confirm the wipe (required to proceed)")
+    p.set_defaults(fn=cmd_reset_memory)
 
     p = sub.add_parser("health", help="data source health checks")
     p.set_defaults(fn=cmd_health)

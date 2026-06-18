@@ -83,7 +83,8 @@ class _StubReporter:
         self.settlements = []
 
     def settlement(self, niche, market_id, outcome_yes, pnl, prediction_prob,
-                   title="", calibration=None, learning=None, decision=None):
+                   title="", calibration=None, learning=None, decision=None,
+                   labels=None):
         self.settlements.append({"market_id": market_id, "decision": decision})
 
     def learning_stored(self, *a, **k):

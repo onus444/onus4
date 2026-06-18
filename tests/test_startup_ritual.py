@@ -39,7 +39,7 @@ def _follow(memory, market_id="KX-1", niche="chess"):
 
 
 def _build(memory, config, *, census=None, health=None, pool=None,
-           predict=None, audit=None, niches=None, progress=None):
+           predict=None, audit=None, settle=None, niches=None, progress=None):
     return StartupRitual(
         memory=memory, decision_maker=DecisionMaker(memory, config),
         niches=niches if niches is not None else {"chess": object()},
@@ -49,6 +49,7 @@ def _build(memory, config, *, census=None, health=None, pool=None,
         pool_fn=pool or (lambda n: []),
         predict_view_fn=predict or (lambda row, niche: None),
         audit_prime_fn=audit or (lambda: {"status": "queued"}),
+        settle_fn=settle or (lambda: {"settled": 0}),
         progress_fn=progress)
 
 
@@ -150,6 +151,7 @@ def test_progress_fn_reports_steps_and_per_market_decisions(memory, config):
 
     steps = [u.get("step") for u in updates]
     assert "capability census" in steps
+    assert "reconcile resolved markets" in steps
     assert "definitive decisions" in steps
     # Per-market progress reached the final market with a consistent total.
     decision_updates = [u for u in updates if u.get("step") == "definitive decisions"
@@ -179,3 +181,63 @@ def test_reporter_receives_startup_audit(memory, config):
     ritual.reporter = _Rep()
     record = ritual.run()
     assert sent["record"] is record
+
+
+def test_settlement_runs_before_decisions(memory, config):
+    """settle_fn must run before predict_view_fn so resolved markets are
+    reconciled before we commit startup decisions."""
+    _follow(memory, "KX-1")
+    order: list[str] = []
+
+    def _settle():
+        order.append("settle")
+        return {"settled": 0}
+
+    def _predict(row, niche):
+        order.append("predict")
+        return {"market_id": row["market_id"], "niche": "chess",
+                "probability": 0.62, "confidence": 0.3}
+
+    ritual = _build(memory, config,
+                    pool=lambda n: [ScoredMarket("KX-1", 0.6,
+                                                 MarketType.HEAD_TO_HEAD)],
+                    settle=_settle, predict=_predict)
+    ritual.run()
+    assert order.index("settle") < order.index("predict")
+
+
+def test_settle_at_startup_unfollows_before_decisions(memory, config, tmp_path):
+    """Integration: settle_fn reconciles a finalized market so step 4 never
+    prices it (settle_market unfollows + marks settled)."""
+    from core.settlement_poller import SettlementPoller
+    from store.ledger import Ledger
+    from tests.test_settlement_poller import FakeReporter, StubCatalog
+
+    _follow(memory, "M1", niche="chess")
+    memory.record_prediction("M1", "chess", {"model_prob": 0.7})
+    ledger = Ledger(str(tmp_path / "led.sqlite"))
+    catalog = StubCatalog({"M1": {"status": "finalized", "outcome_yes": True}})
+    reporter = FakeReporter()
+
+    def _settle():
+        n = SettlementPoller().poll(
+            memory, ledger, catalog, reporter, niches={"chess": object()})
+        return {"settled": n}
+
+    predicted: list[str] = []
+
+    def _predict(row, niche):
+        predicted.append(row["market_id"])
+        return {"market_id": row["market_id"], "niche": "chess",
+                "probability": 0.62, "confidence": 0.3}
+
+    ritual = _build(
+        memory, config,
+        pool=lambda n: [ScoredMarket("M1", 0.6, MarketType.HEAD_TO_HEAD)],
+        settle=_settle, predict=_predict)
+    record = ritual.run()
+
+    assert record.step_3b_settlement.get("settled") == 1
+    assert predicted == []
+    assert record.step_4_decisions.get("decisions_made") == []
+    ledger.close()

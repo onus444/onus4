@@ -159,6 +159,21 @@ def _reset_circuit_breaker(orch, params: dict) -> str:
     return "circuit breaker reset"
 
 
+def _reset_niche_memory(orch, params: dict) -> str:
+    """Wipe a niche's learned memory — the same scoped reset the CLI
+    'reset-memory' command runs, applied through the memory maintenance repo.
+    ``scope`` is 'learned' (ratings/learnings/caches; default) or 'all' (also
+    calibration history + series classifications)."""
+    niche = _known_niche(orch, params)
+    scope = str(params.get("scope", "learned"))
+    try:
+        deleted = orch.memory.maintenance.reset_niche_memory(niche, scope)
+    except ValueError as exc:
+        raise DashboardCommandError(str(exc))
+    total = sum(deleted.values())
+    return f"reset '{scope}' memory for {niche}: {total} rows cleared"
+
+
 # Sprint 9: the dashboard's /improvements triage. The auditor writes
 # suggestions; the operator marks them in_progress/applied/dismissed/obsolete
 # from the dashboard, which lands here as a command and persists via the memory
@@ -228,6 +243,7 @@ COMMAND_HANDLERS = {
     "resume_orchestrator": _resume_orchestrator,
     "rerun_bootstrap": _rerun_bootstrap,
     "reset_circuit_breaker": _reset_circuit_breaker,
+    "reset_niche_memory": _reset_niche_memory,
     "update_suggestion_status": _update_suggestion_status,
     "bulk_update_suggestion_status": _bulk_update_suggestion_status,
 }

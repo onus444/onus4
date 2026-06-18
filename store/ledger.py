@@ -73,15 +73,21 @@ class Ledger:
                 "INSERT OR REPLACE INTO ai_adjustments "
                 "(prediction_id, requested_prob, applied_prob, vetoed, clamped, "
                 "confidence, rationale, data_requests, model, error, created_at, "
-                "evidence_used_json, data_wishlist_json, reasoning_human) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "evidence_used_json, data_wishlist_json, reasoning_human, "
+                "summary, key_points_json, quant_flags_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (p.prediction_id, adj.requested_prob, adj.applied_prob,
                  int(adj.vetoed), int(adj.clamped), adj.confidence,
                  adj.rationale, adj.data_requests_made, adj.model, adj.error,
                  time.time(),
                  json.dumps(list(adj.evidence_used or []), default=str),
                  json.dumps(list(adj.data_wishlist or []), default=str),
-                 adj.reasoning_human or ""),
+                 adj.reasoning_human or "",
+                 getattr(adj, "summary", "") or "",
+                 json.dumps(list(getattr(adj, "key_points", []) or []),
+                            default=str),
+                 json.dumps(list(getattr(adj, "quant_flags", []) or []),
+                            default=str)),
             )
 
     def record_intent(self, intent: BetIntent, guardian_approved: bool,
@@ -265,6 +271,7 @@ class Ledger:
             "a.applied_prob AS ai_applied_prob, "
             "a.confidence AS ai_confidence, a.rationale AS ai_rationale, "
             "a.reasoning_human, a.evidence_used_json, a.data_wishlist_json, "
+            "a.summary AS ai_summary, a.key_points_json, a.quant_flags_json, "
             "a.error AS ai_error "
             "FROM predictions p LEFT JOIN ai_adjustments a "
             "ON a.prediction_id = p.prediction_id "
@@ -302,6 +309,9 @@ class Ledger:
             "ai_adjusted_prob": r.get("ai_applied_prob"),
             "ai_confidence": r.get("ai_confidence"),
             "ai_reasoning": reasoning,
+            "summary": r.get("ai_summary") or "",
+            "key_points": _loads(r.get("key_points_json"), []),
+            "quant_flags": _loads(r.get("quant_flags_json"), []),
             "evidence_used": _loads(r.get("evidence_used_json"), []),
             "data_wishlist": _loads(r.get("data_wishlist_json"), []),
             "data_sources_consulted": _loads(

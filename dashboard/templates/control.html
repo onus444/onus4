@@ -138,6 +138,53 @@
   </table>
 </div>
 
+{# ---- Per-niche memory (inspect + scoped wipe) ---- #}
+<div class="card" style="margin-top:1rem;">
+  <div class="section-title">Niche memory</div>
+  <div class="muted-note" style="margin-bottom:.6rem;">
+    What the system has learned and cached per niche. <b>Wipe learned</b> clears the
+    regenerable soft memory (per-subject ratings, batch learnings, AI &amp; web-search
+    caches) — safe when team memory looks off. <b>Wipe all</b> also clears the
+    calibration history and series classifications. The append-only ledger and
+    discovered markets are never touched.
+  </div>
+  <table class="data">
+    <thead><tr><th>Niche</th><th>Remembered</th><th>Reset</th></tr></thead>
+    <tbody>
+      {% for n in niches %}
+      {% set sm = memory_summaries.get(n) %}
+      <tr>
+        <td style="font-weight:600;">{{ n }}</td>
+        <td class="muted-note">
+          {% if sm %}
+            {% for table, cnt in sm.counts.items() %}{% if cnt %}{{ sm.labels.get(table, table) }}: {{ cnt }}{% if not loop.last %} · {% endif %}{% endif %}{% endfor %}
+            {% if sm.counts.values()|sum == 0 %}nothing stored{% endif %}
+          {% else %}—{% endif %}
+        </td>
+        <td style="display:flex; gap:.4rem; flex-wrap:wrap;">
+          <form hx-post="/control/command" hx-target="#cmd-result" hx-swap="innerHTML"
+                hx-confirm="Wipe LEARNED memory for {{ n }} (ratings, learnings, caches)? The ledger and track record are kept."
+                style="display:inline;">
+            <input type="hidden" name="command_type" value="reset_niche_memory">
+            <input type="hidden" name="niche" value="{{ n }}">
+            <input type="hidden" name="scope" value="learned">
+            <button class="btn btn-danger" type="submit">Wipe learned</button>
+          </form>
+          <form hx-post="/control/command" hx-target="#cmd-result" hx-swap="innerHTML"
+                hx-confirm="Wipe ALL memory for {{ n }} including calibration history? This resets the niche's learned track record."
+                style="display:inline;">
+            <input type="hidden" name="command_type" value="reset_niche_memory">
+            <input type="hidden" name="niche" value="{{ n }}">
+            <input type="hidden" name="scope" value="all">
+            <button class="btn btn-danger" type="submit">Wipe all</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
 {# ---- Recent commands ---- #}
 <div class="card" style="margin-top:1rem;">
   <div class="section-title">Recent commands</div>

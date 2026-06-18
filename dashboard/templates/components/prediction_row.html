@@ -24,9 +24,11 @@
   </td>
   <td data-sort="{{ m.standing_decision.probability if m.standing_decision else 0 }}">
     {% if m.standing_decision %}
-      <span class="badge {{ 'badge-paper' if m.standing_decision.direction == 'YES' else 'badge-live' }}"
-            title="standing decision committed {{ m.standing_decision.decided_at | relative }}">{{ m.standing_decision.direction }}</span>
-      <span class="mono">{{ m.standing_decision.probability | prob }}</span>
+      {% set sd = m.standing_decision %}
+      {% set call_meaning = (m.yes_label if sd.direction == 'YES' else m.no_label) %}
+      <span class="badge {{ 'badge-paper' if sd.direction == 'YES' else 'badge-live' }}"
+            title="{{ call_meaning or ('standing decision committed ' ~ (sd.decided_at | relative)) }}">{{ sd.direction }}</span>
+      <span class="mono">{{ sd.probability | prob }}</span>
     {% else %}<span class="text-muted">—</span>{% endif %}
   </td>
   <td class="text-muted" data-sort="{{ m.predicted_at }}">{{ m.predicted_at | relative }}</td>
