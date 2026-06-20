@@ -1,7 +1,7 @@
 """MLB board intel bullets for dashboard."""
 
-from niches.mlb.board_intel import (enrichment_bullets_from_features,
-                                    game_intel_bullets, prop_opportunity_line)
+from dashboard.data.mlb_board_format import enrichment_bullets_from_features
+from niches.mlb.board_intel import game_intel_bullets, prop_opportunity_line
 
 
 def test_game_intel_lists_state_and_props():

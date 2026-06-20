@@ -73,6 +73,41 @@ class MarketsRepo:
             (market_id,))
         return self._market_row(rows[0]) if rows else None
 
+    def merge_market_metadata(self, market_id: str, patch: dict) -> None:
+        """Shallow-merge ``patch`` into a known market's stored metadata JSON.
+
+        Used to persist game-resolution facts (matched_game_pk, home/away team
+        ids, game_datetime, subject_player_team_id) back onto a followed market
+        after a successful predict, so the reprice loop, live board, and auditor
+        read the SAME association the model priced on instead of re-resolving (or
+        flagging it 'off-slate') every cycle. No-op for an unknown market or an
+        empty patch. Keys with a None value are skipped so a transient miss never
+        erases a previously-resolved fact."""
+        if not market_id or not patch:
+            return
+        with self._db.transaction() as conn:
+            row = conn.execute(
+                "SELECT metadata_json FROM discovered_markets WHERE market_id=?",
+                (market_id,)).fetchone()
+            if row is None:
+                return
+            try:
+                meta = json.loads(row["metadata_json"] or "{}")
+            except (json.JSONDecodeError, ValueError, TypeError):
+                meta = {}
+            changed = False
+            for k, v in patch.items():
+                if v is None:
+                    continue
+                if meta.get(k) != v:
+                    meta[k] = v
+                    changed = True
+            if changed:
+                conn.execute(
+                    "UPDATE discovered_markets SET metadata_json=? "
+                    "WHERE market_id=?",
+                    (json.dumps(meta, default=str), market_id))
+
     def get_market_history_for_subject(self, niche: str,
                                        subject: str) -> list[dict]:
         """All past SETTLED markets whose metadata mentions ``subject`` (a
@@ -146,6 +181,16 @@ class MarketsRepo:
              prediction_data.get("decision"),
              prediction_data.get("pass_reason")),
         )
+
+    def get_latest_prediction(self, market_id: str) -> dict | None:
+        """The most recent prediction row for a market (model_prob,
+        ai_adjusted_prob, implied_prob, net_edge, decision), or None. Powers the
+        live board's edge-vs-market display without a ledger join."""
+        rows = self._db.query(
+            "SELECT model_prob, ai_adjusted_prob, implied_prob, net_edge, "
+            "decision, pass_reason, predicted_at FROM market_predictions "
+            "WHERE market_id=? ORDER BY id DESC LIMIT 1", (market_id,))
+        return dict(rows[0]) if rows else None
 
     def settle_market(self, market_id: str, outcome_yes: bool) -> None:
         """Mark a market settled and backfill ``outcome_correct`` for every

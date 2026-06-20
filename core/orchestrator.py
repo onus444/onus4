@@ -438,6 +438,35 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
             "decision": "BET" if decision.accepted else "PASS",
             "pass_reason": None if decision.accepted else decision.reject_reason,
         })
+        self._persist_resolution_metadata(market.market_id, prediction)
+
+    # Resolution facts a niche stamps into prediction.features that are worth
+    # persisting back onto the followed market's metadata (so the reprice loop,
+    # live board, and auditor read the same association the model priced on).
+    # Niche-agnostic: any niche that stamps these keys gets them persisted.
+    _RESOLUTION_META_KEYS = (
+        "matched_game_pk", "home_team_id", "away_team_id",
+        "home_team_name", "away_team_name", "subject_player_id",
+        "subject_player_team_id", "game_datetime", "resolved_game_datetime",
+        "resolved_venue", "opponent_team_id", "opponent_team_name",
+    )
+
+    def _persist_resolution_metadata(self, market_id: str, prediction) -> None:
+        """Merge a whitelist of game-resolution facts from a prediction's
+        features back into the stored market metadata. Best-effort — persistence
+        must never break the prediction path."""
+        feats = getattr(prediction, "features", None) or {}
+        if not isinstance(feats, dict):
+            return
+        patch = {k: feats[k] for k in self._RESOLUTION_META_KEYS
+                 if feats.get(k) is not None}
+        if not patch:
+            return
+        try:
+            self.memory.merge_market_metadata(market_id, patch)
+        except Exception:  # noqa: BLE001 — metadata persistence is best-effort
+            log.exception("failed to persist resolution metadata for %s",
+                          market_id)
 
     # ------------------------------------------------ pause / resume (S5)
     # Known registered data sources, in priority order, that an AI wishlist item

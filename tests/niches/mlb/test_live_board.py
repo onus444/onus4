@@ -60,6 +60,44 @@ def test_board_groups_followed_prop_under_its_game():
         mem.close()
 
 
+def test_board_attaches_edge_vs_market(config):
+    now = 1_000_000.0
+    game = _game(now)
+
+    class _Slate(MLBSlate):
+        def games(self):
+            return [game]
+
+    slate = _Slate(mlb_api=None, now_fn=lambda: now, pregame_hours=3.0)
+    mem = MarketMemory(":memory:")
+    try:
+        from discovery.market_discovery import DiscoveredMarket
+        mem.upsert_market(DiscoveredMarket(
+            market_id="KXMLBSO-1", event_ticker="E", series_ticker="KXMLBSO",
+            title="Skenes Ks", niche="mlb", closes_at="", yes_bid=40, yes_ask=44,
+            volume=1, category="", metadata={}))
+        mem.decisions.record_decision(
+            "KXMLBSO-1", "mlb", direction="YES", probability=0.63,
+            confidence=0.7, quant_model="mlb_pitcher_strikeouts_v1")
+        # A recorded prediction carrying the market's implied price.
+        mem.record_prediction("KXMLBSO-1", "mlb", {
+            "model_prob": 0.63, "ai_adjusted_prob": 0.63, "implied_prob": 0.42,
+            "net_edge": 0.18, "decision": "BET"})
+        followed = [{
+            "market_id": "KXMLBSO-1",
+            "metadata": {"market_type": "player_strikeouts",
+                         "subject_player_name": "Paul Skenes", "threshold": 6.5},
+        }]
+        board = build_live_board(slate, followed, {"memory": mem},
+                                 now_fn=lambda: now)
+        prop = board["games"][0]["props"][0]
+        assert prop["implied_prob"] == 0.42
+        assert abs(prop["net_edge"] - 0.21) < 1e-6   # 0.63 - 0.42 on the YES side
+        assert prop["edge_bps"] == 2100
+    finally:
+        mem.close()
+
+
 def test_board_orders_live_before_pregame_and_lists_unmatched():
     now = 1_000_000.0
     live = _game(now, game_id=1, status="In Progress")

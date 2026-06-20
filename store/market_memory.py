@@ -131,6 +131,9 @@ class MarketMemory:
     def get_market_history_for_subject(self, niche, subject):
         return self.markets.get_market_history_for_subject(niche, subject)
 
+    def merge_market_metadata(self, market_id, patch):
+        return self.markets.merge_market_metadata(market_id, patch)
+
     def record_priority(self, market_id, niche, score, rank, reason, predicted):
         return self.markets.record_priority(market_id, niche, score, rank,
                                              reason, predicted)
@@ -149,6 +152,9 @@ class MarketMemory:
 
     def record_prediction(self, market_id, niche, prediction_data):
         return self.markets.record_prediction(market_id, niche, prediction_data)
+
+    def get_latest_prediction(self, market_id):
+        return self.markets.get_latest_prediction(market_id)
 
     def settle_market(self, market_id, outcome_yes):
         return self.markets.settle_market(market_id, outcome_yes)

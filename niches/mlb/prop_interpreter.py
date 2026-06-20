@@ -100,4 +100,10 @@ def interpret(market: dict, pattern: dict) -> Optional[dict]:
         line = _extract_line(market, template)
         if line is not None:
             meta["threshold"] = line
+        else:
+            # Fail loud: an over/under prop with no extractable line is a parse
+            # gap, not a silent drop — flag it so discovery_audit surfaces it and
+            # the model abstains knowingly rather than on a phantom default.
+            meta["parse_incomplete"] = True
+            meta["parse_missing"] = ["threshold"]
     return meta

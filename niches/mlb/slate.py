@@ -90,32 +90,44 @@ class MLBSlate:
         live (where data is firmest and the market is open)."""
         return self.game_state(game) in (PREGAME, LIVE)
 
-    def find_game_for_pitcher(self, name: str) -> dict | None:
-        """The game the named starter is the probable pitcher in, or None. Match
-        is on the accent/suffix-folded name so 'José Berríos' resolves."""
+    def find_games_for_pitcher(self, name: str) -> list[dict]:
+        """ALL games the named starter is a probable pitcher in today (usually
+        one; two only in the rare DH double-start). Folded-name match."""
         key = normalize_player_name(name)
         if not key:
-            return None
+            return []
+        out: list[dict] = []
         for g in self.games():
             for role in ("probable_pitcher_home", "probable_pitcher_away"):
                 if normalize_player_name(g.get(role) or "") == key:
-                    return g
-        return None
+                    out.append(g)
+                    break
+        return out
 
-    def find_game_for_team(self, team_id) -> dict | None:
-        """The game the given team is playing today, or None. Used to resolve a
-        batter prop's opponent (and the starter they face) from the hitter's
-        team."""
+    def find_game_for_pitcher(self, name: str) -> dict | None:
+        """The (first) game the named starter is the probable pitcher in, or
+        None. Kept for callers that don't disambiguate; doubleheader-safe
+        resolution uses ``find_games_for_pitcher`` + game_disambiguation."""
+        games = self.find_games_for_pitcher(name)
+        return games[0] if games else None
+
+    def find_games_for_team(self, team_id) -> list[dict]:
+        """ALL games the given team is playing today (two on a doubleheader).
+        The doubleheader-safe batter resolution disambiguates among these."""
         if not team_id:
-            return None
+            return []
         try:
             tid = int(team_id)
         except (TypeError, ValueError):
-            return None
-        for g in self.games():
-            if g.get("home_id") == tid or g.get("away_id") == tid:
-                return g
-        return None
+            return []
+        return [g for g in self.games()
+                if g.get("home_id") == tid or g.get("away_id") == tid]
+
+    def find_game_for_team(self, team_id) -> dict | None:
+        """The (first) game the given team is playing today, or None. Kept for
+        callers that don't disambiguate."""
+        games = self.find_games_for_team(team_id)
+        return games[0] if games else None
 
     def opponent_of(self, game: dict, *, is_home: bool) -> dict:
         """The opposing team's ``{team_id, name}`` for a side of a game."""

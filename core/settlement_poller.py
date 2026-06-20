@@ -117,6 +117,8 @@ class SettlementPoller:
         # the next prediction smarter (sample count grows, rolling Brier sharpens).
         self._record_active_learning(market, niche, outcome_yes, last, memory,
                                      niches_map or {})
+        self._post_settlement_audit(market, niche, outcome_yes, last,
+                                    niches_map or {})
         calibration = None
         if hasattr(memory, "get_recent_calibration"):
             try:
@@ -145,6 +147,25 @@ class SettlementPoller:
             bet_type=(market.get("metadata") or {}).get("bet_type"))
         log.info("settlement: %s settled YES=%s pnl %+.2f", ticker,
                  outcome_yes, pnl)
+
+    def _post_settlement_audit(self, market: dict, niche: str,
+                               outcome_yes: bool, last: dict,
+                               niches_map: dict) -> None:
+        """Fire the niche's post-settlement integrity hook (default no-op).
+        Niche-agnostic; best-effort — never breaks settlement."""
+        niche_obj = (niches_map or {}).get(niche)
+        audit_fn = getattr(niche_obj, "post_settlement_audit", None)
+        if not callable(audit_fn):
+            return
+        try:
+            feats = json.loads(last.get("features_json") or "{}")
+        except (json.JSONDecodeError, ValueError):
+            feats = {}
+        try:
+            audit_fn(market["market_id"], outcome_yes, feats)
+        except Exception:  # noqa: BLE001 — settlement audit is best-effort
+            log.exception("settlement: post_settlement_audit failed for %s",
+                          market.get("market_id"))
 
     def _record_active_learning(self, market: dict, niche: str,
                                 outcome_yes: bool, last: dict, memory,

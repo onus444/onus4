@@ -28,6 +28,7 @@ from niches.mlb.prop_enrichment import build_prop_enrichment_patch
 from niches.mlb.prop_game import resolve_prop_game
 from niches.mlb.reprice import check_and_queue_repredicts
 from niches.mlb.audit_checks import mlb_audit_heuristics
+from niches.mlb.calibration import blend_weight_overrides as mlb_blend_weight_overrides
 from niches.mlb.discovery import MLBDiscovery
 from niches.mlb.live_board import build_live_board
 from niches.mlb.models.pitcher_strikeouts import MLBPitcherStrikeoutsModel
@@ -35,6 +36,7 @@ from niches.mlb.models.player_hits import MLBPlayerHitsModel
 from niches.mlb.models.player_home_run import MLBPlayerHomeRunModel
 from niches.mlb.research_tools import MLBResearchTools
 from niches.mlb.researcher_prompt import MLB_RESEARCHER_SYSTEM_PROMPT
+from niches.mlb.settlement_audit import run_settlement_audit
 from niches.mlb.slate import LIVE, MLBSlate, game_start_epoch
 from niches.mlb.team_resolver import MLBTeamResolver
 from reporting.embeds.game_start import game_start_embed
@@ -185,7 +187,13 @@ class MLBNiche(Niche):
                 log.info("mlb: %s scratched (%s) — abstaining",
                          market.market_id, meta.get("scratch_reason"))
                 return None
-            meta = {**meta, **build_validation_patch(game, meta, slate)}
+            # Compute the integrity stamp ONCE against the fully-enriched meta and
+            # reuse it for both the model context and the prediction features.
+            # (Previously this ran twice — once here and again post-predict — the
+            # second pass needlessly recomputing the same enrichment_present /
+            # validation_flags over a meta that already carried them.)
+            vpatch = build_validation_patch(game, meta, slate)
+            meta = {**meta, **vpatch}
 
         model = self.models[model_key]
         try:
@@ -197,7 +205,6 @@ class MLBNiche(Niche):
         self._last_data_at = time.time()
         if prediction is not None:
             if game is not None:
-                vpatch = build_validation_patch(game, meta, slate)
                 prediction.features = {**(prediction.features or {}), **vpatch}
             if ctx.get("data_sources_consulted"):
                 prediction.data_sources_consulted = ctx["data_sources_consulted"]
@@ -253,6 +260,20 @@ class MLBNiche(Niche):
     def audit_heuristics(self, memory, ledger) -> list:
         """MLB integrity checks for the hourly auditor (player/team/game/prop)."""
         return mlb_audit_heuristics(memory, ledger)
+
+    def post_settlement_audit(self, market_id: str, outcome_yes: bool,
+                              features: dict) -> None:
+        """Verify the settled prop's subject actually appeared in the box score
+        of the game it was priced against; persist any mis-association for the
+        auditor. Best-effort — never breaks settlement."""
+        if self.memory is None:
+            return None
+        try:
+            run_settlement_audit(market_id, outcome_yes, features or {},
+                                  self.memory, get_source("mlb_stats_api"))
+        except Exception:  # noqa: BLE001 — settlement audit is best-effort
+            log.exception("mlb: post_settlement_audit failed for %s", market_id)
+        return None
 
     def _game_start_alerts(self, board: dict, now: float) -> list[dict]:
         """Derive the unsent game-start / now-live alert specs from the board and
@@ -326,6 +347,11 @@ class MLBNiche(Niche):
             "mlb_prop_consensus": self._prop_consensus(),
             "mlb_consensus_blend_weight": cfg_get(
                 self.config, "mlb_consensus_blend_weight", 0.40),
+            # Per-prop-type rolling-blend weights tuned from live settlements
+            # (calibration.py). Computed once per scan; models read their type's
+            # weight via calibration.blend_weight_for. Empty => global default.
+            "mlb_blend_weights": mlb_blend_weight_overrides(
+                self.memory, self.config),
             # Sprint 15: models append CanonicalMeta dicts here as they consult
             # normalizers; predict() attaches the list to the Prediction.
             "data_sources_consulted": [],

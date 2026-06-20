@@ -17,6 +17,7 @@ from niches.base import MarketType
 from niches.mlb.known_teams import known_team
 from niches.mlb.labels import PLAYER_PROP_TYPES, bet_type_label
 from niches.mlb.prop_learner import MLBPropLearner
+from niches.mlb.prop_ticker_patterns import parse_known_prop
 from niches.mlb.ticker_parser import parse_mlb_ticker
 
 log = logging.getLogger(__name__)
@@ -123,10 +124,15 @@ class MLBDiscovery(NicheDiscovery):
             return None
         meta = parse_mlb_ticker(ticker)
         # Team tickers parse deterministically; anything the parser couldn't
-        # classify gets one shot at the self-learning player-prop path (cached
-        # pattern first, LLM at most once per series).
+        # classify gets (1) a deterministic shot for KNOWN prop series prefixes
+        # (zero LLM), then (2) the self-learning player-prop path (cached pattern
+        # first, LLM at most once per series) for unknown series.
         if meta.get("market_type") in (None, "unknown"):
-            prop = self._learn_prop(market)
+            prop = parse_known_prop(market)
+            if prop is None or prop.get("parse_incomplete"):
+                learned = self._learn_prop(market)
+                if learned is not None:
+                    prop = learned
             if prop is not None:
                 meta = prop
         meta["game"] = "MLB"

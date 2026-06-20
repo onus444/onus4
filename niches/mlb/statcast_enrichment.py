@@ -14,6 +14,7 @@ log = logging.getLogger(__name__)
 _LEAGUE_BARREL = 0.085
 _LEAGUE_CSW = 0.28
 _LEAGUE_XWOBA = 0.320
+_LEAGUE_WHIFF = 0.11   # league SwStr% — the K-prop secondary signal
 
 
 def statcast_patch(meta: dict, context: dict) -> dict:
@@ -94,9 +95,14 @@ def _batter_hits_factor(prof: dict) -> float:
 
 def _pitcher_k_factor(prof: dict) -> float:
     csw = prof.get("csw_pct")
-    if csw is None:
-        k = prof.get("k_pct")
-        if k is None:
-            return 1.0
-        return max(0.85, min(1.20, float(k) / 0.22))
-    return max(0.85, min(1.20, float(csw) / _LEAGUE_CSW))
+    if csw is not None:
+        return max(0.85, min(1.20, float(csw) / _LEAGUE_CSW))
+    # Fall back to SwStr% (whiff) — more directly K-predictive than overall K%,
+    # and previously fetched-but-unused here. Then K% as a last resort.
+    whiff = prof.get("whiff_pct")
+    if whiff is not None:
+        return max(0.85, min(1.20, float(whiff) / _LEAGUE_WHIFF))
+    k = prof.get("k_pct")
+    if k is None:
+        return 1.0
+    return max(0.85, min(1.20, float(k) / 0.22))

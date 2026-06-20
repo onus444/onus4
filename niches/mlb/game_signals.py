@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import logging
 
+from config import cfg_get
 from niches.mlb.lineup import fetch_lineup, _lineup_fingerprint
+from niches.mlb.live_state import fetch_live_state, live_state_fingerprint
 from niches.mlb.umpire_factors import fetch_home_plate_umpire
 
 log = logging.getLogger(__name__)
@@ -33,6 +35,14 @@ def compute_fingerprint(game: dict, meta: dict, context: dict) -> dict:
     wx = _weather_sig(meta, context)
     if wx:
         fp["weather"] = wx
+    # In-game state (inning / pitch count bucket / pitching change / score). Only
+    # populated for a LIVE game and only when live re-pricing is enabled — a
+    # pregame prop fingerprints exactly as before. This is what makes a live
+    # K-over re-price when the starter is pulled or nears a pitch limit.
+    if cfg_get(context.get("config"), "mlb_live_reprice_enabled", True):
+        live = live_state_fingerprint(fetch_live_state(pk, context), meta)
+        if live is not None:
+            fp["live_state"] = live
     return fp
 
 
@@ -40,7 +50,8 @@ def fingerprint_changed(old: dict | None, new: dict) -> bool:
     """True when a material field moved. First observation is baseline-only."""
     if not old or not isinstance(old, dict):
         return False
-    keys = ("lineup", "lineup_confirmed", "umpire", "weather", "probable_pitchers")
+    keys = ("lineup", "lineup_confirmed", "umpire", "weather",
+            "probable_pitchers", "live_state")
     for k in keys:
         if old.get(k) != new.get(k):
             return True

@@ -217,6 +217,15 @@ class Niche(abc.ABC):
         integrity rules (e.g. MLB player/team/game alignment)."""
         return []
 
+    def post_settlement_audit(self, market_id: str, outcome_yes: bool,
+                              features: dict) -> None:
+        """Hook fired once a market settles: compare what was priced (the
+        prediction ``features``) against the resolved reality to catch systematic
+        mis-association — e.g. an MLB prop whose subject never appeared in the
+        box score of the game it was tied to. Default: no-op. Best-effort; the
+        settlement path treats any failure as 'no audit'."""
+        return None
+
     # --------------------------------------------------------- market type
     # Sprint 10 §B: each niche classifies its markets into the shared MarketType
     # vocabulary so the prioritizer can prefer the shapes that teach the most per

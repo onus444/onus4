@@ -16,9 +16,11 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+from niches.mlb.game_disambiguation import disambiguate_game
 from niches.mlb.labels import PITCHER_PROP_TYPES
 from niches.mlb.player_knowledge import MLBPlayerKnowledge
 from niches.mlb.player_names import normalize_player_name
+from niches.mlb.roster_context import resolve_team_id
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +33,7 @@ def resolve_prop_game(meta: dict, slate, context: dict):
         return None, {}
     try:
         if meta.get("market_type") in PITCHER_PROP_TYPES:
-            return _resolve_for_pitcher(player, slate)
+            return _resolve_for_pitcher(player, slate, meta)
         return _resolve_for_batter(player, meta, slate, context)
     except Exception:  # noqa: BLE001 — resolution is best-effort
         log.exception("mlb prop_game: resolve failed for %r", player)
@@ -39,9 +41,13 @@ def resolve_prop_game(meta: dict, slate, context: dict):
 
 
 # ------------------------------------------------------------------- pitcher
-def _resolve_for_pitcher(player: str, slate):
-    game = slate.find_game_for_pitcher(player)
+def _resolve_for_pitcher(player: str, slate, meta: dict):
+    candidates = slate.find_games_for_pitcher(player)
+    game, flags = disambiguate_game(candidates, meta)
     if game is None:
+        if flags:
+            log.info("mlb prop_game: ambiguous game for pitcher %r — abstaining",
+                     player)
         return None, {}
     is_home = (normalize_player_name(game.get("probable_pitcher_home") or "")
                == normalize_player_name(player))
@@ -59,9 +65,15 @@ def _resolve_for_pitcher(player: str, slate):
 
 # -------------------------------------------------------------------- batter
 def _resolve_for_batter(player: str, meta: dict, slate, context: dict):
-    team_id = _batter_team_id(player, meta, context)
-    game = slate.find_game_for_team(team_id) if team_id else None
+    team_id = _batter_team_id(player, meta, context, slate)
+    if not team_id:
+        return None, {}
+    candidates = slate.find_games_for_team(team_id)
+    game, flags = disambiguate_game(candidates, meta)
     if game is None:
+        if flags:
+            log.info("mlb prop_game: ambiguous game for batter %r (team %s) — "
+                     "abstaining", player, team_id)
         return None, {}
     is_home = game.get("home_id") == team_id
     opp = slate.opponent_of(game, is_home=is_home)
@@ -84,15 +96,21 @@ def _resolve_for_batter(player: str, meta: dict, slate, context: dict):
     return game, patch
 
 
-def _batter_team_id(player: str, meta: dict, context: dict) -> Optional[int]:
-    """The hitter's team id: a stamped value wins, else the player-knowledge
-    store's remembered team for the name. None when unknown (no game lookup)."""
+def _batter_team_id(player: str, meta: dict, context: dict,
+                    slate=None) -> Optional[int]:
+    """The hitter's team id. A stamped value wins; otherwise roster_context
+    resolves it from today's confirmed lineups (trade-fresh) first and the
+    player-knowledge store only as a fallback. None when unknown (no lookup)."""
     stamped = meta.get("subject_player_team_id")
     if stamped:
         try:
             return int(stamped)
         except (TypeError, ValueError):
             pass
+    # Trade-aware: today's lineup is the authority on which team a player is on.
+    tid = resolve_team_id(player, meta, context, slate)
+    if tid:
+        return tid
     memory = context.get("memory")
     repo = getattr(memory, "mlb_players", None) if memory else None
     if repo is None:
@@ -109,6 +127,19 @@ def _batter_team_id(player: str, meta: dict, context: dict) -> Optional[int]:
 
 def _common_game_patch(game: dict) -> dict:
     patch = {"matched_game_pk": game.get("game_id")}
+    # Stamp BOTH sides' team ids/names so the downstream layers that key off the
+    # home park (weather reprice — game_signals._weather_sig reads
+    # ``home_team_id``) and the board fire instead of silently no-op'ing. Without
+    # this, the weather signal never resolved a stadium and reprice ignored
+    # temperature/wind moves entirely.
+    if game.get("home_id") is not None:
+        patch["home_team_id"] = game.get("home_id")
+    if game.get("away_id") is not None:
+        patch["away_team_id"] = game.get("away_id")
+    if game.get("home_team"):
+        patch["home_team_name"] = game.get("home_team")
+    if game.get("away_team"):
+        patch["away_team_name"] = game.get("away_team")
     if game.get("venue"):
         patch["resolved_venue"] = game.get("venue")
     if game.get("game_datetime"):

@@ -13,6 +13,7 @@ import logging
 import time
 
 from audit.suggestion import Suggestion
+from niches.mlb.discovery_audit import discovery_audit_findings
 from niches.mlb.labels import PLAYER_PROP_TYPES
 
 log = logging.getLogger(__name__)
@@ -40,6 +41,8 @@ def mlb_audit_heuristics(memory, ledger) -> list[Suggestion]:
     findings += _unconfirmed_lineup_high_conf(recent)
     findings += _followed_props_off_slate(followed)
     findings += _validation_flag_patterns(recent)
+    findings += discovery_audit_findings(memory)
+    findings += _settlement_misassociation(memory)
     return findings
 
 
@@ -190,6 +193,44 @@ def _followed_props_off_slate(followed: list[dict]) -> list[Suggestion]:
         suggested_action=(
             "Unfollow or re-resolve via prop_game; verify ticker game_date."),
         affected_niche="mlb", affected_module="niches/mlb/prop_game.py")]
+
+
+def _settlement_misassociation(memory) -> list[Suggestion]:
+    """Surface accumulated post-settlement mis-associations (a settled prop whose
+    subject never appeared in the matched game's box score). Reads the bounded
+    log ``settlement_audit`` persisted in system_state — no box-score I/O here."""
+    if memory is None:
+        return []
+    try:
+        from niches.mlb.settlement_audit import STATE_KEY
+        state = memory.system.get_system_state(STATE_KEY) or {}
+    except Exception:  # noqa: BLE001
+        return []
+    findings = [f for f in (state.get("findings") or []) if isinstance(f, dict)]
+    if len(findings) < 2:
+        return []
+    by_issue: dict[str, list[str]] = {}
+    for f in findings:
+        by_issue.setdefault(str(f.get("issue")), []).append(f.get("market_id"))
+    markets = [m for f in findings for m in [f.get("market_id")] if m]
+    issues = ", ".join(f"{k}×{len(v)}" for k, v in by_issue.items())
+    return [Suggestion.create(
+        category="code", severity=5,
+        title="Settled MLB props mis-associated to game/player",
+        description=(
+            f"{len(findings)} settled props failed the post-settlement box-score "
+            f"check ({issues}) — the subject wasn't in the matched game's box "
+            "score, or the prop settled with no resolved game/player. The model "
+            "priced these on the wrong game or wrong player; resolution "
+            "(prop_game/game_disambiguation) needs review."),
+        evidence_markets=[m for m in markets[:15] if m],
+        evidence_summary=f"{len(findings)} settlement mis-associations: {issues}",
+        suggested_action=(
+            "Review game_disambiguation abstention and roster_context team "
+            "resolution for the cited markets; clear settlement_audit state "
+            "after the fix."),
+        affected_niche="mlb",
+        affected_module="niches/mlb/settlement_audit.py")]
 
 
 def _validation_flag_patterns(recent: list[dict]) -> list[Suggestion]:

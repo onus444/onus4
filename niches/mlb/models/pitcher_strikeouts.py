@@ -23,6 +23,7 @@ from niches.mlb.matchup_history import record_prop_outcome
 from niches.mlb.models.player_home_run import _consensus_blend
 from niches.mlb.models.poisson import poisson_over
 from niches.mlb.player_knowledge import MLBPlayerKnowledge
+from niches.mlb.calibration import blend_weight_for
 from niches.mlb.rolling_form import blend_rate
 
 log = logging.getLogger(__name__)
@@ -75,12 +76,13 @@ class MLBPitcherStrikeoutsModel(QuantModel):
                      market.market_id, pitcher)
             return None
 
-        w_roll = cfg_get(context.get("config"), "mlb_rolling_blend_weight", 0.35)
+        w_roll = blend_weight_for(context, self.market_type)
         if metadata.get("rolling_k9") is not None:
             k9 = blend_rate(k9, metadata.get("rolling_k9"), w_roll)
 
         statcast_k = metadata.get("statcast_k_factor") or 1.0
-        k9 = float(k9) * float(statcast_k)
+        pitch_mix_k = float(metadata.get("pitch_mix_k_factor") or 1.0)
+        k9 = float(k9) * float(statcast_k) * pitch_mix_k
 
         expected_ip = _expected_ip(metadata, ip_per_start)
         opp_factor = _opponent_factor(metadata)
@@ -111,6 +113,7 @@ class MLBPitcherStrikeoutsModel(QuantModel):
                 "consensus": consensus_info is not None,
                 "umpire": ump_factor != 1.0,
                 "statcast": statcast_k != 1.0,
+                "pitch_mix": pitch_mix_k != 1.0,
                 "rolling_form": metadata.get("rolling_k9") is not None,
             },
             historical_brier=brier, settled_sample_size=n)
@@ -132,6 +135,7 @@ class MLBPitcherStrikeoutsModel(QuantModel):
                 "opp_factor": round(opp_factor, 3),
                 "umpire_k_factor": round(ump_factor, 3),
                 "statcast_k_factor": round(statcast_k, 3),
+                "pitch_mix_k_factor": round(pitch_mix_k, 3),
                 "rolling_k9": metadata.get("rolling_k9"),
                 "home_plate_umpire": metadata.get("home_plate_umpire"),
                 "lineup_confirmed": metadata.get("lineup_confirmed"),

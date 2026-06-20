@@ -48,6 +48,15 @@ def build_validation_patch(game: dict | None, meta: dict, slate) -> dict:
         "matched_game_pk": pk,
         "subject_player_id": meta.get("subject_player_id"),
         "subject_player_team_id": meta.get("subject_player_team_id"),
+        # Carry the resolved game association so the stamp is self-contained for
+        # the auditor (off-slate detection) and so the orchestrator can persist
+        # it back onto followed-market metadata (the reprice loop reads
+        # home_team_id for weather, matched_game_pk for the game lookup).
+        "home_team_id": meta.get("home_team_id"),
+        "away_team_id": meta.get("away_team_id"),
+        "opponent_team_id": meta.get("opponent_team_id"),
+        "game_datetime": meta.get("game_datetime")
+        or meta.get("resolved_game_datetime"),
         "game_state_at_predict": _game_state(game, slate),
         "lineup_confirmed": meta.get("lineup_confirmed"),
         "enrichment_present": present,

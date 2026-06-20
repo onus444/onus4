@@ -355,6 +355,80 @@ class PyBaseballSource(DataSource):
 
         return self._disk_cached(key, self._ttl_player, _produce) or {}
 
+    def _arsenal_records(self, season: int) -> list[dict]:
+        """Every pitcher's per-pitch-type Statcast arsenal row for a season,
+        cached once (the leaderboard is identical across players). Degrades to []
+        when the pybaseball arsenal function is absent in this version."""
+        def _produce() -> list[dict]:
+            df = (self._call("statcast_pitcher_arsenal_stats", season)
+                  or self._call("statcast_pitcher_pitch_arsenal", season))
+            return self._df_records(df) or []
+
+        return self._disk_cached(f"arsenal:{season}", self._ttl_player,
+                                 _produce) or []
+
+    def get_pitcher_arsenal(self, player_name: str,
+                            season: int | None = None) -> dict:
+        """A pitcher's arsenal as ``{pitch_type: {usage, whiff_pct, k_pct}}``,
+        or ``{}`` when unavailable (library/function/season missing, or no row
+        matched). Dumb pipe — the pitch_mix module does the matchup math. Usage
+        and whiff are fractions in [0,1]."""
+        if not player_name:
+            return {}
+        season = season or self._current_season()
+        recs = self._arsenal_records(season)
+        if not recs:
+            return {}
+        want = _norm_name(player_name)
+        out: dict = {}
+        for r in recs:
+            if _arsenal_norm_name(r) != want:
+                continue
+            pt = r.get("pitch_type") or r.get("pitch_name")
+            if not pt:
+                continue
+            out[str(pt)] = {
+                "usage": _pct(r.get("pitch_usage") or r.get("pitch_usage_pct")
+                              or r.get("usage")),
+                "whiff_pct": _pct(r.get("whiff_percent") or r.get("whiff_pct")),
+                "k_pct": _pct(r.get("k_percent") or r.get("k_pct")),
+            }
+        return out
+
+    def get_batter_pitch_type_rates(self, player_name: str,
+                                    season: int | None = None) -> dict:
+        """A hitter's per-pitch-type performance as ``{pitch_type: {whiff_pct,
+        run_value}}``, or ``{}`` when unavailable. Best-effort — the underlying
+        ``statcast_batter_*`` arsenal function is not in every pybaseball
+        version, so this degrades cleanly and the pitch_mix layer falls back."""
+        if not player_name:
+            return {}
+        season = season or self._current_season()
+
+        def _produce() -> list[dict]:
+            df = (self._call("statcast_batter_pitch_arsenal", season)
+                  or self._call("statcast_batter_arsenal_stats", season))
+            return self._df_records(df) or []
+
+        recs = self._disk_cached(f"batter_arsenal:{season}", self._ttl_player,
+                                 _produce) or []
+        if not recs:
+            return {}
+        want = _norm_name(player_name)
+        out: dict = {}
+        for r in recs:
+            if _arsenal_norm_name(r) != want:
+                continue
+            pt = r.get("pitch_type") or r.get("pitch_name")
+            if not pt:
+                continue
+            out[str(pt)] = {
+                "whiff_pct": _pct(r.get("whiff_percent") or r.get("whiff_pct")),
+                "run_value": _to_float(r.get("run_value")
+                                       or r.get("run_value_per_100")),
+            }
+        return out
+
     # ------------------------------------------------------- DataSource ABC
     def fetch(self, query: dict) -> Any:
         """Generic get() entry (used by the AI's fetch_data tool). Routes each
@@ -488,6 +562,18 @@ def _norm_name(name: str) -> str:
                       for c in ascii_name.lower())
     parts = [p for p in cleaned.split() if p and p not in _NAME_SUFFIXES]
     return " ".join(parts)
+
+
+def _arsenal_norm_name(row: dict) -> str:
+    """Folded name for a Statcast arsenal row, which labels players as
+    ``player_name`` in 'Last, First' order — flipped to 'First Last' so it
+    matches the schedule's display-name form."""
+    raw = row.get("player_name") or row.get("Name") or row.get("name") or ""
+    raw = str(raw)
+    if "," in raw:
+        last, _, first = raw.partition(",")
+        raw = f"{first.strip()} {last.strip()}"
+    return _norm_name(raw)
 
 
 def _initial_last_key(norm_name: str) -> str:

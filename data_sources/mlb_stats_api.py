@@ -175,6 +175,60 @@ def _team_lineup_side(side: dict) -> dict:
     return {"batting_order": order, "pitcher_id": pitcher_id}
 
 
+def _parse_live_state(raw: dict, game_pk: int) -> Optional[dict]:
+    """Extract live in-game state from a full game-feed payload, or None.
+
+    Tolerant of the feed's nested shape (``gameData.status`` +
+    ``liveData.linescore`` + ``liveData.boxscore``). Returns the compact dict the
+    niche's re-price layer fingerprints."""
+    if not isinstance(raw, dict):
+        return None
+    game_data = raw.get("gameData") or {}
+    live_data = raw.get("liveData") or {}
+    status = game_data.get("status") or {}
+    abstract = str(status.get("abstractGameState") or "").lower()
+    detailed = status.get("detailedState") or status.get("abstractGameState")
+    linescore = live_data.get("linescore") or {}
+    teams = linescore.get("teams") or {}
+    defense = linescore.get("defense") or {}
+    pitcher = defense.get("pitcher") or {}
+    current_pitcher_id = pitcher.get("id")
+    pitch_count = _current_pitcher_pitches(live_data, current_pitcher_id)
+    is_live = abstract == "live"
+    return {
+        "game_pk": game_pk,
+        "status": detailed,
+        "abstract_state": abstract,
+        "inning": _to_int(linescore.get("currentInning")),
+        "inning_state": linescore.get("inningState"),
+        "outs": _to_int(linescore.get("outs")),
+        "home_score": _to_int((teams.get("home") or {}).get("runs")),
+        "away_score": _to_int((teams.get("away") or {}).get("runs")),
+        "current_pitcher_id": _to_int(current_pitcher_id),
+        "current_pitcher_pitches": pitch_count,
+        "is_live": is_live,
+    }
+
+
+def _current_pitcher_pitches(live_data: dict, pitcher_id) -> Optional[int]:
+    """The active pitcher's pitch count from the boxscore pitching line, or None."""
+    if not pitcher_id:
+        return None
+    box = live_data.get("boxscore") or {}
+    teams = box.get("teams") or {}
+    for side in ("home", "away"):
+        players = (teams.get(side) or {}).get("players") or {}
+        entry = players.get(f"ID{pitcher_id}") or players.get(str(pitcher_id))
+        if not isinstance(entry, dict):
+            continue
+        pitching = (entry.get("stats") or {}).get("pitching") or {}
+        pitches = pitching.get("numberOfPitches") or pitching.get("pitchesThrown")
+        val = _to_int(pitches)
+        if val is not None:
+            return val
+    return None
+
+
 class MLBStatsAPISource(DataSource):
     """The MLB Stats API as an onus4 data source."""
 
@@ -258,6 +312,11 @@ class MLBStatsAPISource(DataSource):
             "probable_pitcher_home_id": g.get("home_probable_pitcher_id"),
             "probable_pitcher_away_id": g.get("away_probable_pitcher_id"),
             "venue": g.get("venue_name"),
+            # Doubleheader disambiguation: game_num is 1 or 2 on a split/double
+            # header day (else 1), doubleheader is 'N'/'S'/'Y'. Carried through so
+            # game_disambiguation can pick the RIGHT game of a same-teams DH.
+            "game_num": g.get("game_num"),
+            "doubleheader": g.get("doubleheader"),
             "fetched_at": now,
         }
 
@@ -664,6 +723,28 @@ class MLBStatsAPISource(DataSource):
             return parsed
 
         return self._cached(("lineup", int(game_pk)), _produce, ttl)
+
+    def get_game_live_state(self, game_pk: int) -> Optional[dict]:
+        """Live in-game state for a game, or None when it isn't live / available.
+
+        Returns ``{status, abstract_state, inning, inning_state, outs,
+        home_score, away_score, current_pitcher_id, current_pitcher_pitches,
+        is_live}`` parsed from the official live feed. A dumb pipe — no
+        prediction logic. Cached very briefly (live state moves pitch to pitch);
+        the niche's live_state layer turns this into a re-price fingerprint."""
+        if not game_pk or statsapi is None:
+            return None
+        ttl = cfg_get(self.config, "mlb_live_state_cache_seconds", 45)
+
+        def _produce() -> Optional[dict]:
+            try:
+                raw = statsapi.get("game", {"gamePk": int(game_pk)})
+            except Exception as exc:  # noqa: BLE001
+                log.info("mlb: live feed %s failed: %s", game_pk, exc)
+                return None
+            return _parse_live_state(raw, int(game_pk))
+
+        return self._cached(("live_state", int(game_pk)), _produce, ttl)
 
     def get_game_officials(self, game_pk: int) -> list[dict]:
         """Home-plate and base umpires when the game feed exposes them.

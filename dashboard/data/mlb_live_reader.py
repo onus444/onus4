@@ -16,7 +16,7 @@ import time
 from dashboard.data import activity_reader as act
 from dashboard.data import ledger_reader as led
 from dashboard.data import memory_reader as mem
-from niches.mlb.board_intel import enrichment_bullets_from_features
+from dashboard.data.mlb_board_format import enrichment_bullets_from_features
 
 _BOARD_KEY = "mlb_live_board"
 

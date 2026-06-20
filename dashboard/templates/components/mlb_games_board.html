@@ -64,6 +64,14 @@
             {% if p.validation_ok is false %} · <span style="color:var(--warn);">validation flags</span>{% endif %}
           </div>
         </div>
+        {% if p.get('net_edge') is not none %}
+        <div style="margin-top:.3rem; font-size:.85rem;">
+          {% if p.get('model_prob') is not none %}<span class="muted-note">model {{ p.model_prob | pct }}</span>{% endif %}
+          {% if p.get('implied_prob') is not none %}<span class="muted-note"> · market {{ p.implied_prob | pct }}</span>{% endif %}
+          · <span style="font-weight:600; color:{{ 'var(--good)' if p.net_edge > 0 else 'var(--warn)' }};">
+            edge {{ "%+.1f"|format(p.net_edge * 100) }}%</span>
+        </div>
+        {% endif %}
         {% if p.summary %}
           <div class="reasoning-summary" style="margin-top:.35rem; font-size:.9rem;">{{ p.summary }}</div>
         {% endif %}

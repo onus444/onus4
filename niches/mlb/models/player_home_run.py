@@ -23,6 +23,7 @@ from niches.base import QuantModel
 from niches.mlb.matchup_history import blend as blend_matchup
 from niches.mlb.matchup_history import record_prop_outcome
 from niches.mlb.player_knowledge import MLBPlayerKnowledge
+from niches.mlb.calibration import blend_weight_for
 from niches.mlb.rolling_form import blend_rate
 
 log = logging.getLogger(__name__)
@@ -70,7 +71,7 @@ class MLBPlayerHomeRunModel(QuantModel):
                      market.market_id, player)
             return None
 
-        w_roll = cfg_get(context.get("config"), "mlb_rolling_blend_weight", 0.35)
+        w_roll = blend_weight_for(context, self.market_type)
         if metadata.get("rolling_hr_rate") is not None:
             hr_rate = blend_rate(hr_rate, metadata.get("rolling_hr_rate"), w_roll)
 
@@ -79,8 +80,9 @@ class MLBPlayerHomeRunModel(QuantModel):
         platoon = float(metadata.get("platoon_factor") or 1.0)
         park_factor = _park_factor(metadata)
         statcast_hr = float(metadata.get("statcast_hr_factor") or 1.0)
+        pitch_mix_hr = float(metadata.get("pitch_mix_hr_factor") or 1.0)
         lam = max(1e-4, pa * hr_rate * pitcher_factor * platoon
-                  * park_factor * statcast_hr)
+                  * park_factor * statcast_hr * pitch_mix_hr)
         prob = 1.0 - math.exp(-lam)
 
         consensus_info = _consensus_blend(context, player, "player_home_run")
@@ -102,6 +104,7 @@ class MLBPlayerHomeRunModel(QuantModel):
                 "consensus": consensus_info is not None,
                 "platoon": platoon != 1.0,
                 "statcast": statcast_hr != 1.0,
+                "pitch_mix": pitch_mix_hr != 1.0,
                 "lineup_pa": metadata.get("lineup_slot_pa") is not None,
                 "rolling_form": metadata.get("rolling_hr_rate") is not None,
             },
@@ -123,6 +126,7 @@ class MLBPlayerHomeRunModel(QuantModel):
                 "platoon_factor": round(platoon, 3),
                 "park_factor": round(park_factor, 3),
                 "statcast_hr_factor": round(statcast_hr, 3),
+                "pitch_mix_hr_factor": round(pitch_mix_hr, 3),
                 "expected_hr": round(lam, 4),
                 "consensus_prob": (consensus_info["prob"]
                                    if consensus_info else None),

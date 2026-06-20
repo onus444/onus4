@@ -20,6 +20,7 @@ import logging
 import time
 
 from niches.mlb.board_intel import game_intel_bullets, prop_opportunity_line
+from niches.mlb.edge_display import compute_edge
 from niches.mlb.labels import PLAYER_PROP_TYPES, bet_type_label
 from niches.mlb.prop_game import resolve_prop_game
 from niches.mlb.slate import FINAL, LIVE, PREGAME, SCHEDULED
@@ -118,11 +119,16 @@ def _prop_view(market: dict, meta: dict, memory) -> dict:
     """The operator-facing prop card: who, what prop + line, and the system's
     standing recommendation (side / probability / confidence)."""
     dec = None
+    prices = None
     if memory is not None:
         try:
             dec = memory.decisions.get_latest_decision(market.get("market_id"))
         except Exception:  # noqa: BLE001 — decision is optional context
             dec = None
+        try:
+            prices = memory.get_latest_prediction(market.get("market_id"))
+        except Exception:  # noqa: BLE001 — edge display is optional context
+            prices = None
     dec = dec or {}
     direction = dec.get("direction")
     dir_up = str(direction or "").upper()
@@ -147,6 +153,21 @@ def _prop_view(market: dict, meta: dict, memory) -> dict:
         "actionable": actionable,
         "matched_game_pk": meta.get("matched_game_pk"),
     }
+    # Edge vs the market line: implied prob from the last recorded price, model
+    # prob from the decision, net edge on the chosen side. Operator sees WHY it's
+    # bettable. Absent prices simply omit the edge fields.
+    model_prob = dec.get("probability")
+    implied = (prices or {}).get("implied_prob")
+    edge = compute_edge(model_prob, implied, direction) if implied is not None \
+        else {}
+    if edge:
+        view["implied_prob"] = edge["implied_prob"]
+        view["net_edge"] = edge["net_edge"]
+        view["edge_bps"] = edge["edge_bps"]
+    elif (prices or {}).get("net_edge") is not None:
+        # Fall back to the edge the engine recorded at decision time.
+        view["net_edge"] = round(float(prices["net_edge"]), 4)
+        view["edge_bps"] = int(round(float(prices["net_edge"]) * 10000))
     if actionable:
         view["opportunity"] = prop_opportunity_line(view)
     return view

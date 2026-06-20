@@ -13,6 +13,7 @@ import time
 from config import cfg_get
 from niches.mlb.game_signals import compute_fingerprint, fingerprint_changed
 from niches.mlb.labels import PLAYER_PROP_TYPES
+from niches.mlb.prop_game import resolve_prop_game
 
 log = logging.getLogger(__name__)
 
@@ -40,9 +41,20 @@ def check_and_queue_repredicts(memory, slate, followed_markets, context,
         if meta.get("market_type") not in PLAYER_PROP_TYPES:
             continue
         pk = meta.get("matched_game_pk")
-        if pk is None:
-            continue
-        game = games_by_pk.get(pk) or {"game_id": pk}
+        game = games_by_pk.get(pk) if pk is not None else None
+        if game is None:
+            # No persisted (or no longer matching) game — re-resolve from the
+            # slate so a prop discovered before its game posted, or one whose
+            # metadata never persisted, still gets a live fingerprint instead of
+            # being silently skipped every cycle.
+            game = _reresolve_game(meta, slate, context)
+            if game is None:
+                continue
+            pk = game.get("game_id")
+            if pk is None:
+                continue
+        elif not isinstance(game, dict):
+            game = {"game_id": pk}
         fp = compute_fingerprint(game, meta, context)
         old = stored.get(str(pk))
         if fingerprint_changed(old, fp):
@@ -65,3 +77,16 @@ def check_and_queue_repredicts(memory, slate, followed_markets, context,
     except Exception:  # noqa: BLE001
         log.exception("mlb reprice: failed to persist signals")
     return queued
+
+
+def _reresolve_game(meta: dict, slate, context: dict):
+    """Best-effort fresh game resolution for a followed prop whose
+    matched_game_pk isn't on (or no longer matches) today's slate. None when it
+    can't be associated (off-slate / ambiguous DH) — never raises."""
+    if slate is None:
+        return None
+    try:
+        game, _patch = resolve_prop_game(meta, slate, context or {})
+    except Exception:  # noqa: BLE001 — re-resolution is best-effort
+        return None
+    return game

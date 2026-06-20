@@ -283,6 +283,21 @@ class GlobalConfig:
         # Game-time re-price: when lineup/scratch/weather/umpire fingerprint
         # changes materially, followed props for that game get re-predicted.
         self.mlb_game_signal_reprice_enabled = True
+        # In-game (live) re-price: fold inning / starter pitch-count bucket /
+        # pitching-change / score into the re-price fingerprint while a game is
+        # LIVE (high ROI for K-overs — a quick hook kills further strikeouts).
+        self.mlb_live_reprice_enabled = True
+        self.mlb_live_state_cache_seconds = 45   # live feed moves pitch to pitch
+        # Pitch-mix enrichment (pybaseball arsenal vs batter whiff/chase proxy).
+        self.mlb_pitch_mix_enabled = True
+        # Per-prop-type calibration: minimum settled sample before a learned
+        # blend weight overrides the static mlb_rolling_blend_weight default.
+        self.mlb_calibration_min_sample = 20
+        # Operator pins for the per-prop-type rolling-blend weight (None = let
+        # calibration learn it from settlements / fall back to the default).
+        self.mlb_blend_weight_strikeouts = None
+        self.mlb_blend_weight_hr = None
+        self.mlb_blend_weight_hits = None
 
         # ------------------------------------------------------------------
         # Multi-source enrichment (Sprint 14 — all keyless, no signup).
