@@ -34,6 +34,21 @@ def test_known_prefix_strikeouts_with_line():
     assert meta["threshold_mode"] == "at_least"
 
 
+def test_prop_ticker_parses_game_context():
+    # The daily ticker encodes date + UTC start + both teams + the subject's
+    # side, so the game resolves before lineups post (fixes DH abstaining).
+    meta = parse_known_prop({
+        "ticker": "KXMLBHRR-26JUN201915CLEHOU-HOUYDIAZ21-5",
+        "series_ticker": "KXMLBHRR", "subtitle": "Yainer Diaz: 5+"})
+    assert meta["game_date"] == "2026-06-20"
+    assert meta["game_time_utc"] == "1915"
+    assert meta["home_team"] == "HOU"
+    assert meta["away_team"] == "CLE"
+    assert meta["subject_team"] == "HOU"
+    assert meta["opponent_team"] == "CLE"
+    assert meta["is_home"] is True
+
+
 def test_known_prefix_total_bases_and_hrr():
     tb = parse_known_prop({"series_ticker": "KXMLBTB",
                            "subtitle": "Esteury Ruiz: 4+"})

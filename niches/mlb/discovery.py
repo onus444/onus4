@@ -135,19 +135,19 @@ class MLBDiscovery(NicheDiscovery):
         ticker = market.get("ticker") or market.get("market_id") or ""
         if not ticker:
             return None
-        meta = parse_mlb_ticker(ticker)
-        # Team tickers parse deterministically; anything the parser couldn't
-        # classify gets (1) a deterministic shot for KNOWN prop series prefixes
-        # (zero LLM), then (2) the self-learning player-prop path (cached pattern
-        # first, LLM at most once per series) for unknown series.
-        if meta.get("market_type") in (None, "unknown"):
-            prop = parse_known_prop(market)
-            if prop is None or prop.get("parse_incomplete"):
+        # Known PLAYER-PROP series parse deterministically with zero LLM and are
+        # tried FIRST — so a prop ticker never hits the team/game parser (which
+        # would log a noisy 'unknown series prefix' for every one of the ~2000
+        # daily prop markets). Only a non-prop ticker falls through to
+        # parse_mlb_ticker, then to the self-learning path for an unknown series.
+        prop = parse_known_prop(market)
+        if prop is not None and not prop.get("parse_incomplete"):
+            meta = prop
+        else:
+            meta = parse_mlb_ticker(ticker)
+            if meta.get("market_type") in (None, "unknown"):
                 learned = self._learn_prop(market)
-                if learned is not None:
-                    prop = learned
-            if prop is not None:
-                meta = prop
+                meta = learned or prop or meta
         meta["game"] = "MLB"
         return self._enrich(meta)
 

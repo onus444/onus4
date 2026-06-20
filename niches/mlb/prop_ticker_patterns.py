@@ -27,6 +27,7 @@ import re
 from typing import Optional
 
 from niches.mlb.prop_interpreter import field_value
+from niches.mlb.ticker_parser import parse_prop_ticker_context
 
 # Series prefix -> modeled market_type. Confirmed from the live Kalshi catalog.
 # The historic single-letter-different guesses (KXMLBHITS / KXMLBSO) are kept as
@@ -78,6 +79,13 @@ def parse_known_prop(market: dict) -> Optional[dict]:
         "matched_by": "deterministic_prop",
         "series": prefix,
     }
+    # Game context straight from the ticker (date, UTC start, both teams, which
+    # side the player is on) — resolves the exact game + doubleheader before
+    # lineups post, so prop_game / game_disambiguation never abstain for lack of
+    # a date. Team short codes are resolved to ids downstream by discovery._enrich.
+    ticker = market.get("ticker") or market.get("market_id") or ""
+    meta.update(parse_prop_ticker_context(ticker))
+
     missing: list[str] = []
     if player:
         meta["subject_player"] = player

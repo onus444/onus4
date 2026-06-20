@@ -101,7 +101,10 @@ def _batter_team_id(player: str, meta: dict, context: dict,
     """The hitter's team id. A stamped value wins; otherwise roster_context
     resolves it from today's confirmed lineups (trade-fresh) first and the
     player-knowledge store only as a fallback. None when unknown (no lookup)."""
-    stamped = meta.get("subject_player_team_id")
+    # A stamped subject-player team wins; the ticker-derived subject_team_id
+    # (resolved from the prop ticker's own short code) is the next authority —
+    # both let us find the game without a lineup or stats lookup.
+    stamped = meta.get("subject_player_team_id") or meta.get("subject_team_id")
     if stamped:
         try:
             return int(stamped)

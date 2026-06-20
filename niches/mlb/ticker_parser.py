@@ -84,9 +84,57 @@ def _split_teams(teams: str) -> tuple[str, str] | None:
 
 
 def _unknown(ticker: str, reason: str) -> dict:
-    log.info("mlb ticker parse failed: %s (%s)", ticker, reason)
+    log.debug("mlb ticker parse failed: %s (%s)", ticker, reason)
     return {"market_type": "unknown", "matched_by": "no_match",
             "parse_error": reason, "ticker": ticker}
+
+
+# Player-prop event segment: ``26JUN201915CLEHOU`` = date + optional 4-digit UTC
+# start + concatenated away/home short codes. The middle segment of a daily
+# prop ticker (KXMLBHRR-26JUN201915CLEHOU-HOUYDIAZ21-5).
+_PROP_EVENT = re.compile(
+    r"^(?P<date>\d{2}[A-Z]{3}\d{2})(?P<time>\d{4})?(?P<teams>[A-Z]+)$")
+
+
+def parse_prop_ticker_context(ticker: str) -> dict:
+    """Game context for a single-game PLAYER-PROP ticker, parsed straight from
+    the ticker string — ``{game_date, game_time_utc, away_team, home_team,
+    subject_team, opponent_team, is_home}`` (short codes; team ids are resolved
+    downstream by discovery._enrich). ``{}`` when the ticker isn't a dated
+    single-game prop. Pure string work; never raises.
+
+    This is what lets the prop pipeline pin the EXACT game (and the right side of
+    a doubleheader) before lineups post: the ticker already names the date, the
+    UTC start, both teams, and — via the market segment's leading short code —
+    which side the prop's player is on."""
+    parts = (ticker or "").split("-")
+    if len(parts) < 2:
+        return {}
+    m = _PROP_EVENT.match(parts[1])
+    if not m:
+        return {}
+    teams = _split_teams(m.group("teams"))
+    if teams is None:
+        return {}
+    away, home = teams
+    out: dict = {
+        "away_team": away,
+        "home_team": home,
+        "game_date": _parse_date(m.group("date")),
+        "game_time_utc": m.group("time"),
+    }
+    # The market segment (parts[2], e.g. 'HOUYDIAZ21') leads with the subject's
+    # own team short code, so we know which side — and the opponent — without a
+    # lineup or a stats lookup.
+    if len(parts) >= 3:
+        seg = parts[2]
+        subject = home if seg.startswith(home) else (
+            away if seg.startswith(away) else None)
+        if subject:
+            out["subject_team"] = subject
+            out["opponent_team"] = away if subject == home else home
+            out["is_home"] = subject == home
+    return {k: v for k, v in out.items() if v is not None}
 
 
 def parse_mlb_ticker(ticker: str) -> dict:
