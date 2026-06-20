@@ -613,6 +613,10 @@ class MLBStatsAPISource(DataSource):
                 "OBP": _to_float(stats.get("obp")),
                 "SLG": _to_float(stats.get("slg")),
                 "TB": _to_int(stats.get("totalBases")),
+                # Runs and RBIs feed the total-bases and hits+runs+RBIs prop
+                # models (KXMLBTB / KXMLBHRR). None when the line is missing.
+                "R": _to_int(stats.get("runs")),
+                "RBI": _to_int(stats.get("rbi")),
             }
 
         return self._cached(("batter_stats", player_id, season), _produce,

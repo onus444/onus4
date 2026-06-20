@@ -29,3 +29,27 @@ def poisson_at_least_one(lam: float) -> float:
     """P(X >= 1) for X ~ Poisson(lam) — the yes/no event probability (e.g. a
     batter records at least one home run)."""
     return 1.0 - math.exp(-max(0.0, float(lam)))
+
+
+def poisson_at_least(lam: float, n: int) -> float:
+    """P(X >= n) for X ~ Poisson(lam). Kalshi quotes its daily player props as
+    ``Player: N+`` — an integer 'at least N', NOT 'over a line'. P(X >= N) is
+    P(X > N-1), so this is ``poisson_over(lam, N-1)``. n<=0 is the certain event."""
+    if n <= 0:
+        return 1.0
+    return poisson_over(lam, int(n) - 1)
+
+
+def prob_for_threshold(lam: float, threshold: float,
+                       mode: str = "over") -> float:
+    """YES probability for a count prop, honoring how the market is quoted.
+
+    ``mode='over'``     -> P(X > floor(threshold)); a half-line like 2.5 settles
+                           YES on 3+ (the sportsbook over/under convention).
+    ``mode='at_least'`` -> P(X >= round(threshold)); the Kalshi ``N+`` convention.
+
+    One seam so every count model (strikeouts, hits, total bases, H+R+RBI) shares
+    the same, tested threshold semantics instead of each re-deriving the tail."""
+    if str(mode) == "at_least":
+        return poisson_at_least(lam, int(round(float(threshold))))
+    return poisson_over(lam, float(threshold))

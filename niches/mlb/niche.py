@@ -33,7 +33,9 @@ from niches.mlb.discovery import MLBDiscovery
 from niches.mlb.live_board import build_live_board
 from niches.mlb.models.pitcher_strikeouts import MLBPitcherStrikeoutsModel
 from niches.mlb.models.player_hits import MLBPlayerHitsModel
+from niches.mlb.models.player_hits_runs_rbis import MLBPlayerHitsRunsRBIsModel
 from niches.mlb.models.player_home_run import MLBPlayerHomeRunModel
+from niches.mlb.models.player_total_bases import MLBPlayerTotalBasesModel
 from niches.mlb.research_tools import MLBResearchTools
 from niches.mlb.researcher_prompt import MLB_RESEARCHER_SYSTEM_PROMPT
 from niches.mlb.settlement_audit import run_settlement_audit
@@ -45,12 +47,13 @@ from venues.base import Market
 log = logging.getLogger(__name__)
 
 MLB_SCOPE = (
-    "Major League Baseball single-game PLAYER PROP outcomes only: a pitcher's "
-    "strikeouts over/under a line, a batter's hits over/under a line, and "
-    "whether a batter hits a home run (yes/no). Excludes game/series/match "
-    "winners, total-runs and other team markets, season awards, all other "
-    "sports and leagues (NFL, NBA, NHL, soccer), and other baseball leagues "
-    "(NPB, KBO, college)."
+    "Major League Baseball single-game PLAYER PROP outcomes only, quoted as "
+    "'at least N' (Kalshi 'N+'): a starting pitcher's strikeouts, a batter's "
+    "hits, a batter's home runs, a batter's total bases, and a batter's "
+    "hits+runs+RBIs. Excludes game/series/match winners, run totals, spreads, "
+    "first-5-innings and other team markets, season-long leader/award/futures "
+    "markets, all other sports and leagues (NFL, NBA, NHL, soccer), and other "
+    "baseball leagues (NPB, KBO, college)."
 )
 
 # market_type (from the ticker parser / prop learner) → registered model key.
@@ -60,6 +63,8 @@ _TYPE_TO_MODEL = {
     "player_home_run": "player_home_run",
     "player_hits": "player_hits",
     "player_strikeouts": "player_strikeouts",
+    "player_total_bases": "player_total_bases",
+    "player_hits_runs_rbis": "player_hits_runs_rbis",
 }
 
 # Every modeled market names a single player; game association is best-effort.
@@ -83,6 +88,8 @@ class MLBNiche(Niche):
             "player_home_run": MLBPlayerHomeRunModel(),
             "player_hits": MLBPlayerHitsModel(),
             "player_strikeouts": MLBPitcherStrikeoutsModel(),
+            "player_total_bases": MLBPlayerTotalBasesModel(),
+            "player_hits_runs_rbis": MLBPlayerHitsRunsRBIsModel(),
         }
         self._team_resolver: MLBTeamResolver | None = None
         self._discovery = MLBDiscovery()

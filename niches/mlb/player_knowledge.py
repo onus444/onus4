@@ -172,6 +172,36 @@ class MLBPlayerKnowledge:
         return (_rate(raw.get("HR"), raw.get("PA")),
                 _rate(raw.get("H"), raw.get("PA")), resolved_id)
 
+    def batter_counting_profile(self, name, mlb_id=None, team_id=None,
+                                season=None):
+        """``(tb_per_pa, hrr_per_pa, pa, resolved_id)`` for a hitter — the
+        per-plate-appearance rates the total-bases (TB) and hits+runs+RBIs
+        (H+R+RBI) prop models turn into an expected count. Reads the live
+        id-keyed season line (source-cached ~1h); no new persistence, mirroring
+        ``pitcher_strikeout_profile`` (these derive from the same batting line
+        ``batter_rates`` already reads). ``None`` rates when the line can't be
+        resolved, so the model abstains rather than guess."""
+        resolved_id = self.resolve_id(name, mlb_id, team_id, position=None)
+        if resolved_id is None or self._api is None or not hasattr(
+                self._api, "get_batter_season_stats"):
+            return None, None, None, resolved_id
+        try:
+            raw = self._api.get_batter_season_stats(resolved_id, season)
+        except Exception as exc:  # noqa: BLE001 — degrade to no profile
+            log.info("mlb_player_knowledge: batter counting id=%s failed: %s",
+                     resolved_id, exc)
+            raw = None
+        if not isinstance(raw, dict) or not raw or not raw.get("PA"):
+            return None, None, None, resolved_id
+        pa = raw.get("PA")
+        tb_per_pa = _rate(raw.get("TB"), pa)
+        h, r, rbi = raw.get("H"), raw.get("R"), raw.get("RBI")
+        hrr = None
+        if any(v is not None for v in (h, r, rbi)):
+            hrr = (h or 0) + (r or 0) + (rbi or 0)
+        hrr_per_pa = _rate(hrr, pa) if hrr is not None else None
+        return tb_per_pa, hrr_per_pa, pa, resolved_id
+
     # ------------------------------------------------------------------
     def _fresh(self, updated_at_iso) -> bool:
         if not updated_at_iso:

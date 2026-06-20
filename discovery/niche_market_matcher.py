@@ -74,11 +74,12 @@ _FALLBACK_SCOPE = {
             "version. Also excludes AI/tech rankings (coding model "
             "benchmarks), corporate event markets (Tesla deliveries), and "
             "non-game tournaments."),
-    "mlb": ("Major League Baseball game, series, season, and player outcomes — "
-            "daily game winners, series winners, total-runs over/under, playoff "
-            "series, the World Series winner, and single-game batter player "
-            "props (batter home run yes/no; batter hits over/under). Excludes "
-            "all other sports and leagues and non-game markets."),
+    "mlb": ("Major League Baseball SINGLE-GAME PLAYER PROPS ONLY, quoted as "
+            "'at least N' (Kalshi 'N+'): a starting pitcher's strikeouts, a "
+            "batter's hits, home runs, total bases, or hits+runs+RBIs. Excludes "
+            "game/series/match winners, run totals, spreads, first-5-innings, "
+            "season-long leader/award/futures markets, all other sports and "
+            "leagues, and non-player markets."),
 }
 
 

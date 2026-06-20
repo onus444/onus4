@@ -13,7 +13,6 @@ available. Abstains (returns None) whenever the batter's rate can't be resolved.
 from __future__ import annotations
 
 import logging
-import math
 import time
 
 from config import cfg_get
@@ -23,6 +22,7 @@ from niches.base import QuantModel
 from niches.mlb.matchup_history import blend as blend_matchup
 from niches.mlb.matchup_history import record_prop_outcome
 from niches.mlb.player_knowledge import MLBPlayerKnowledge
+from niches.mlb.models.poisson import prob_for_threshold
 from niches.mlb.calibration import blend_weight_for
 from niches.mlb.rolling_form import blend_rate
 
@@ -83,7 +83,11 @@ class MLBPlayerHomeRunModel(QuantModel):
         pitch_mix_hr = float(metadata.get("pitch_mix_hr_factor") or 1.0)
         lam = max(1e-4, pa * hr_rate * pitcher_factor * platoon
                   * park_factor * statcast_hr * pitch_mix_hr)
-        prob = 1.0 - math.exp(-lam)
+        # Kalshi quotes HR props as "N+" (1+, sometimes 2+) — an at-least-N event.
+        # Default N=1 (the classic yes/no homer), where P(>=1) == 1 - e^-lambda.
+        hr_line = int(metadata.get("threshold") or 1)
+        prob = prob_for_threshold(lam, hr_line,
+                                  metadata.get("threshold_mode", "at_least"))
 
         consensus_info = _consensus_blend(context, player, "player_home_run")
         if consensus_info:
@@ -116,10 +120,12 @@ class MLBPlayerHomeRunModel(QuantModel):
             confidence=comps.overall, confidence_components=comps.as_dict(),
             features={
                 "market_type": self.market_type,
-                "prop_target": (f"{player} home run yes/no (YES = he homers); "
+                "prop_target": (f"{player} {hr_line}+ home runs "
+                                f"(YES = he homers {hr_line}+ time(s)); "
                                 f"model expected HR {lam:.3f}"),
                 "subject_player": player,
                 "player_id": resolved_id,
+                "threshold": hr_line,
                 "hr_per_pa": round(hr_rate, 5),
                 "expected_pa": round(pa, 2),
                 "pitcher_factor": round(pitcher_factor, 3),
@@ -151,7 +157,7 @@ class MLBPlayerHomeRunModel(QuantModel):
         record_prop_outcome(
             context.get("memory"), self.market_type,
             feats.get("subject_player"), feats, bool(outcome_yes),
-            line=None, game_pk=feats.get("matched_game_pk"))
+            line=feats.get("threshold"), game_pk=feats.get("matched_game_pk"))
 
 
 # --------------------------------------------------------- shared helpers

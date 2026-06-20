@@ -178,6 +178,60 @@ test_metadata_persistence, test_discovery_hardening, test_live_state, test_pitch
 test_edge_display, test_calibration, test_settlement_audit (+ edits to
 test_board_intel, test_live_board).
 
+---
+
+# Addendum — Real-catalog alignment + 2 new prop models (post-diagnostic)
+
+`scripts/diagnose_mlb_prop_tickers.py` against the LIVE Kalshi catalog (10,970
+series; 158 MLB) revealed the niche modeled the right *concepts* but not the right
+*tickers/format*, and that two high-value series were unmodeled. Fixes:
+
+**Discovery was the reason for `0 predictions`** (not "no markets"):
+- Every prop series was `verdict=hint` → LLM-gated; with credits out, nothing
+  claimed. **Seeded `SERIES_ALLOWLIST`** with the confirmed daily player-prop
+  series so they claim with **zero LLM**: `KXMLBKS` (K), `KXMLBHR` (HR),
+  `KXMLBHIT` (hits), `KXMLBTB` (total bases), `KXMLBHRR` (H+R+RBI).
+- **Tightened `KEYWORD_HINTS`** (broad `player`/`hits`/`pitcher` matched ~150
+  series and swamped the LLM) and **denylisted** the non-player MLB series
+  (totals, spreads, F5, RFI, extras).
+- **Fixed the LLM batch truncation**: `llm_match_max_markets_per_batch` 100 → 25
+  so a forced tool_use classification fits in `ai_max_tokens` (was the
+  `classified 0/293` symptom).
+
+**Format/semantics bugs that would have mispriced every prop:**
+- **Prefix mismatch** — parser had `KXMLBHITS`; real series is `KXMLBHIT`. Map
+  now keyed on the confirmed prefixes (old guesses kept as aliases).
+- **Subtitle format** — real quote is `"Player Name: N+"`. Parser now splits on
+  `:` (player) and reads the integer (line); previously it captured
+  `"Ian Seymour: 9+"` as the player name.
+- **"N+" = at-least-N, not over-a-line** — added `poisson_at_least` +
+  `prob_for_threshold(lam, threshold, mode)` to `models/poisson.py` (one shared,
+  tested seam). All count models now price `P(X ≥ N)` for Kalshi `N+`; the HR
+  model generalised from P(≥1) to P(≥N) so it can price `2+`. Without this every
+  over was underpriced by one whole event.
+
+**Two new models (SRA — one file each, no god object):**
+- `models/player_total_bases.py` (`KXMLBTB`, 444 markets/day)
+- `models/player_hits_runs_rbis.py` (`KXMLBHRR`, 554 markets/day)
+- Backed by a focused `MLBPlayerKnowledge.batter_counting_profile` (live read,
+  **no `mlb_players` schema change**) + `R`/`RBI` added to the
+  `mlb_stats_api` batter line (dumb-pipe). Registered in `_TYPE_TO_MODEL` +
+  `self.models`; labels, outcome clauses, and the researcher prompt extended.
+
+**Operator action required (one-time, on your machine):** the legacy `KXMLBGAME`
+game-winner rows pre-date the prop switch; they're not re-claimed (denylisted)
+but linger in `discovered_markets` and keep settling. Clear them with
+`python cli.py wipe-niche --niche mlb --yes` (stop the bot first). After the wipe,
+discovery re-populates with the allowlisted prop series and the Game-Winner cards
++ Discord settlements stop.
+
+**Honest limitations of the new models:** total bases and H+R+RBI are modeled as
+Poisson on the expected count — mildly under-dispersed for TB (one swing = 4) and
+for the correlated H+R+RBI sum; the per-prop-type calibration track (#5) corrects
+systematic bias as settlements accrue. Rolling-form blending for these two types
+is stubbed (reads `rolling_tb_rate`/`rolling_hrr_rate` if present) but not yet
+populated — a clean future extension.
+
 ## Known remaining limitations
 
 - Pitch-mix returns `{}` in this environment (pybaseball arsenal not installed);

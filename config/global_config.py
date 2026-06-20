@@ -237,7 +237,11 @@ class GlobalConfig:
         self.discovery_interval_scans = 6        # run discovery every N scans
         self.discovery_cache_ttl_seconds = 1800  # 30-min catalog cache
         self.llm_match_confidence_threshold = 0.85
-        self.llm_match_max_markets_per_batch = 100
+        # Series per LLM classification batch. Kept well under the point where the
+        # forced tool_use output (one {ticker,is_match,confidence,reasoning} per
+        # series, ~40 tokens each) would exceed ai_max_tokens (2000) and truncate
+        # to an empty/partial result — the cause of "classified 0/N series".
+        self.llm_match_max_markets_per_batch = 25
         # When discovery claims nothing for a niche (e.g. catalog fetch failed),
         # fall back to the legacy match_market() pass so the niche isn't blind.
         self.discovery_fallback_to_match = True

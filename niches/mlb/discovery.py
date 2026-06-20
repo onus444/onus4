@@ -17,7 +17,7 @@ from niches.base import MarketType
 from niches.mlb.known_teams import known_team
 from niches.mlb.labels import PLAYER_PROP_TYPES, bet_type_label
 from niches.mlb.prop_learner import MLBPropLearner
-from niches.mlb.prop_ticker_patterns import parse_known_prop
+from niches.mlb.prop_ticker_patterns import known_prop_prefixes, parse_known_prop
 from niches.mlb.ticker_parser import parse_mlb_ticker
 
 log = logging.getLogger(__name__)
@@ -35,15 +35,27 @@ class MLBDiscovery(NicheDiscovery):
     # keyword hints below route candidate series to the LLM series matcher, which
     # grows the allowlist once, and ``MLBPropLearner`` then learns the prop
     # ticker body format once (home run / hits / strikeouts).
-    SERIES_ALLOWLIST: set[str] = set()
-    # Explicitly refuse the legacy team/game series so a stray keyword never
-    # re-claims them after the wipe.
+    # The confirmed daily single-game PLAYER-PROP series (verified against the
+    # live Kalshi catalog via scripts/diagnose_mlb_prop_tickers.py). Seeded here
+    # so they are claimed deterministically with ZERO LLM — the niche keeps
+    # discovering and pricing props even when the LLM is disabled or out of
+    # credits. The prefix→type map lives in prop_ticker_patterns (single source
+    # of truth); this mirrors its keys.
+    SERIES_ALLOWLIST: set[str] = set(known_prop_prefixes())
+    # Explicitly refuse the legacy team/game and the many MLB non-player-prop
+    # series (winners, futures, awards, totals) so a stray keyword never claims
+    # them — the niche is player-props only.
     SERIES_DENYLIST: set[str] = {
         "KXMLBGAME", "KXMLBSERIES", "KXMLBTOTALRUNS", "KXMLBPLAYOFF",
-        "KXMLBWORLDSERIES",
+        "KXMLBWORLDSERIES", "KXMLBTOTAL", "KXMLBTEAMTOTAL", "KXMLBSPREAD",
+        "KXMLBF5", "KXMLBF5TOTAL", "KXMLBF5SPREAD", "KXMLBRFI", "KXMLBEXTRAS",
     }
-    KEYWORD_HINTS = ["mlb", "baseball", "home run", "hits", "to hit",
-                     "strikeout", "strikeouts", "player", "pitcher"]
+    # Hints route a series to the LLM only when it ISN'T already allow/denylisted.
+    # Kept tight (the prop series are allowlisted, so hints exist only to catch a
+    # genuinely new prop shape) — broad words like "player"/"hits" matched ~150
+    # non-prop series and swamped the LLM batch.
+    KEYWORD_HINTS = ["strikeouts prop", "player prop", "to record a hit",
+                     "to hit a home run"]
 
     # No hard-coded prop prefixes — the fallback scan claims nothing by prefix;
     # prop series are found via the LLM matcher and learned per series.
@@ -72,7 +84,8 @@ class MLBDiscovery(NicheDiscovery):
         mtype = self._metadata_market_type(market)
         if mtype == "player_home_run":
             return MarketType.YES_NO_EVENT
-        if mtype in ("player_hits", "player_strikeouts"):
+        if mtype in ("player_hits", "player_strikeouts", "player_total_bases",
+                     "player_hits_runs_rbis"):
             return MarketType.OVER_UNDER
         return MarketType.DECLINED
 

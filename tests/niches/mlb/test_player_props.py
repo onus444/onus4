@@ -32,7 +32,7 @@ def _mem():
 # ----------------------------------------------------------- labels
 def test_prop_bet_type_labels():
     assert bet_type_label("player_home_run") == "Player Home Run"
-    assert bet_type_label("player_hits") == "Player Hits O/U"
+    assert bet_type_label("player_hits") == "Player Hits"
 
 
 def test_prop_outcome_labels_and_subjects():
@@ -200,7 +200,7 @@ def test_discovery_extract_metadata_learns_prop():
         meta = disc.extract_metadata(market)
         assert meta["market_type"] == "player_hits"
         assert meta["subject_player_name"] == "Mookie Betts"
-        assert meta["bet_type"] == "Player Hits O/U"
+        assert meta["bet_type"] == "Player Hits"
         assert meta["threshold"] == 1.5
     finally:
         mem.close()

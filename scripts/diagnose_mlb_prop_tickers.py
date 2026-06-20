@@ -192,20 +192,23 @@ def main() -> int:
               "there is nothing to price. Re-run on a game day / closer to first "
               "pitch, when Kalshi posts player props.")
         return 0
-    print(f"YES — {len(prop_series)} MLB series carry player-prop markets:\n")
+    print(f"YES — {len(prop_series)} MLB series carry player-prop-shaped "
+          "markets:\n")
     seed_ready, needs_llm = [], []
     for tk, info in sorted(prop_series.items()):
-        flag = "deterministic-parseable" if info["deterministic"] \
-            else "needs LLM learner (no template yet)"
+        flag = "MODELED — deterministic" if info["deterministic"] \
+            else "not modeled (futures/award/leader or new shape)"
         print(f"  {tk:22} verdict={str(info['verdict']):8} "
               f"markets={info['n_markets']:<4} [{flag}]")
         (seed_ready if info["deterministic"] else needs_llm).append(tk)
-    print("\nRecommended SERIES_ALLOWLIST seed (claimed with ZERO LLM):")
-    print("  " + (", ".join(sorted(set(prop_series))) or "—"))
-    if needs_llm:
-        print("\nThese parse-by-LLM today; add a template to "
-              "prop_ticker_patterns.py to make them zero-LLM:")
-        print("  " + ", ".join(needs_llm))
+    print("\nMODELED single-game player-prop series — already in "
+          "SERIES_ALLOWLIST / prop_ticker_patterns (claimed with ZERO LLM):")
+    print("  " + (", ".join(seed_ready) or "— none on the slate right now"))
+    print("\nThe rest are prop-SHAPED but NOT modeled (season leaders, awards,"
+          "\nfutures, novelty, college/cricket). They are intentionally left out"
+          "\nof scope — do NOT blanket-seed them; only add a series here after a"
+          "\nmodel + parser template exist for its exact stat line:")
+    print("  " + (", ".join(needs_llm) or "—"))
     print("\nNOTE: a series whose verdict is 'no_match' is on the DENYLIST and "
           "will be skipped even if seeded — check niches/mlb/discovery.py "
           "SERIES_DENYLIST for it first.")

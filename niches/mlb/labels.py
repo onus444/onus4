@@ -28,14 +28,17 @@ _BET_TYPE_LABELS = {
     # Player props — the single source of truth for the dashboard badge, the
     # bet-type filter, and Discord. New prop types land as one entry here.
     "player_home_run": "Player Home Run",
-    "player_hits": "Player Hits O/U",
-    "player_strikeouts": "Pitcher Strikeouts O/U",
+    "player_hits": "Player Hits",
+    "player_strikeouts": "Pitcher Strikeouts",
+    "player_total_bases": "Player Total Bases",
+    "player_hits_runs_rbis": "Player Hits+Runs+RBIs",
 }
 
 # market_type values that name a single PLAYER (not a team). Centralized so the
 # label/outcome/subject helpers and discovery enrichment all agree on what a
 # "player prop" is, and adding a prop type doesn't fan out edits.
-PLAYER_PROP_TYPES = ("player_home_run", "player_hits", "player_strikeouts")
+PLAYER_PROP_TYPES = ("player_home_run", "player_hits", "player_strikeouts",
+                     "player_total_bases", "player_hits_runs_rbis")
 
 # Of the player props, which name the PITCHER (opponent is a lineup) vs a batter
 # (opponent is a starting pitcher). The matchup layer keys opposing-side lookups
@@ -69,22 +72,7 @@ def outcome_labels_from_metadata(meta: dict) -> OutcomeLabels:
                              yes=f"over {thr_str} total runs",
                              no=f"under {thr_str} total runs")
     if mtype in PLAYER_PROP_TYPES:
-        player = (meta.get("subject_player_name") or meta.get("subject_player")
-                  or "the player")
-        if mtype == "player_home_run":
-            return OutcomeLabels(subject=str(player),
-                                 yes=f"{player} hits a home run",
-                                 no=f"{player} does not hit a home run")
-        thr = meta.get("threshold")
-        thr_str = f"{thr}" if thr is not None else "the line"
-        if mtype == "player_strikeouts":
-            return OutcomeLabels(subject=str(player),
-                                 yes=f"{player} over {thr_str} strikeouts",
-                                 no=f"{player} under {thr_str} strikeouts")
-        # player_hits over/under on the threshold.
-        return OutcomeLabels(subject=str(player),
-                             yes=f"{player} over {thr_str} hits",
-                             no=f"{player} under {thr_str} hits")
+        return _player_prop_labels(meta, mtype)
     subj = meta.get("subject_team") or meta.get("team_a")
     if not subj:
         return default_outcome_labels(None)
@@ -94,6 +82,40 @@ def outcome_labels_from_metadata(meta: dict) -> OutcomeLabels:
     return OutcomeLabels(subject=str(subj),
                          yes=f"{name} {verb}",
                          no=f"{name} does not win")
+
+
+# The stat noun each player prop counts, for human-facing YES/NO clauses.
+_PROP_STAT_NOUN = {
+    "player_strikeouts": "strikeouts",
+    "player_hits": "hits",
+    "player_home_run": "home runs",
+    "player_total_bases": "total bases",
+    "player_hits_runs_rbis": "hits+runs+RBIs",
+}
+
+
+def _player_prop_labels(meta: dict, mtype: str) -> OutcomeLabels:
+    """YES/NO clauses for a player count prop, honoring the Kalshi ``N+``
+    (at-least) convention as well as a legacy over/under half-line."""
+    player = (meta.get("subject_player_name") or meta.get("subject_player")
+              or "the player")
+    noun = _PROP_STAT_NOUN.get(mtype, "")
+    thr = meta.get("threshold")
+    at_least = meta.get("threshold_mode") == "at_least" \
+        or mtype == "player_home_run"
+    if at_least:
+        # Home-run markets default to 1+ when no explicit line is parsed.
+        n = thr if thr is not None else (1 if mtype == "player_home_run"
+                                         else None)
+        n_str = f"{int(n)}" if n is not None else "the line"
+        return OutcomeLabels(
+            subject=str(player),
+            yes=f"{player} records {n_str}+ {noun}",
+            no=f"{player} records fewer than {n_str} {noun}")
+    thr_str = f"{thr}" if thr is not None else "the line"
+    return OutcomeLabels(subject=str(player),
+                         yes=f"{player} over {thr_str} {noun}",
+                         no=f"{player} under {thr_str} {noun}")
 
 
 def canonical_subjects(meta: dict) -> list[str]:

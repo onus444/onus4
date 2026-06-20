@@ -52,7 +52,7 @@ def test_board_groups_followed_prop_under_its_game():
         assert len(g["props"]) == 1
         prop = g["props"][0]
         assert prop["player"] == "Paul Skenes"
-        assert prop["label"] == "Pitcher Strikeouts O/U"
+        assert prop["label"] == "Pitcher Strikeouts"
         assert prop["direction"] == "YES"
         assert prop["model_prob"] == 0.63
         assert board["unmatched_props"] == []

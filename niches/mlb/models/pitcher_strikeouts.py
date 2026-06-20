@@ -21,7 +21,7 @@ from niches.base import QuantModel
 from niches.mlb.matchup_history import blend as blend_matchup
 from niches.mlb.matchup_history import record_prop_outcome
 from niches.mlb.models.player_home_run import _consensus_blend
-from niches.mlb.models.poisson import poisson_over
+from niches.mlb.models.poisson import poisson_over, prob_for_threshold
 from niches.mlb.player_knowledge import MLBPlayerKnowledge
 from niches.mlb.calibration import blend_weight_for
 from niches.mlb.rolling_form import blend_rate
@@ -88,7 +88,8 @@ class MLBPitcherStrikeoutsModel(QuantModel):
         opp_factor = _opponent_factor(metadata)
         ump_factor = float(metadata.get("umpire_k_factor") or 1.0)
         lam = max(0.05, float(k9) * (expected_ip / 9.0) * opp_factor * ump_factor)
-        prob_over = poisson_over(lam, float(threshold))
+        line_mode = metadata.get("threshold_mode", "over")
+        prob_over = prob_for_threshold(lam, float(threshold), line_mode)
         prob_over = max(0.03, min(0.97, prob_over))
 
         consensus_info = _consensus_blend(context, pitcher, "player_strikeouts")

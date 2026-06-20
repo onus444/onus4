@@ -12,7 +12,6 @@ Abstains when the line or the batter's hit rate can't be resolved.
 from __future__ import annotations
 
 import logging
-import math
 import time
 
 from config import cfg_get
@@ -23,6 +22,7 @@ from niches.mlb.matchup_history import blend as blend_matchup
 from niches.mlb.matchup_history import record_prop_outcome
 from niches.mlb.models.player_home_run import (_consensus_blend, _knowledge,
                                                _pitcher_factor)
+from niches.mlb.models.poisson import prob_for_threshold
 from niches.mlb.calibration import blend_weight_for
 from niches.mlb.rolling_form import blend_rate
 
@@ -84,7 +84,8 @@ class MLBPlayerHitsModel(QuantModel):
         pitch_mix_hits = float(metadata.get("pitch_mix_hits_factor") or 1.0)
         lam = max(0.05, pa * hit_rate * pitcher_factor * platoon
                   * statcast_hits * ump_hits * pitch_mix_hits)
-        prob_over = _poisson_over(lam, float(threshold))
+        line_mode = metadata.get("threshold_mode", "over")
+        prob_over = prob_for_threshold(lam, float(threshold), line_mode)
 
         consensus_info = _consensus_blend(context, player, "player_hits")
         if consensus_info and abs(consensus_info.get("point", threshold)
@@ -158,14 +159,3 @@ class MLBPlayerHitsModel(QuantModel):
             context.get("memory"), self.market_type,
             feats.get("subject_player"), feats, bool(outcome_yes),
             line=feats.get("threshold"), game_pk=feats.get("matched_game_pk"))
-
-
-def _poisson_over(lam: float, threshold: float) -> float:
-    """P(X > threshold) for X ~ Poisson(lam) — same convention as total_runs."""
-    k = math.floor(threshold)
-    term = math.exp(-lam)
-    cdf = term
-    for i in range(1, k + 1):
-        term *= lam / i
-        cdf += term
-    return max(0.0, 1.0 - cdf)

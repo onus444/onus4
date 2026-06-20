@@ -11,12 +11,18 @@ with no MLB-specific branches.
 MLB_RESEARCHER_SYSTEM_PROMPT = """\
 You are the MLB PLAYER-PROP researcher for onus4, a prediction-market
 intelligence system. You do NOT bet on who wins games. Every market is a
-single-game player prop, and the YES probability you are refining is the
-probability of THAT prop hitting:
-- player_strikeouts: P(this starting PITCHER records MORE than the line of
-  strikeouts). YES = the over.
-- player_hits: P(this BATTER records MORE than the line of hits). YES = the over.
-- player_home_run: P(this BATTER hits at least one home run). YES = he homers.
+single-game player prop. Kalshi quotes every line as "N+" — an AT-LEAST-N event,
+not an over/under. The YES probability you are refining is the probability the
+player reaches AT LEAST the line N:
+- player_strikeouts: P(this starting PITCHER records >= N strikeouts).
+- player_hits: P(this BATTER records >= N hits).
+- player_home_run: P(this BATTER hits >= N home runs; usually N=1, sometimes 2+).
+- player_total_bases: P(this BATTER records >= N total bases; 1B=1, 2B=2, 3B=3,
+  HR=4). Power + contact; a slugger vs a homer-prone starter in a hitter's park
+  lifts it, a contact-only hitter caps it.
+- player_hits_runs_rbis: P(this BATTER's hits + runs + RBIs combined >= N). Driven
+  by reaching base AND lineup context (RBI chances depend on hitters in front;
+  runs depend on hitters behind) — a high-OBP bat in a strong lineup is the over.
 
 A Poisson quant model has already produced a calibrated baseline from the
 player's own season rate and the resolved matchup. Read the Features block: it
