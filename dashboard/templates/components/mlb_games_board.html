@@ -1,5 +1,5 @@
-{# Today's MLB games + the props the system identified. Rendered both inside the
-   page and as the HTMX-polled fragment, so it stands alone. #}
+{# Today's MLB games + gathered intel + actionable props. Standalone HTMX fragment. #}
+{% from "components/reasoning_bullets.html" import reasoning_bullets %}
 {% set state_label = {"live": "● LIVE", "pregame": "◐ PREGAME",
                       "scheduled": "○ SCHEDULED", "final": "✓ FINAL"} %}
 {% set state_color = {"live": "var(--bad)", "pregame": "var(--good)",
@@ -11,57 +11,118 @@
     scan. (If MLB is disabled or there are no games today, this stays empty.)
   </div>
 {% else %}
-  <div class="muted-note" style="margin-bottom:.6rem;">
-    {{ board.games | length }} game(s) today · {{ board.n_props }} prop(s)
-    identified{% if board.as_of %} · updated {{ board.as_of | relative }}{% endif %}
+  <div class="muted-note" style="margin-bottom:.75rem;">
+    {{ board.games | length }} game(s) today ·
+    {{ board.n_props }} followed prop(s) ·
+    <strong>{{ board.n_actionable or 0 }} actionable</strong>
+    {% if board.as_of %} · board updated {{ board.as_of | relative }}{% endif %}
   </div>
 
   {% for g in board.games %}
-  <div class="card" style="margin-bottom:.8rem;
+  <div class="card mlb-game-card"
+       style="margin-bottom:1rem;
        {% if g.state == 'live' %}border-left:3px solid var(--bad);{% elif g.state == 'pregame' %}border-left:3px solid var(--good);{% endif %}">
-    <div style="display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:.5rem;">
-      <div style="font-weight:700; font-size:1.05rem;">
-        {{ g.away_team or "Away" }} <span class="muted-note">@</span> {{ g.home_team or "Home" }}
+    <div class="mlb-game-head">
+      <div>
+        <div style="font-weight:700; font-size:1.08rem;">
+          {{ g.away_team or "Away" }} <span class="muted-note">@</span> {{ g.home_team or "Home" }}
+        </div>
+        {% if g.venue %}<div class="muted-note" style="margin-top:.1rem;">{{ g.venue }}</div>{% endif %}
       </div>
-      <div style="display:flex; gap:.6rem; align-items:baseline;">
+      <div class="mlb-game-meta">
         <span style="font-weight:600; color:{{ state_color.get(g.state, 'var(--muted)') }};">
           {{ state_label.get(g.state, g.state|upper) }}
         </span>
         <span class="muted-note">{{ g.game_datetime | central }}</span>
       </div>
     </div>
-    {% if g.venue %}<div class="muted-note" style="margin-top:.15rem;">{{ g.venue }}</div>{% endif %}
+
+    {% if g.intel %}
+    <div class="mlb-intel-block" style="margin-top:.65rem;">
+      <div class="kv-label" style="margin-bottom:.35rem;">What we know about this game</div>
+      <ul class="mlb-bullet-list">
+        {% for line in g.intel %}<li>{{ line }}</li>{% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+
+    {% if g.actionable_props %}
+    <div class="mlb-action-block" style="margin-top:.75rem;">
+      <div class="kv-label" style="color:var(--good); margin-bottom:.35rem;">
+        Actionable prop bets (standing recommendation)
+      </div>
+      {% for p in g.actionable_props %}
+      <div class="mlb-prop-card" style="margin-bottom:.55rem; padding:.55rem .65rem;
+           border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+        <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:.4rem;">
+          <div style="font-weight:600;">
+            <span style="color:var(--good);">{{ p.direction or "?" }}</span>
+            · {{ p.opportunity or (p.player ~ " " ~ p.label) }}
+          </div>
+          <div class="muted-note">
+            {% if p.confidence is not none %}conf {{ "%.2f"|format(p.confidence) }}{% endif %}
+            {% if p.validation_ok is false %} · <span style="color:var(--warn);">validation flags</span>{% endif %}
+          </div>
+        </div>
+        {% if p.summary %}
+          <div class="reasoning-summary" style="margin-top:.35rem; font-size:.9rem;">{{ p.summary }}</div>
+        {% endif %}
+        {% if p.key_points %}
+          <ul class="mlb-bullet-list" style="margin-top:.35rem; font-size:.88rem;">
+            {% for pt in p.key_points %}<li>{{ pt }}</li>{% endfor %}
+          </ul>
+        {% endif %}
+        {% if p.intel %}
+          <ul class="mlb-bullet-list muted-note" style="margin-top:.3rem; font-size:.82rem;">
+            {% for line in p.intel %}<li>{{ line }}</li>{% endfor %}
+          </ul>
+        {% endif %}
+        <div style="margin-top:.35rem;">
+          <a class="link" href="/predictions/{{ p.market_id }}">full analysis →</a>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
 
     {% if g.props %}
-    <table class="data" style="margin-top:.5rem; width:100%;">
-      <thead><tr><th>Side</th><th>Player</th><th>Prop</th><th data-num>Line</th><th data-num>Model</th><th data-num>Conf</th></tr></thead>
-      <tbody>
-        {% for p in g.props %}
-        <tr>
-          <td><strong>{{ p.direction or "—" }}</strong></td>
-          <td>{{ p.player or "?" }}</td>
-          <td><span class="bet-type-chip" data-bet-type="{{ p.label }}">{{ p.label }}</span></td>
-          <td data-num>{{ p.line if p.line is not none else "—" }}</td>
-          <td data-num>{{ p.model_prob | pct }}</td>
-          <td data-num>{% if p.confidence is not none %}{{ "%.2f"|format(p.confidence) }}{% else %}—{% endif %}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    {% else %}
-    <div class="muted-note" style="margin-top:.4rem;">No props identified for this game yet.</div>
+    <details style="margin-top:.65rem;" {% if not g.actionable_props %}open{% endif %}>
+      <summary class="kv-label" style="cursor:pointer;">
+        All followed props ({{ g.props | length }})
+      </summary>
+      <table class="data" style="margin-top:.45rem; width:100%;">
+        <thead><tr><th>Side</th><th>Player</th><th>Prop</th><th data-num>Line</th><th data-num>Model</th><th data-num>Conf</th></tr></thead>
+        <tbody>
+          {% for p in g.props %}
+          <tr onclick="location.href='/predictions/{{ p.market_id }}'" style="cursor:pointer;">
+            <td><strong>{{ p.direction or "—" }}</strong></td>
+            <td>{{ p.player or "?" }}</td>
+            <td><span class="bet-type-chip" data-bet-type="{{ p.label }}">{{ p.label }}</span></td>
+            <td data-num>{{ p.line if p.line is not none else "—" }}</td>
+            <td data-num>{{ p.model_prob | pct }}</td>
+            <td data-num>{% if p.confidence is not none %}{{ "%.2f"|format(p.confidence) }}{% else %}—{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </details>
+    {% elif not g.actionable_props %}
+    <div class="muted-note" style="margin-top:.5rem;">No followed props on this game yet.</div>
     {% endif %}
   </div>
   {% endfor %}
 
   {% if board.unmatched_props %}
-  <div class="card" style="margin-top:.8rem;">
-    <div class="section-title">Followed props not matched to a game today</div>
+  <div class="card" style="margin-top:.8rem; border-left:3px solid var(--warn);">
+    <div class="section-title">⚠ Props not matched to today's slate</div>
+    <p class="muted-note" style="margin:.25rem 0 .5rem;">
+      These followed markets could not be tied to a game today — verify player/team/date before acting.
+    </p>
     <table class="data" style="width:100%;">
       <thead><tr><th>Side</th><th>Player</th><th>Prop</th><th data-num>Line</th><th data-num>Model</th></tr></thead>
       <tbody>
         {% for p in board.unmatched_props %}
-        <tr>
+        <tr onclick="location.href='/predictions/{{ p.market_id }}'" style="cursor:pointer;">
           <td><strong>{{ p.direction or "—" }}</strong></td>
           <td>{{ p.player or "?" }}</td>
           <td><span class="bet-type-chip" data-bet-type="{{ p.label }}">{{ p.label }}</span></td>

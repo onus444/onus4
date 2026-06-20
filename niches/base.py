@@ -205,6 +205,18 @@ class Niche(abc.ABC):
         failure as 'no notifications'."""
         return []
 
+    def due_repredictions(self, now: float) -> list[str]:
+        """Market ids needing a fresh predict this scan after a material game-time
+        signal change. Default: none. The orchestrator re-runs the full pipeline
+        on each returned id; niches own dedup via persisted fingerprints."""
+        return []
+
+    def audit_heuristics(self, memory, ledger) -> list:
+        """Niche-specific deterministic audit findings. Default: none. The audit
+        sampler calls this without importing niche modules — each niche owns its
+        integrity rules (e.g. MLB player/team/game alignment)."""
+        return []
+
     # --------------------------------------------------------- market type
     # Sprint 10 §B: each niche classifies its markets into the shared MarketType
     # vocabulary so the prioritizer can prefer the shapes that teach the most per

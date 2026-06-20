@@ -402,8 +402,8 @@ def _new_subject_flags(memory, niche: str, candidates: dict) -> dict:
 # Heuristic (LLM-free) suggestions — H1-H5
 # ======================================================================
 def find_heuristic_suggestions(memory, ledger,
-                               phantom_suppression_hours: float = 4.0
-                               ) -> list[Suggestion]:
+                               phantom_suppression_hours: float = 4.0,
+                               niche_registry=None) -> list[Suggestion]:
     """Cheap, deterministic patterns that don't need an LLM call."""
     findings: list[Suggestion] = []
     now = time.time()
@@ -423,6 +423,7 @@ def find_heuristic_suggestions(memory, ledger,
     findings += _h7_startup_portfolio_churn(memory)
     findings += _h8_stale_decisions(memory)
     findings += _h9_data_source_degradation(memory)
+    findings += _niche_audit_findings(memory, ledger, niche_registry)
     # Capability floor for EVERY heuristic (not just H5): if a niche registered a
     # capability within the suppression window, a fresh fix likely addressed the
     # symptom — suppress that niche's findings until post-fix data accumulates,
@@ -430,6 +431,23 @@ def find_heuristic_suggestions(memory, ledger,
     # affected_niche (system- or source-scoped) are never suppressed here.
     return _suppress_recently_fixed(findings, memory, now,
                                     phantom_suppression_hours)
+
+
+def _niche_audit_findings(memory, ledger, niche_registry) -> list[Suggestion]:
+    """Delegate to each niche's ``audit_heuristics`` hook (optional)."""
+    if not niche_registry:
+        return []
+    out: list[Suggestion] = []
+    for name, niche in niche_registry.items():
+        fn = getattr(niche, "audit_heuristics", None)
+        if not callable(fn):
+            continue
+        try:
+            part = fn(memory, ledger) or []
+            out.extend(part)
+        except Exception:  # noqa: BLE001
+            log.exception("audit: niche %s audit_heuristics failed", name)
+    return out
 
 
 def _suppress_recently_fixed(findings: list[Suggestion], memory, now: float,

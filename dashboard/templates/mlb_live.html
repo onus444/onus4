@@ -1,10 +1,49 @@
 {% extends "base.html" %}
+{% from "components/reasoning_bullets.html" import reasoning_bullets %}
 {% block title %}MLB Live{% endblock %}
 {% block content %}
 
-<div style="display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:.6rem;">
-  <h1 style="font-size:1.4rem; font-weight:700;">⚾ MLB Live Board</h1>
-  <span class="muted-note">today's games &amp; identified props · auto-refreshing</span>
+<div class="mlb-live-header">
+  <div>
+    <h1 style="font-size:1.4rem; font-weight:700; margin:0;">⚾ MLB Props Command Center</h1>
+    <p class="muted-note" style="margin:.25rem 0 0;">
+      Today's games · gathered intel · actionable player props
+    </p>
+  </div>
+</div>
+
+{% set scan = board.scan or {} %}
+<div class="mlb-scan-bar card" style="margin-top:1rem; padding:.75rem 1rem;">
+  <div class="mlb-scan-grid">
+    <div>
+      <div class="kv-label">Bot status</div>
+      <div class="kv-value">
+        {{ scan.phase_label or "unknown" }}
+        {% if scan.phase_summary %}<span class="muted-note"> · {{ scan.phase_summary }}</span>{% endif %}
+      </div>
+    </div>
+    <div>
+      <div class="kv-label">Last MLB scan</div>
+      <div class="kv-value">
+        {% if scan.last_scan_at %}{{ scan.last_scan_at | relative }}{% else %}—{% endif %}
+      </div>
+    </div>
+    <div>
+      <div class="kv-label">Scan interval</div>
+      <div class="kv-value">
+        {% if scan.scan_interval_seconds %}
+          ~{{ (scan.scan_interval_seconds / 60) | round(0, 'floor') | int }} min
+        {% else %}—{% endif %}
+      </div>
+    </div>
+    <div>
+      <div class="kv-label">Board refresh</div>
+      <div class="kv-value muted-note">every 30s</div>
+    </div>
+  </div>
+  {% if scan.paused %}
+  <div class="muted-note" style="margin-top:.5rem; color:var(--warn);">Orchestrator paused — scans frozen until resume.</div>
+  {% endif %}
 </div>
 
 <div id="mlb-board" style="margin-top:1rem;"

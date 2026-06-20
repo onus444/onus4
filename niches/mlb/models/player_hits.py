@@ -15,6 +15,7 @@ import logging
 import math
 import time
 
+from config import cfg_get
 from engine.confidence import compute_confidence
 from engine.prediction import Prediction
 from niches.base import QuantModel
@@ -22,6 +23,7 @@ from niches.mlb.matchup_history import blend as blend_matchup
 from niches.mlb.matchup_history import record_prop_outcome
 from niches.mlb.models.player_home_run import (_consensus_blend, _knowledge,
                                                _pitcher_factor)
+from niches.mlb.rolling_form import blend_rate
 
 log = logging.getLogger(__name__)
 
@@ -69,9 +71,17 @@ class MLBPlayerHitsModel(QuantModel):
                      market.market_id, player)
             return None
 
+        w_roll = cfg_get(context.get("config"), "mlb_rolling_blend_weight", 0.35)
+        if metadata.get("rolling_hit_rate") is not None:
+            hit_rate = blend_rate(hit_rate, metadata.get("rolling_hit_rate"), w_roll)
+
         pa = float(metadata.get("expected_pa") or DEFAULT_PA_PER_GAME)
         pitcher_factor = _pitcher_factor(metadata)
-        lam = max(0.05, pa * hit_rate * pitcher_factor)
+        platoon = float(metadata.get("platoon_factor") or 1.0)
+        statcast_hits = float(metadata.get("statcast_hits_factor") or 1.0)
+        ump_hits = float(metadata.get("umpire_hits_factor") or 1.0)
+        lam = max(0.05, pa * hit_rate * pitcher_factor * platoon
+                  * statcast_hits * ump_hits)
         prob_over = _poisson_over(lam, float(threshold))
 
         consensus_info = _consensus_blend(context, player, "player_hits")
@@ -94,6 +104,11 @@ class MLBPlayerHitsModel(QuantModel):
             optional_features_present={
                 "opposing_pitcher": pitcher_factor != 1.0,
                 "consensus": consensus_info is not None,
+                "platoon": platoon != 1.0,
+                "statcast": statcast_hits != 1.0,
+                "umpire": ump_hits != 1.0,
+                "lineup_pa": metadata.get("lineup_slot_pa") is not None,
+                "rolling_form": metadata.get("rolling_hit_rate") is not None,
             },
             historical_brier=brier, settled_sample_size=n)
 
@@ -111,6 +126,9 @@ class MLBPlayerHitsModel(QuantModel):
                 "hits_per_pa": round(hit_rate, 5),
                 "expected_pa": round(pa, 2),
                 "pitcher_factor": round(pitcher_factor, 3),
+                "platoon_factor": round(platoon, 3),
+                "statcast_hits_factor": round(statcast_hits, 3),
+                "umpire_hits_factor": round(ump_hits, 3),
                 "expected_hits": round(lam, 4),
                 "consensus_prob_over": (consensus_info["prob"]
                                         if consensus_info else None),

@@ -19,7 +19,7 @@ def mlb_live_page(request: Request):
     c = ctx.cfg(request)
     return ctx.render(request, "mlb_live.html", {
         "page": "mlb_live",
-        "board": live.get_live_board(c.memory_path),
+        "board": live.get_live_board(c.memory_path, c.ledger_path),
     })
 
 
@@ -28,5 +28,5 @@ def mlb_live_board_fragment(request: Request):
     """The polled board body (HTMX swaps this into the page every ~30s)."""
     c = ctx.cfg(request)
     return ctx.render(request, "components/mlb_games_board.html", {
-        "board": live.get_live_board(c.memory_path),
+        "board": live.get_live_board(c.memory_path, c.ledger_path),
     })

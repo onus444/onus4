@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 _MARKET_KEY = {
     "player_home_run": "batter_home_runs",
     "player_hits": "batter_hits",
+    "player_strikeouts": "pitcher_strikeouts",
 }
 
 

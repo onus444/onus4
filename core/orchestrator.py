@@ -911,6 +911,8 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
         # Time-driven niche notifications (e.g. MLB game-start alerts) — once per
         # cycle, after the niches have priced/followed this scan's markets.
         self._emit_niche_notifications()
+        # Game-time re-prices (e.g. MLB lineup/weather/umpire signal changes).
+        self._emit_niche_repredictions()
         # Back to rest between cycles — the activity dashboard reads this as
         # "idle" with the interval so it can show "next scan in Xm".
         self._set_phase("idle", {"interval_seconds": cfg_get(
@@ -941,6 +943,25 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
                         name, embed, priority=(spec or {}).get("priority"))
                 except Exception:  # noqa: BLE001
                     log.exception("notifications: send failed for %s", name)
+
+    def _emit_niche_repredictions(self) -> None:
+        """Re-run the prediction pipeline on markets a niche flagged for re-price
+        this scan (material game-time signal changes). Best-effort per niche."""
+        now = time.time()
+        for name, niche in self.niches.items():
+            status = self.memory.get_niche_status(name)
+            if (status and not status["enabled"]) or name in self._disabled_niches:
+                continue
+            try:
+                market_ids = niche.due_repredictions(now) or []
+            except Exception:  # noqa: BLE001
+                log.exception("repredict: due_repredictions failed for %s", name)
+                continue
+            for market_id in market_ids:
+                try:
+                    self._repredict_market(market_id)
+                except Exception:  # noqa: BLE001
+                    log.exception("repredict: failed for %s", market_id)
 
     # ------------------------------------------------------------- loop
     def run_forever(self) -> None:
@@ -1084,7 +1105,8 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
             return
         self._set_phase("auditing")
         try:
-            result = self.auditor.run_audit_cycle(niches=list(self.niches.keys()))
+            result = self.auditor.run_audit_cycle(
+                niches=list(self.niches.keys()), niche_registry=self.niches)
             log.info("audit cycle: audited=%d new=%d resurfaced=%d obsoleted=%d "
                      "(skipped=%s empty=%s)",
                      result.audited, result.new_suggestions, result.resurfaced,
@@ -1191,7 +1213,7 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
         def _run() -> None:
             try:
                 result = self.auditor.run_audit_cycle(
-                    niches=list(self.niches.keys()))
+                    niches=list(self.niches.keys()), niche_registry=self.niches)
                 log.info("startup audit: audited=%d new=%d",
                          getattr(result, "audited", 0),
                          getattr(result, "new_suggestions", 0))

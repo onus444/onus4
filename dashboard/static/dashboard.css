@@ -311,3 +311,24 @@ input.inp, select.inp {
   padding: 0 0.3rem; border-radius: 4px;
 }
 .kalshi-link-icon:hover { background: color-mix(in srgb, var(--info) 18%, transparent); }
+
+/* ----------------------------------------------------------- MLB live board */
+.mlb-scan-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: .75rem 1.25rem;
+}
+.mlb-game-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  flex-wrap: wrap; gap: .5rem;
+}
+.mlb-game-meta { display: flex; gap: .65rem; align-items: baseline; flex-wrap: wrap; }
+.mlb-bullet-list {
+  margin: 0; padding-left: 1.15rem; list-style: disc;
+  line-height: 1.45;
+}
+.mlb-intel-block {
+  padding: .55rem .65rem; border-radius: 8px;
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.mlb-action-block .mlb-prop-card:last-child { margin-bottom: 0; }

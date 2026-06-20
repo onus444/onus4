@@ -113,6 +113,68 @@ def _compute_fip(hr, bb, hbp, k, innings, constant) -> Optional[float]:
     return round((13 * hr + 3 * (bb + hbp) - 2 * k) / innings + constant, 2)
 
 
+def _game_log_rows(data: dict) -> list[dict]:
+    """Flatten a ``player_stat_data`` gameLog payload into stat rows."""
+    if not isinstance(data, dict):
+        return []
+    stats = data.get("stats")
+    if isinstance(stats, list) and stats:
+        splits = stats[0].get("splits") or []
+        return [s.get("stat", s) for s in splits if isinstance(s, dict)]
+    return []
+
+
+def _parse_lineup_payload(raw: dict) -> Optional[dict]:
+    """Best-effort lineup parse from ``boxscore_data`` / ``livefeed_data``."""
+    if not isinstance(raw, dict):
+        return None
+    # livefeed nests under liveData.boxscore; boxscore_data is flat home/away.
+    box = raw
+    if "liveData" in raw:
+        box = (raw.get("liveData") or {}).get("boxscore") or raw
+    home = _team_lineup_side(box.get("home") or box.get("teams", {}).get("home"))
+    away = _team_lineup_side(box.get("away") or box.get("teams", {}).get("away"))
+    if not home.get("batting_order") and not away.get("batting_order"):
+        return None
+    confirmed = bool(home.get("batting_order") or away.get("batting_order"))
+    return {"confirmed": confirmed, "home": home, "away": away}
+
+
+def _team_lineup_side(side: dict) -> dict:
+    """Extract batting order + probable starter id from one side blob."""
+    if not isinstance(side, dict):
+        return {"batting_order": [], "pitcher_id": None}
+    players = side.get("players") or {}
+    batters = side.get("batters") or side.get("battingOrder") or []
+    order: list[dict] = []
+    for idx, bid in enumerate(batters):
+        try:
+            pid = int(bid)
+        except (TypeError, ValueError):
+            continue
+        entry = players.get(f"ID{pid}") or players.get(str(pid)) or {}
+        person = entry.get("person") or entry
+        pos = (entry.get("position") or {}).get("abbreviation")
+        if pos == "P" and len(batters) <= 1:
+            continue
+        order.append({
+            "player_id": pid,
+            "name": person.get("fullName") or person.get("name"),
+            "order": idx + 1,
+            "bats": (person.get("batSide") or {}).get("code")
+            if isinstance(person.get("batSide"), dict)
+            else person.get("batSide"),
+        })
+    pitchers = side.get("pitchers") or []
+    pitcher_id = None
+    if pitchers:
+        try:
+            pitcher_id = int(pitchers[0])
+        except (TypeError, ValueError):
+            pitcher_id = None
+    return {"batting_order": order, "pitcher_id": pitcher_id}
+
+
 class MLBStatsAPISource(DataSource):
     """The MLB Stats API as an onus4 data source."""
 
@@ -539,6 +601,172 @@ class MLBStatsAPISource(DataSource):
 
         return self._cached(("h2h", team_a_id, team_b_id, season), _produce,
                             self._stats_ttl)
+
+    def get_player_profile(self, player_id: int) -> Optional[dict]:
+        """Bio fields the prop models need for platoon math: ``bats`` (L/R/S),
+        ``throws`` (L/R), ``full_name``. None when unavailable."""
+        if not player_id or statsapi is None:
+            return None
+
+        def _produce() -> Optional[dict]:
+            try:
+                resp = statsapi.get("people", {"personIds": player_id})
+            except Exception as exc:  # noqa: BLE001
+                log.info("mlb: player profile %s failed: %s", player_id, exc)
+                return None
+            people = (resp or {}).get("people") or []
+            if not people:
+                return None
+            p = people[0]
+            bat = (p.get("batSide") or {}).get("code")
+            throw = (p.get("pitchHand") or {}).get("code")
+            return {
+                "player_id": player_id,
+                "full_name": p.get("fullName") or p.get("firstName"),
+                "bats": bat,
+                "throws": throw,
+            }
+
+        return self._cached(("player_profile", player_id), _produce,
+                            self._stats_ttl)
+
+    def get_game_lineup(self, game_pk: int) -> Optional[dict]:
+        """Confirmed (or best-available) lineups for a game.
+
+        Returns ``{confirmed, home: {batting_order, pitcher_id}, away: {...}}``
+        where each batting_order entry is ``{player_id, name, order, bats}``.
+        ``confirmed`` is True when a non-empty batting order was parsed (the
+        official feed posted lineups). Cached briefly — lineups move near first
+        pitch."""
+        if not game_pk or statsapi is None:
+            return None
+        ttl = cfg_get(self.config, "mlb_lineup_cache_seconds", 120)
+
+        def _produce() -> Optional[dict]:
+            raw = None
+            for fn_name in ("boxscore_data", "livefeed_data"):
+                fn = getattr(statsapi, fn_name, None)
+                if not callable(fn):
+                    continue
+                try:
+                    raw = fn(int(game_pk))
+                except Exception as exc:  # noqa: BLE001
+                    log.info("mlb: %s(%s) failed: %s", fn_name, game_pk, exc)
+                    raw = None
+                if raw:
+                    break
+            if not raw:
+                return None
+            parsed = _parse_lineup_payload(raw)
+            if parsed is None:
+                return None
+            parsed["game_pk"] = int(game_pk)
+            return parsed
+
+        return self._cached(("lineup", int(game_pk)), _produce, ttl)
+
+    def get_game_officials(self, game_pk: int) -> list[dict]:
+        """Home-plate and base umpires when the game feed exposes them.
+        Each row: ``{official_type, full_name}`` (type often ``Home Plate``)."""
+        if not game_pk or statsapi is None:
+            return []
+        ttl = cfg_get(self.config, "mlb_lineup_cache_seconds", 120)
+
+        def _produce() -> list[dict]:
+            try:
+                resp = statsapi.get("game", {"gamePk": int(game_pk)})
+            except Exception as exc:  # noqa: BLE001
+                log.info("mlb: game officials %s failed: %s", game_pk, exc)
+                return []
+            officials = ((resp or {}).get("gameData") or {}).get("officials") or []
+            out: list[dict] = []
+            for o in officials:
+                if not isinstance(o, dict):
+                    continue
+                out.append({
+                    "official_type": o.get("officialType") or o.get("type"),
+                    "full_name": o.get("official", {}).get("fullName")
+                    if isinstance(o.get("official"), dict)
+                    else o.get("fullName"),
+                })
+            return out
+
+        return self._cached(("officials", int(game_pk)), _produce, ttl) or []
+
+    def get_pitcher_recent_starts(self, player_id: int, limit: int = 5,
+                                  season: int | None = None) -> list[dict]:
+        """Last ``limit`` started games: ``{date, ip, strikeouts, pitches,
+        game_pk, is_start}``. Powers workload / expected-IP projection."""
+        if not player_id or statsapi is None:
+            return []
+        season = season or self._current_season()
+        lim = max(1, min(int(limit), 15))
+
+        def _produce() -> list[dict]:
+            try:
+                data = statsapi.player_stat_data(
+                    int(player_id), group="pitching", type="gameLog")
+            except Exception as exc:  # noqa: BLE001
+                log.info("mlb: pitcher gameLog %s failed: %s", player_id, exc)
+                return []
+            rows = _game_log_rows(data)
+            starts: list[dict] = []
+            for row in reversed(rows):
+                gs = _to_int(row.get("gamesStarted") or row.get("gamesStarted"))
+                ip = _innings_to_float(row.get("inningsPitched"))
+                if ip is None or ip <= 0:
+                    continue
+                starts.append({
+                    "date": row.get("date") or row.get("gameDate"),
+                    "ip": ip,
+                    "strikeouts": _to_int(row.get("strikeOuts")),
+                    "pitches": _to_int(row.get("numberOfPitches")
+                                       or row.get("pitchesThrown")),
+                    "game_pk": _to_int(row.get("gamePk") or row.get("gameId")),
+                    "is_start": bool(gs) if gs is not None else ip >= 3.0,
+                })
+                if len(starts) >= lim:
+                    break
+            return list(reversed(starts))
+
+        return self._cached(("pitcher_starts", player_id, season, lim),
+                            _produce, self._stats_ttl) or []
+
+    def get_batter_recent_games(self, player_id: int, limit: int = 15,
+                                season: int | None = None) -> list[dict]:
+        """Recent hitting game-log rows: ``{date, pa, hr, h, ab}`` for rolling
+        form windows."""
+        if not player_id or statsapi is None:
+            return []
+        season = season or self._current_season()
+        lim = max(1, min(int(limit), 30))
+
+        def _produce() -> list[dict]:
+            try:
+                data = statsapi.player_stat_data(
+                    int(player_id), group="hitting", type="gameLog")
+            except Exception as exc:  # noqa: BLE001
+                log.info("mlb: batter gameLog %s failed: %s", player_id, exc)
+                return []
+            rows = _game_log_rows(data)
+            recent: list[dict] = []
+            for row in reversed(rows):
+                pa = _to_int(row.get("plateAppearances"))
+                if not pa:
+                    continue
+                recent.append({
+                    "date": row.get("date") or row.get("gameDate"),
+                    "pa": pa,
+                    "hr": _to_int(row.get("homeRuns")) or 0,
+                    "h": _to_int(row.get("hits")) or 0,
+                    "ab": _to_int(row.get("atBats")) or 0,
+                })
+                if len(recent) >= lim:
+                    break
+            return list(reversed(recent))
+
+        return self._cached(("batter_games", player_id, season, lim),
+                            _produce, self._stats_ttl) or []
 
     # ------------------------------------------------------- internals
     def _team_stat_split(self, team_id: int, season: int, group: str) -> dict:

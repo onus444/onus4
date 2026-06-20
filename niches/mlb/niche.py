@@ -21,9 +21,13 @@ from niches.mlb.labels import outcome_labels_from_metadata as mlb_outcome_labels
 from engine.prediction import Prediction
 from niches.base import MarketType, Niche, QuantModel
 from niches.mlb.config import MLBConfig
+from niches.mlb.lineup import is_scratched
 from niches.mlb.matchup import build_matchup_patch
 from niches.mlb.prop_consensus import MLBPropConsensus
+from niches.mlb.prop_enrichment import build_prop_enrichment_patch
 from niches.mlb.prop_game import resolve_prop_game
+from niches.mlb.reprice import check_and_queue_repredicts
+from niches.mlb.audit_checks import mlb_audit_heuristics
 from niches.mlb.discovery import MLBDiscovery
 from niches.mlb.live_board import build_live_board
 from niches.mlb.models.pitcher_strikeouts import MLBPitcherStrikeoutsModel
@@ -87,9 +91,10 @@ class MLBNiche(Niche):
         return MLB_RESEARCHER_SYSTEM_PROMPT
 
     def research_tools(self) -> dict:
-        """Sprint 14: expose the four MLB enrichment tools (weather, injuries,
-        splits, advanced pitcher stats) to the AI researcher. The orchestrator
-        registers and dispatches these generically — see niches/mlb/research_tools.py."""
+        """Sprint 14: expose MLB enrichment tools (schedule, weather, injuries,
+        splits, advanced pitcher stats, confirmed lineup) to the AI researcher.
+        The orchestrator registers and dispatches these generically — see
+        niches/mlb/research_tools.py."""
         if self._research_tools is None:
             self._research_tools = MLBResearchTools(
                 self._resolver(), normalizers=self.normalizers,
@@ -173,6 +178,14 @@ class MLBNiche(Niche):
             meta = {**meta, **patch}
             # Opposing-side facts (opp starter HR9/K9, park, opponent lineup K%).
             meta = {**meta, **build_matchup_patch(meta, ctx)}
+            # Game-time enrichment (lineup PA, platoon, workload, rolling, Statcast,
+            # umpire). Scratch veto fires before the model runs.
+            meta = {**meta, **build_prop_enrichment_patch(game, meta, ctx)}
+            if is_scratched(meta):
+                log.info("mlb: %s scratched (%s) — abstaining",
+                         market.market_id, meta.get("scratch_reason"))
+                return None
+            meta = {**meta, **build_validation_patch(game, meta, slate)}
 
         model = self.models[model_key]
         try:
@@ -182,8 +195,12 @@ class MLBNiche(Niche):
                           model.model_name, market.market_id)
             return None
         self._last_data_at = time.time()
-        if prediction is not None and ctx.get("data_sources_consulted"):
-            prediction.data_sources_consulted = ctx["data_sources_consulted"]
+        if prediction is not None:
+            if game is not None:
+                vpatch = build_validation_patch(game, meta, slate)
+                prediction.features = {**(prediction.features or {}), **vpatch}
+            if ctx.get("data_sources_consulted"):
+                prediction.data_sources_consulted = ctx["data_sources_consulted"]
         return prediction
 
     # ------------------------------------------------ time-driven notifications
@@ -216,6 +233,26 @@ class MLBNiche(Niche):
         except Exception:  # noqa: BLE001 — notifications are best-effort
             log.exception("mlb: due_notifications failed")
             return []
+
+    def due_repredictions(self, now: float) -> list[str]:
+        """Followed market ids that need a fresh predict after a material game-time
+        signal change (lineup post, scratch, weather, umpire). Called once per scan
+        after pricing; the orchestrator re-runs the full pipeline on each id."""
+        if self.memory is None:
+            return []
+        try:
+            ctx = self._build_context()
+            slate = ctx.get("mlb_slate")
+            followed = self.memory.get_followed_markets("mlb")
+            return check_and_queue_repredicts(
+                self.memory, slate, followed, ctx, self.config)
+        except Exception:  # noqa: BLE001 — reprice queue is best-effort
+            log.exception("mlb: due_repredictions failed")
+            return []
+
+    def audit_heuristics(self, memory, ledger) -> list:
+        """MLB integrity checks for the hourly auditor (player/team/game/prop)."""
+        return mlb_audit_heuristics(memory, ledger)
 
     def _game_start_alerts(self, board: dict, now: float) -> list[dict]:
         """Derive the unsent game-start / now-live alert specs from the board and
@@ -293,6 +330,7 @@ class MLBNiche(Niche):
             # normalizers; predict() attaches the list to the Prediction.
             "data_sources_consulted": [],
             "niche_name": "mlb",
+            "config": self.config,
         }
 
     def _prop_consensus(self) -> Optional["MLBPropConsensus"]:

@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import time
 
+from niches.mlb.board_intel import game_intel_bullets, prop_opportunity_line
 from niches.mlb.labels import PLAYER_PROP_TYPES, bet_type_label
 from niches.mlb.prop_game import resolve_prop_game
 from niches.mlb.slate import FINAL, LIVE, PREGAME, SCHEDULED
@@ -68,6 +69,7 @@ def build_live_board(slate, followed_markets, context,
         order.append(pk)
 
     memory = context.get("memory") if context else None
+    signals = _stored_signals(memory)
     unmatched: list = []
     for m in followed_markets or []:
         meta = m.get("metadata") or {}
@@ -79,6 +81,12 @@ def build_live_board(slate, followed_markets, context,
             games_by_pk[pk]["props"].append(prop)
         else:
             unmatched.append(prop)
+
+    for pk in order:
+        entry = games_by_pk[pk]
+        entry["intel"] = game_intel_bullets(entry, context, signals)
+        entry["actionable_props"] = [
+            p for p in (entry.get("props") or []) if p.get("actionable")]
 
     games = sorted((games_by_pk[pk] for pk in order),
                    key=lambda e: (_STATE_ORDER.get(e["state"], 9),
@@ -96,6 +104,16 @@ def _match_game_pk(meta: dict, slate, context):
     return game.get("game_id") if game else None
 
 
+def _stored_signals(memory) -> dict:
+    if memory is None:
+        return {}
+    try:
+        raw = memory.system.get_system_state("mlb_game_signals") or {}
+    except Exception:  # noqa: BLE001
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
 def _prop_view(market: dict, meta: dict, memory) -> dict:
     """The operator-facing prop card: who, what prop + line, and the system's
     standing recommendation (side / probability / confidence)."""
@@ -106,14 +124,29 @@ def _prop_view(market: dict, meta: dict, memory) -> dict:
         except Exception:  # noqa: BLE001 — decision is optional context
             dec = None
     dec = dec or {}
-    return {
+    direction = dec.get("direction")
+    dir_up = str(direction or "").upper()
+    actionable = dir_up in ("YES", "NO") and not meta.get("player_scratched")
+    key_points = dec.get("key_points") or []
+    summary = dec.get("summary") or ""
+    quant_flags = dec.get("quant_flags") or []
+    view = {
         "market_id": market.get("market_id"),
         "player": (meta.get("subject_player_name")
                    or meta.get("subject_player")),
         "market_type": meta.get("market_type"),
         "label": bet_type_label(meta.get("market_type")),
         "line": meta.get("threshold"),
-        "direction": dec.get("direction"),
+        "direction": direction,
         "model_prob": dec.get("probability"),
         "confidence": dec.get("confidence"),
+        "summary": summary,
+        "key_points": key_points[:5],
+        "quant_flags": quant_flags[:3],
+        "intel": [],
+        "actionable": actionable,
+        "matched_game_pk": meta.get("matched_game_pk"),
     }
+    if actionable:
+        view["opportunity"] = prop_opportunity_line(view)
+    return view

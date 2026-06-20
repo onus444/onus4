@@ -1,0 +1,67 @@
+"""Prop enrichment composer — one patch seam for all game-time features.
+
+Single responsibility: after ``resolve_prop_game`` and ``build_matchup_patch``,
+call every enrichment module (lineup, platoon, workload, rolling form,
+Statcast, umpire) and merge their metadata patches. The niche calls ONLY this
+function so models stay dumb and each concern stays in its own file.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from niches.mlb.lineup import lineup_patch
+from niches.mlb.player_knowledge import MLBPlayerKnowledge
+from niches.mlb.player_names import normalize_player_name
+from niches.mlb.platoon import platoon_patch
+from niches.mlb.rolling_form import rolling_form_patch
+from niches.mlb.statcast_enrichment import statcast_patch
+from niches.mlb.umpire_factors import umpire_patch
+from niches.mlb.workload import workload_patch
+
+log = logging.getLogger(__name__)
+
+
+def _merge(patch: dict, label: str, fn, *args) -> dict:
+    try:
+        part = fn(*args)
+    except Exception:  # noqa: BLE001
+        log.exception("mlb enrichment: %s failed", label)
+        part = {}
+    if part:
+        patch = {**patch, **part}
+    return patch
+
+
+def build_prop_enrichment_patch(game: dict, meta: dict, context: dict) -> dict:
+    """Merged metadata patch from all enrichment layers. Never raises."""
+    meta = {**meta, **_ensure_subject_id(meta, context)}
+    patch: dict = {}
+    patch = _merge(patch, "lineup", lineup_patch, game, meta, context)
+    m = {**meta, **patch}
+    patch = _merge(patch, "workload", workload_patch, m, context)
+    m = {**meta, **patch}
+    patch = _merge(patch, "platoon", platoon_patch, m, context)
+    patch = _merge(patch, "statcast", statcast_patch, m, context)
+    patch = _merge(patch, "umpire", umpire_patch, game, context)
+    patch = _merge(patch, "rolling", rolling_form_patch, m, context)
+    return patch
+
+
+def _ensure_subject_id(meta: dict, context: dict) -> dict:
+    """Resolve ``subject_player_id`` early so lineup/rolling layers can run."""
+    if meta.get("subject_player_id"):
+        return {}
+    memory = context.get("memory")
+    repo = getattr(memory, "mlb_players", None) if memory else None
+    if repo is None:
+        return {}
+    name = meta.get("subject_player_name") or meta.get("subject_player")
+    if not name:
+        return {}
+    know = MLBPlayerKnowledge(repo, context.get("mlb_stats_api"))
+    rid = know.resolve_id(
+        name, mlb_id=meta.get("subject_player_id"),
+        team_id=meta.get("subject_player_team_id"),
+        position="P" if meta.get("market_type") == "player_strikeouts" else None)
+    return {"subject_player_id": rid} if rid else {}

@@ -256,7 +256,8 @@ class TheOddsAPISource(DataSource):
         for bk in event.get("bookmakers", []) or []:
             for mkt in bk.get("markets", []) or []:
                 key = mkt.get("key")
-                if key not in ("batter_home_runs", "batter_hits"):
+                if key not in ("batter_home_runs", "batter_hits",
+                               "pitcher_strikeouts"):
                     continue
                 # Group this book's outcomes by player so we can de-vig the
                 # two complementary sides (Yes/No or Over/Under) together.
@@ -343,6 +344,12 @@ def _devig_prop(market_key: str, slot: dict) -> tuple[float | None, float | None
         pos = 1.0 / yes
         return pos / (pos + 1.0 / no), point
     if market_key == "batter_hits":
+        over, under = slot.get("over"), slot.get("under")
+        if not over or not under:
+            return None, None
+        pos = 1.0 / over
+        return pos / (pos + 1.0 / under), point
+    if market_key == "pitcher_strikeouts":
         over, under = slot.get("over"), slot.get("under")
         if not over or not under:
             return None, None

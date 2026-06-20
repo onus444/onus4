@@ -268,6 +268,21 @@ class GlobalConfig:
         # the book is part of the edge signal, so we blend rather than defer. 0.0
         # disables blending entirely (quant stands alone).
         self.mlb_consensus_blend_weight = 0.40
+        # Player-prop day-of focus: only price props inside this many hours of
+        # first pitch (and while live). Game-start alerts use a separate lead.
+        self.mlb_pregame_window_hours = 3.0
+        self.mlb_game_alert_lead_minutes = 45
+        self.mlb_require_slate_game = True
+        self.mlb_only_actionable_games = True
+        # Confirmed lineups / officials cache (short — moves near first pitch).
+        self.mlb_lineup_cache_seconds = 120
+        # Rolling-form windows for prop quant (game-log slices).
+        self.mlb_batter_rolling_games = 15
+        self.mlb_pitcher_rolling_starts = 5
+        self.mlb_rolling_blend_weight = 0.35   # weight on rolling vs season rate
+        # Game-time re-price: when lineup/scratch/weather/umpire fingerprint
+        # changes materially, followed props for that game get re-predicted.
+        self.mlb_game_signal_reprice_enabled = True
 
         # ------------------------------------------------------------------
         # Multi-source enrichment (Sprint 14 — all keyless, no signup).
@@ -326,7 +341,8 @@ class GlobalConfig:
         # the cap or the monthly budget is hit.
         self.the_odds_api_event_odds_enabled = True
         self.the_odds_api_player_prop_markets = ["batter_home_runs",
-                                                 "batter_hits"]
+                                                 "batter_hits",
+                                                 "pitcher_strikeouts"]
         # Cap on how many distinct games per day we'll spend event-odds credits
         # on, so the free 500/month budget comfortably survives a full season.
         self.the_odds_api_event_odds_max_games_per_day = 3

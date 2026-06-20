@@ -16,12 +16,14 @@ import logging
 import math
 import time
 
+from config import cfg_get
 from engine.confidence import compute_confidence
 from engine.prediction import Prediction
 from niches.base import QuantModel
 from niches.mlb.matchup_history import blend as blend_matchup
 from niches.mlb.matchup_history import record_prop_outcome
 from niches.mlb.player_knowledge import MLBPlayerKnowledge
+from niches.mlb.rolling_form import blend_rate
 
 log = logging.getLogger(__name__)
 
@@ -68,10 +70,17 @@ class MLBPlayerHomeRunModel(QuantModel):
                      market.market_id, player)
             return None
 
+        w_roll = cfg_get(context.get("config"), "mlb_rolling_blend_weight", 0.35)
+        if metadata.get("rolling_hr_rate") is not None:
+            hr_rate = blend_rate(hr_rate, metadata.get("rolling_hr_rate"), w_roll)
+
         pa = float(metadata.get("expected_pa") or DEFAULT_PA_PER_GAME)
         pitcher_factor = _pitcher_factor(metadata)
+        platoon = float(metadata.get("platoon_factor") or 1.0)
         park_factor = _park_factor(metadata)
-        lam = max(1e-4, pa * hr_rate * pitcher_factor * park_factor)
+        statcast_hr = float(metadata.get("statcast_hr_factor") or 1.0)
+        lam = max(1e-4, pa * hr_rate * pitcher_factor * platoon
+                  * park_factor * statcast_hr)
         prob = 1.0 - math.exp(-lam)
 
         consensus_info = _consensus_blend(context, player, "player_home_run")
@@ -91,6 +100,10 @@ class MLBPlayerHomeRunModel(QuantModel):
                 "opposing_pitcher": pitcher_factor != 1.0,
                 "park_factor": park_factor != 1.0,
                 "consensus": consensus_info is not None,
+                "platoon": platoon != 1.0,
+                "statcast": statcast_hr != 1.0,
+                "lineup_pa": metadata.get("lineup_slot_pa") is not None,
+                "rolling_form": metadata.get("rolling_hr_rate") is not None,
             },
             historical_brier=brier, settled_sample_size=n)
 
@@ -107,7 +120,9 @@ class MLBPlayerHomeRunModel(QuantModel):
                 "hr_per_pa": round(hr_rate, 5),
                 "expected_pa": round(pa, 2),
                 "pitcher_factor": round(pitcher_factor, 3),
+                "platoon_factor": round(platoon, 3),
                 "park_factor": round(park_factor, 3),
+                "statcast_hr_factor": round(statcast_hr, 3),
                 "expected_hr": round(lam, 4),
                 "consensus_prob": (consensus_info["prob"]
                                    if consensus_info else None),

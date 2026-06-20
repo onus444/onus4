@@ -35,6 +35,17 @@ def test_live_page_renders_games_and_props(tmp_path):
             "game_pk": 1, "home_team": "Pirates", "away_team": "Cubs",
             "venue": "PNC Park", "game_datetime": "2026-06-20T23:05:00Z",
             "state": "live",
+            "intel": ["Game state: LIVE", "1 followed prop(s) · 1 actionable recommendation(s)"],
+            "actionable_props": [{
+                "market_id": "KXMLBSO-1", "player": "Paul Skenes",
+                "market_type": "player_strikeouts",
+                "label": "Pitcher Strikeouts O/U", "line": 6.5,
+                "direction": "YES", "model_prob": 0.63, "confidence": 0.7,
+                "actionable": True,
+                "opportunity": "Paul Skenes · Pitcher Strikeouts O/U · line 6.5 · → YES · (63% model)",
+                "summary": "High-K arm vs whiff-prone lineup",
+                "key_points": ["K/9 supports the over", "Normal workload expected"],
+            }],
             "props": [{
                 "market_id": "KXMLBSO-1", "player": "Paul Skenes",
                 "market_type": "player_strikeouts",
@@ -51,6 +62,8 @@ def test_live_page_renders_games_and_props(tmp_path):
     assert "Cubs" in r.text and "Pirates" in r.text
     assert "Paul Skenes" in r.text
     assert "LIVE" in r.text
+    assert "Actionable prop bets" in r.text
+    assert "What we know about this game" in r.text
 
     # The HTMX-polled fragment renders the same board body on its own.
     frag = client.get("/mlb/live/board")

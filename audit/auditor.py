@@ -57,7 +57,8 @@ class AuditorAI:
         # is injected, or one is built lazily. The auditor runs on the deep tier.
         self.llm = llm or LLMClient(config, client=anthropic_client)
 
-    def run_audit_cycle(self, niches: list[str]) -> AuditCycleResult:
+    def run_audit_cycle(self, niches: list[str],
+                        niche_registry=None) -> AuditCycleResult:
         """Execute one full audit pass. Records the cycle in audit_history. Safe
         to call from a scheduled thread — never raises (failures are caught,
         logged, and recorded on the history row)."""
@@ -79,7 +80,8 @@ class AuditorAI:
         try:
             heuristics = find_heuristic_suggestions(
                 self.memory, self.ledger,
-                phantom_suppression_hours=phantom_hours)
+                phantom_suppression_hours=phantom_hours,
+                niche_registry=niche_registry)
         except Exception:  # noqa: BLE001
             log.exception("auditor: heuristic pass failed")
             heuristics = []
@@ -102,7 +104,8 @@ class AuditorAI:
         # still land) when the budget can't cover it.
         if self.budget is None or self.budget.can_spend():
             try:
-                context = self._build_audit_context(sample, niches)
+                context = self._build_audit_context(
+                    sample, niches, niche_registry=niche_registry)
                 ai_suggestions, obsolete_marks = self._call_auditor_ai(context)
                 # Drop LLM findings that cite a source file which exists nowhere
                 # in the repo — the auditor sees only prediction text, so a
@@ -179,7 +182,8 @@ class AuditorAI:
         return n
 
     def _build_audit_context(self, sample: list[dict],
-                             niches: list[str]) -> str:
+                             niches: list[str],
+                             niche_registry=None) -> str:
         architecture = self._architecture_summary(niches)
         open_suggestions = []
         if self.memory is not None:
@@ -204,7 +208,8 @@ class AuditorAI:
                  "severity": s.severity, "affected_niche": s.affected_niche}
                 for s in find_heuristic_suggestions(
                     self.memory, self.ledger,
-                    phantom_suppression_hours=phantom_hours)]
+                    phantom_suppression_hours=phantom_hours,
+                    niche_registry=niche_registry)]
         except Exception:  # noqa: BLE001
             heuristic_findings = []
         return build_audit_context_text(architecture, open_suggestions,

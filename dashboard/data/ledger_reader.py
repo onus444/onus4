@@ -261,6 +261,16 @@ def get_bet_intent(path: str, market_id: str) -> Optional[dict]:
     return dict(rows[0]) if rows else None
 
 
+def latest_prediction_features(path: str, market_id: str) -> dict:
+    """Parse ``features_json`` from the latest ledger prediction for a market."""
+    rows = _q(path,
+              "SELECT features_json FROM predictions WHERE market_id = ? "
+              "ORDER BY created_at DESC LIMIT 1", (market_id,))
+    if not rows:
+        return {}
+    return _loads(rows[0]["features_json"], {})
+
+
 def get_niche_models(path: str, niche: str) -> list[str]:
     """Distinct model names the bot has actually run for this niche (so the
     dashboard can list 'active models' without importing the niche)."""

@@ -304,6 +304,57 @@ class PyBaseballSource(DataSource):
         return self._disk_cached(f"splits:{team_abbr}:{split_type}:{season}",
                                  self._ttl_splits, _produce)
 
+    def get_batter_statcast_profile(self, player_name: str,
+                                    season: int | None = None) -> dict:
+        """Expected-contact profile for a hitter: ``barrel_pct``, ``xwoba``,
+        ``hard_hit_pct``, ``avg_exit_velo``. Sourced from FanGraphs/Statcast
+        season tables when columns exist; {} when unavailable."""
+        season = season or self._current_season()
+        key = f"statcast_batter:{_norm_name(player_name)}:{season}"
+
+        def _produce() -> dict:
+            df = self._call("batting_stats", season, qual=0)
+            recs = self._df_records(df)
+            row = _find_name_row(recs, player_name)
+            if not row:
+                return {}
+            return {
+                "player": player_name,
+                "season": season,
+                "barrel_pct": _pct(row.get("Barrel%") or row.get("Barrel")),
+                "xwoba": _to_float(row.get("xwOBA") or row.get("xWOBA")),
+                "hard_hit_pct": _pct(row.get("HardHit%") or row.get("Hard%")),
+                "avg_exit_velo": _to_float(row.get("EV") or row.get("Avg EV")),
+                "woba": _to_float(row.get("wOBA")),
+            }
+
+        return self._disk_cached(key, self._ttl_player, _produce) or {}
+
+    def get_pitcher_statcast_profile(self, player_name: str,
+                                     season: int | None = None) -> dict:
+        """Pitcher expected-stuff profile: ``csw_pct``, ``whiff_pct``,
+        ``xera``, ``xfip``. From FanGraphs pitching table / Statcast columns."""
+        season = season or self._current_season()
+        key = f"statcast_pitcher:{_norm_name(player_name)}:{season}"
+
+        def _produce() -> dict:
+            df = self._call("pitching_stats", season, qual=0)
+            recs = self._df_records(df)
+            row = _find_name_row(recs, player_name)
+            if not row:
+                return {}
+            return {
+                "player": player_name,
+                "season": season,
+                "csw_pct": _pct(row.get("CSW%") or row.get("CSW")),
+                "whiff_pct": _pct(row.get("SwStr%") or row.get("Whiff%")),
+                "xera": _to_float(row.get("xERA") or row.get("xera")),
+                "xfip": _to_float(row.get("xFIP")),
+                "k_pct": _pct(row.get("K%")),
+            }
+
+        return self._disk_cached(key, self._ttl_player, _produce) or {}
+
     # ------------------------------------------------------- DataSource ABC
     def fetch(self, query: dict) -> Any:
         """Generic get() entry (used by the AI's fetch_data tool). Routes each

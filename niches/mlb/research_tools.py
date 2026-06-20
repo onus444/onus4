@@ -107,6 +107,10 @@ class MLBResearchTools:
                 "definition": self._pitcher_def(),
                 "handler": self.get_pitcher_advanced_stats,
             },
+            "get_confirmed_lineup": {
+                "definition": self._lineup_def(),
+                "handler": self.get_confirmed_lineup,
+            },
         }
 
     # ----------------------------------------------------------- handlers
@@ -295,6 +299,47 @@ class MLBResearchTools:
             out["season"] = stats.season
         return out
 
+    def get_confirmed_lineup(self, tool_input: dict) -> dict:
+        """Return the posted batting order and listed starters for a game."""
+        pk = tool_input.get("game_pk")
+        if pk is None:
+            ticker = str(tool_input.get("ticker", "")).strip()
+            if not ticker:
+                return self._empty("mlb_stats_api", "entity_not_found",
+                                   "game_pk or ticker required")
+            meta = parse_mlb_ticker(ticker)
+            if meta.get("market_type") == "unknown":
+                return self._empty("mlb_stats_api", "parse_failed",
+                                   meta.get("parse_error", ""), ticker=ticker)
+            res = MLBGameResolver(
+                self.resolver, self._get_source("mlb_stats_api")).resolve(meta)
+            if res.game_pk is None:
+                return self._empty("mlb_stats_api", "entity_not_found",
+                                   res.note or "game not on slate", ticker=ticker)
+            pk = res.game_pk
+        api = self._get_source("mlb_stats_api")
+        if api is None or not hasattr(api, "get_game_lineup"):
+            return self._empty("mlb_stats_api", "disabled",
+                               "mlb_stats_api unavailable", game_pk=pk)
+        try:
+            lineup = api.get_game_lineup(int(pk))
+        except Exception as exc:  # noqa: BLE001
+            log.info("mlb lineup tool: fetch failed pk=%s: %s", pk, exc)
+            return self._empty("mlb_stats_api", "parse_error", str(exc),
+                               game_pk=pk)
+        if not lineup:
+            return self._empty("mlb_stats_api", "source_returned_empty",
+                               "lineup not posted yet", game_pk=pk)
+        return {
+            "game_pk": int(pk),
+            "source": "mlb_stats_api",
+            "is_empty": False,
+            "empty_reason": "ok",
+            "confirmed": bool(lineup.get("confirmed")),
+            "home": _lineup_side_payload(lineup.get("home")),
+            "away": _lineup_side_payload(lineup.get("away")),
+        }
+
     # ----------------------------------------------------------- internals
     @staticmethod
     def _meta_fields(meta) -> dict:
@@ -428,3 +473,42 @@ class MLBResearchTools:
                 "required": ["player_name"],
             },
         }
+
+    @staticmethod
+    def _lineup_def() -> dict:
+        return {
+            "name": "get_confirmed_lineup",
+            "description": (
+                "Get the posted batting order and listed starters for a game. "
+                "Returns confirmed=true when MLB has posted the official card, "
+                "each side's batting order (slot + player), and the listed "
+                "starting pitcher id. Critical for batter props (PA and scratch "
+                "veto) and for confirming the strikeout prop's pitcher is still "
+                "starting. Pass game_pk from the Features block, or a ticker to "
+                "resolve the game first."),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "game_pk": {
+                        "type": "integer",
+                        "description": "MLB Stats API gamePk from Features."},
+                    "ticker": {
+                        "type": "string",
+                        "description": "Kalshi ticker if game_pk is unknown."},
+                },
+            },
+        }
+
+
+def _lineup_side_payload(side: dict | None) -> dict:
+    side = side or {}
+    order = [
+        {"slot": e.get("order"), "player_id": e.get("player_id"),
+         "name": e.get("name")}
+        for e in (side.get("batting_order") or [])
+    ]
+    return {
+        "pitcher_id": side.get("pitcher_id"),
+        "pitcher_name": side.get("pitcher_name"),
+        "batting_order": order,
+    }

@@ -2,15 +2,11 @@
 
 Single responsibility: estimate P(a named starting pitcher records > line
 strikeouts in a game). Models strikeouts as Poisson over the start's innings:
-``lambda = (K/9) x (expected_IP / 9) x opponent_factor``, then ``P(X > line)``.
+``lambda = (K/9) x (expected_IP / 9) x opponent_factor x umpire_factor x
+statcast_factor``, then ``P(X > line)``.
 
-The pitcher's own season K/9 and innings-per-start are the real signal; the
-opposing lineup's team strikeout rate (high-K offenses inflate punchouts) is an
-optional matchup refinement that defaults to neutral when the game isn't
-resolved. Abstains (None) whenever the line or the pitcher's K/9 can't resolve.
-
-This is the strongest-fit MLB prop for the data we have: probable starters are
-known in advance and the pitcher's K-rate is a stable, id-keyed season stat.
+Enrichment layers supply expected IP (workload), rolling K/9, Statcast CSW%,
+umpire zone tendency, and book consensus when available.
 """
 
 from __future__ import annotations
@@ -18,24 +14,23 @@ from __future__ import annotations
 import logging
 import time
 
+from config import cfg_get
 from engine.confidence import compute_confidence
 from engine.prediction import Prediction
 from niches.base import QuantModel
 from niches.mlb.matchup_history import blend as blend_matchup
 from niches.mlb.matchup_history import record_prop_outcome
+from niches.mlb.models.player_home_run import _consensus_blend
 from niches.mlb.models.poisson import poisson_over
 from niches.mlb.player_knowledge import MLBPlayerKnowledge
+from niches.mlb.rolling_form import blend_rate
 
 log = logging.getLogger(__name__)
 
 MODEL_NAME = "mlb_pitcher_strikeouts_v1"
 
-# Innings a healthy MLB starter is expected to work when we can't derive it from
-# the pitcher's own IP-per-start, and the league-average lineup strikeout rate
-# the opponent factor is measured against.
 DEFAULT_IP_PER_START = 5.3
 LEAGUE_BAT_K_PCT = 0.225
-# Bounds keep a single great/poor matchup from dominating the season rate.
 _MIN_OPP_FACTOR = 0.80
 _MAX_OPP_FACTOR = 1.20
 _MIN_IP = 3.5
@@ -57,13 +52,13 @@ class MLBPitcherStrikeoutsModel(QuantModel):
 
     @property
     def optional_features(self) -> list[str]:
-        return ["opp_team_k", "expected_ip"]
+        return ["opp_team_k", "expected_ip", "consensus", "umpire",
+                "statcast", "rolling_form"]
 
-    # ------------------------------------------------------------------
     def predict(self, market, metadata, context) -> Prediction | None:
         threshold = metadata.get("threshold")
         if threshold is None:
-            return None  # no line, no over/under
+            return None
         pitcher = (metadata.get("subject_player_name")
                    or metadata.get("subject_player"))
         if not pitcher:
@@ -80,12 +75,28 @@ class MLBPitcherStrikeoutsModel(QuantModel):
                      market.market_id, pitcher)
             return None
 
+        w_roll = cfg_get(context.get("config"), "mlb_rolling_blend_weight", 0.35)
+        if metadata.get("rolling_k9") is not None:
+            k9 = blend_rate(k9, metadata.get("rolling_k9"), w_roll)
+
+        statcast_k = metadata.get("statcast_k_factor") or 1.0
+        k9 = float(k9) * float(statcast_k)
+
         expected_ip = _expected_ip(metadata, ip_per_start)
         opp_factor = _opponent_factor(metadata)
-        lam = max(0.05, float(k9) * (expected_ip / 9.0) * opp_factor)
+        ump_factor = float(metadata.get("umpire_k_factor") or 1.0)
+        lam = max(0.05, float(k9) * (expected_ip / 9.0) * opp_factor * ump_factor)
         prob_over = poisson_over(lam, float(threshold))
         prob_over = max(0.03, min(0.97, prob_over))
-        # Shrink toward this pitcher's empirical over-rate vs THIS lineup, if any.
+
+        consensus_info = _consensus_blend(context, pitcher, "player_strikeouts")
+        if consensus_info and abs(consensus_info.get("point", threshold)
+                                  - float(threshold)) <= 0.5:
+            w = consensus_info["weight"]
+            prob_over = (1.0 - w) * prob_over + w * consensus_info["prob"]
+        else:
+            consensus_info = None
+
         prob_over, mh = blend_matchup(prob_over, metadata.get("matchup_history"))
 
         memory = context.get("memory")
@@ -97,6 +108,10 @@ class MLBPitcherStrikeoutsModel(QuantModel):
                 "opp_team_k": opp_factor != 1.0,
                 "expected_ip": metadata.get("expected_ip") is not None
                 or ip_per_start is not None,
+                "consensus": consensus_info is not None,
+                "umpire": ump_factor != 1.0,
+                "statcast": statcast_k != 1.0,
+                "rolling_form": metadata.get("rolling_k9") is not None,
             },
             historical_brier=brier, settled_sample_size=n)
 
@@ -106,8 +121,6 @@ class MLBPitcherStrikeoutsModel(QuantModel):
             confidence=comps.overall, confidence_components=comps.as_dict(),
             features={
                 "market_type": self.market_type,
-                # One-line statement of exactly what this prop is, so the AI
-                # researcher's Features block names the target unambiguously.
                 "prop_target": (f"pitcher strikeouts O/U {threshold} "
                                 f"(YES = over); model expects {lam:.2f} K"),
                 "subject_player": pitcher,
@@ -117,22 +130,25 @@ class MLBPitcherStrikeoutsModel(QuantModel):
                 "expected_ip": round(expected_ip, 2),
                 "opp_team_k_pct": metadata.get("opp_team_k_pct"),
                 "opp_factor": round(opp_factor, 3),
+                "umpire_k_factor": round(ump_factor, 3),
+                "statcast_k_factor": round(statcast_k, 3),
+                "rolling_k9": metadata.get("rolling_k9"),
+                "home_plate_umpire": metadata.get("home_plate_umpire"),
+                "lineup_confirmed": metadata.get("lineup_confirmed"),
                 "expected_strikeouts": round(lam, 3),
-                # Opponent identity (persisted so settlement can record the
-                # pair) + the head-to-head record that nudged this estimate.
                 "opponent_team_id": metadata.get("opponent_team_id"),
                 "matched_game_pk": metadata.get("matched_game_pk"),
                 "matchup_history": mh,
+                "consensus_prob_over": (consensus_info["prob"]
+                                        if consensus_info else None),
             },
             rationale=(
                 f"{pitcher}: {float(k9):.2f} K/9 x {expected_ip:.1f} IP "
-                f"(opponent x{opp_factor:.2f}) = {lam:.2f} expected K; "
-                f"Poisson P(> {threshold}) = {prob_over:.3f}"),
+                f"(opp x{opp_factor:.2f}, ump x{ump_factor:.2f}) "
+                f"= {lam:.2f} expected K; P(> {threshold}) = {prob_over:.3f}"),
             data_as_of=time.time())
 
     def update_from_outcome(self, prediction_record, outcome_yes, context):
-        """Record this settled start against the pair (pitcher vs the opposing
-        lineup) so the strikeout-vs-team history sharpens over time."""
         feats = prediction_record.get("features") or {}
         record_prop_outcome(
             context.get("memory"), self.market_type,
@@ -140,7 +156,6 @@ class MLBPitcherStrikeoutsModel(QuantModel):
             line=feats.get("threshold"), game_pk=feats.get("matched_game_pk"))
 
 
-# --------------------------------------------------------- helpers
 def _knowledge(context):
     memory = context.get("memory")
     repo = getattr(memory, "mlb_players", None) if memory else None
@@ -150,9 +165,6 @@ def _knowledge(context):
 
 
 def _expected_ip(metadata, ip_per_start) -> float:
-    """Innings to project for this start: an explicit override, else the
-    pitcher's own season IP-per-start, else the league default — all clamped to a
-    plausible starter range."""
     raw = metadata.get("expected_ip")
     if raw is None:
         raw = ip_per_start
@@ -164,8 +176,6 @@ def _expected_ip(metadata, ip_per_start) -> float:
 
 
 def _opponent_factor(metadata) -> float:
-    """Multiplier from the opposing lineup's strikeout rate vs league average, or
-    1.0 when the opponent isn't resolved — a neutral, honest default."""
     k_pct = metadata.get("opp_team_k_pct")
     try:
         k_pct = float(k_pct)
