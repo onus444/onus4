@@ -14,6 +14,10 @@ import time
 from config import cfg_get
 from core.guardian import Guardian
 from core.heartbeat import LivenessHeartbeat
+from core.orchestrator_capabilities import CapabilityMixin
+from core.orchestrator_dashboard import DashboardBridgeMixin
+from core.orchestrator_repredict import RepredictMixin
+from core.orchestrator_settlement import SettlementMixin
 from core.scheduler import Scheduler
 from core.startup_ritual import StartupRitual
 from core.settlement_poller import SettlementPoller
@@ -26,6 +30,8 @@ from data_sources.lichess import LichessSource
 from data_sources.mlb_stats_api import MLBStatsAPISource
 from data_sources.open_meteo import OpenMeteoSource
 from data_sources.pybaseball_source import PyBaseballSource
+from data_sources.sportsdataio import SportsDataIOSource
+from data_sources.the_odds_api import TheOddsAPISource
 from data_sources.odds.kalshi_odds import KalshiOddsSource
 from data_sources.odds.polymarket_odds import PolymarketOddsSource
 from data_sources.pandascore import PandaScoreSource
@@ -52,7 +58,24 @@ from venues.paper import PaperVenue
 log = logging.getLogger(__name__)
 
 
-class Orchestrator:
+def _niche_allows_standalone(niche, market) -> bool:
+    """Whether the niche permits a from-scratch AI price for ``market`` when the
+    quant abstained. Niche-agnostic guard: a niche that didn't implement the
+    hook (or whose hook errors) defaults to allowing standalone, preserving the
+    prior behavior."""
+    hook = getattr(niche, "should_standalone_price", None)
+    if not callable(hook):
+        return True
+    try:
+        return bool(hook(market))
+    except Exception:  # noqa: BLE001 — a bad hook must not block the scan
+        log.exception("orchestrator: should_standalone_price raised for %s",
+                      getattr(market, "market_id", "?"))
+        return True
+
+
+class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
+                   DashboardBridgeMixin):
     def __init__(self, config, venue: Venue | None = None) -> None:
         self.config = config
         self.ledger = Ledger(cfg_get(config, "ledger_path", "onus4_ledger.sqlite"))
@@ -62,8 +85,11 @@ class Orchestrator:
         self.kalshi_odds = register_source(KalshiOddsSource(config))
         self.catalog = register_source(KalshiCatalogSource(config))
         register_source(PolymarketOddsSource(config))
-        register_source(LichessSource())
-        register_source(ChessComSource())
+        # Chess-only sources are gated: with chess out of ``enabled_niches`` they
+        # would only add startup health probes for a niche that never runs.
+        if cfg_get(config, "enable_chess", True):
+            register_source(LichessSource())
+            register_source(ChessComSource())
         register_source(EsportsSource())
         register_source(PandaScoreSource(config))
 
@@ -117,6 +143,15 @@ class Orchestrator:
             register_source(ESPNSource(config))
         if cfg_get(config, "pybaseball_enabled", True):
             register_source(PyBaseballSource(config))
+
+        # Phase A: bookmaker consensus odds (The Odds API) and the gated
+        # SportsDataIO identity feed. Both take ``memory`` — The Odds API for its
+        # persistent monthly credit budget, SportsDataIO for nothing yet but
+        # symmetry. The Odds API degrades to no-consensus when keyless or
+        # budget-spent; SportsDataIO stays inert until a paid key flips it on.
+        if cfg_get(config, "the_odds_api_enabled", True):
+            register_source(TheOddsAPISource(config, memory=self.memory))
+        register_source(SportsDataIOSource(config, memory=self.memory))
 
         self.niches = build_niches(config)
         # Sprint 15: the data-normalization layer. Built once here — after all
@@ -408,95 +443,6 @@ class Orchestrator:
     # Known registered data sources, in priority order, that an AI wishlist item
     # might be asking for. We map the freeform "what" onto one of these so a
     # restart can check whether it's now configured.
-    _KNOWN_SOURCE_HINTS = {
-        "pandascore": "pandascore", "hltv": "pandascore", "cs2": "pandascore",
-        "lichess": "lichess", "chess.com": "chesscom", "chesscom": "chesscom",
-        "fide": "lichess",
-    }
-
-    def _record_pending_request(self, market_id: str, niche: str,
-                                item: dict) -> None:
-        """Persist an AI data wishlist item as a pending request, mapping its
-        freeform name to a registered source where we can recognize one."""
-        what = str(item.get("what", "")).strip()
-        if not what:
-            return
-        low = what.lower()
-        source = next((src for hint, src in self._KNOWN_SOURCE_HINTS.items()
-                       if hint in low), what)
-        try:
-            self.memory.record_pending_data_request(
-                market_id, source, item.get("why", what) or what, niche=niche)
-        except Exception:  # noqa: BLE001 — best-effort persistence
-            log.exception("pending request persist failed for %s", market_id)
-
-    def _data_source_available(self, name: str) -> bool:
-        """A data source is 'available' if it's registered and its health check
-        passes (env var present, endpoint reachable)."""
-        from data_sources import get_source
-        source = get_source(name)
-        if source is None:
-            return False
-        try:
-            return bool(source.health_check().healthy)
-        except Exception:  # noqa: BLE001 — a flaky health check ≠ available
-            return False
-
-    def _recheck_pending_data(self) -> None:
-        """Startup flow: for each pending data request, if its source is now
-        configured, announce it and re-run predictions on the followed markets
-        that requested it. The 'bring it back on to make the same decisions'
-        behavior."""
-        if not cfg_get(self.config, "recheck_pending_data_on_startup", True):
-            return
-        pending = self.memory.get_pending_data_requests()
-        if not pending:
-            return
-        # Group by data source, re-checking each source once.
-        by_source: dict[str, list[dict]] = {}
-        for req in pending:
-            by_source.setdefault(req.get("data_source", ""), []).append(req)
-        for source, reqs in by_source.items():
-            if not source or not self._data_source_available(source):
-                continue
-            fulfilled = self.memory.mark_data_request_fulfilled(source)
-            niches = {r.get("niche", "") for r in fulfilled if r.get("niche")}
-            n_markets = len({r.get("market_id") for r in fulfilled})
-            log.info("startup: data source %s now available — re-running %d "
-                     "followed markets", source, n_markets)
-            self.reporter.ai_human_action_required(
-                next(iter(niches), "system") or "system", source,
-                f"✅ Data source [{source}] is now available — re-running "
-                f"predictions on {n_markets} followed market(s) that requested "
-                f"it.")
-            for niche_name in niches:
-                self._repredict_followed(niche_name)
-
-    # --------------------------------------------- capability re-evaluation
-    # Sprint 7 §6: when a capability the bot can BUILD ITSELF comes online
-    # (player resolver bootstrapped, TT history backfilled), re-evaluate the
-    # markets that were waiting on it. The mechanism is generic: a capability
-    # name maps to a build step; markets register as pending; coming online
-    # re-predicts them.
-    def mark_capability_added(self, name: str, niche: str) -> None:
-        """Record a capability as online and re-predict any followed/pending
-        markets that were waiting on it, announcing the re-evaluation."""
-        self.memory.mark_capability_added(name, niche)
-        pending = self.memory.get_pending_capability_markets(name, niche)
-        followed = [m["market_id"]
-                    for m in self.memory.get_followed_markets(niche)]
-        market_ids = set(pending) | set(followed)
-        try:
-            self.reporter.capability_online(niche, name, len(market_ids))
-        except Exception:  # noqa: BLE001 — reporting must not block re-eval
-            log.exception("capability_online emit failed")
-        self._repredict_followed(niche)
-        self.memory.resolve_capability_pending(name, niche)
-
-    def mark_capability_pending(self, name: str, niche: str,
-                                market_id: str) -> None:
-        self.memory.mark_capability_pending(name, niche, market_id)
-
     def _bootstrap_chess(self) -> None:
         """First-run, one-time: build the titled-player handle crosswalk and
         backfill Titled Tuesday history, then re-evaluate followed chess markets
@@ -602,48 +548,6 @@ class Orchestrator:
             log.exception("%s: bringing capability '%s' online failed",
                           niche_name, cap)
 
-    def _repredict_followed(self, niche_name: str) -> None:
-        """Re-run the prediction pipeline on every currently-followed market in
-        a niche (used when a previously-missing data source becomes available)."""
-        niche = self.niches.get(niche_name)
-        if niche is None:
-            return
-        for row in self.memory.get_followed_markets(niche_name):
-            if row.get("settled"):
-                continue
-            market = self._market_from_memory_row(row)
-            try:
-                prediction = self.quant.predict(niche, market)
-                if prediction is None:
-                    continue
-                prediction = self.ai.orchestrate(prediction, market,
-                                                 niche=niche, mode="researcher")
-                self.ledger.record_prediction(prediction)
-                balance = self.venue.get_balance()
-                decision = self.edge.evaluate(
-                    prediction, market, bankroll=balance.cash,
-                    remaining_market_capacity=(
-                        self.guardian.remaining_market_capacity(
-                            market.market_id)))
-                self.reporter.prediction_made(
-                    niche_name, prediction, market, decision,
-                    labels=self._outcome_labels(niche, market))
-                self._remember_prediction(niche_name, market, prediction,
-                                          decision)
-            except Exception:  # noqa: BLE001 — one market must not stop the rest
-                log.exception("re-predict failed for %s", market.market_id)
-
-    def _emit_following_status(self) -> None:
-        """Daily: what the bot is actively following + any pending data
-        requests. Posted to the system channel."""
-        followed = {name: self.memory.get_followed_markets(name)
-                    for name in self.niches}
-        pending = self.memory.get_pending_data_requests()
-        try:
-            self.reporter.following_status(followed, pending)
-        except Exception:  # noqa: BLE001 — reporting must not break the loop
-            log.exception("following_status emit failed")
-
     # ------------------------------------------------ decisions (Sprint 10 §A)
     def _commit_decisions(self) -> None:
         """For each followed market, snapshot a new decision if one is due. Pure
@@ -694,47 +598,6 @@ class Orchestrator:
         except Exception:  # noqa: BLE001 — enrichment is best-effort
             view["web_search_calls"] = []
         return view
-
-    def _settlement_pass(self) -> dict:
-        """Poll Kalshi for resolved markets and run the full learning pipeline.
-        Returns a summary dict (for the startup ritual audit record)."""
-        self._set_phase("settling")
-        try:
-            n = self.settlement_poller.poll(
-                self.memory, self.ledger, self.catalog, self.reporter,
-                venue=self.venue,
-                min_sample=cfg_get(self.config, "learning_min_sample_size", 5),
-                min_confidence=cfg_get(self.config, "learning_min_confidence",
-                                       0.65),
-                niches=self.niches)
-            return {"settled": n}
-        except Exception as exc:  # noqa: BLE001
-            log.exception("settlement pass failed")
-            return {"error": str(exc)[:300]}
-        finally:
-            self._set_phase("idle")
-
-    # -------------------------------------------------- live activity (S12)
-    def _set_phase(self, phase: str, detail: dict = None) -> None:
-        """Publish the orchestrator's current phase for the activity dashboard.
-        A cheap update on a single-row table. Niche-agnostic: the phase label and
-        any per-niche context arrive from the caller (this helper holds no niche
-        knowledge). Best-effort — a publish failure never affects trading."""
-        self._phase = phase
-        self._phase_detail = detail or {}
-        try:
-            self.memory.update_orchestrator_phase(phase, self._phase_detail)
-        except Exception:  # noqa: BLE001 — instrumentation is never load-bearing
-            log.exception("orchestrator: phase publish failed (%s)", phase)
-
-    def _heartbeat(self) -> None:
-        """Re-publish the current phase to refresh its ``last_updated_at`` without
-        changing the label or its 'in this phase since' stamp. Driven by the 10s
-        dashboard-command poll so the liveness signal stays fresh during the idle
-        gap between scans (when the single scheduler thread is free). A long scan
-        keeps the phase fresh on its own via the per-market ``_set_phase`` calls.
-        Best-effort, exactly like ``_set_phase``."""
-        self._set_phase(self._phase, self._phase_detail)
 
     # ------------------------------------------------------------- scan
     def scan_niche(self, niche_name: str) -> dict:
@@ -798,8 +661,17 @@ class Orchestrator:
                 )
                 # S4: quant abstained (e.g. an unresolved chess subject). Give
                 # the AI a standalone (no-baseline) research pass rather than
-                # silently dropping the market. When the AI also can't run
-                # (disabled / budget / failure) it returns None and we skip.
+                # silently dropping the market — UNLESS the niche says it can't
+                # structurally parse this market (unknown market_type / no
+                # subject), in which case a from-scratch price would be an
+                # unattributable number and we skip instead.
+                if not _niche_allows_standalone(niche, market):
+                    log.info("scan(%s): skipping standalone for unparsed market "
+                             "%s (niche refused)", niche_name, market.market_id)
+                    stats["rejections"]["unparsed_no_standalone"] = (
+                        stats["rejections"].get("unparsed_no_standalone", 0) + 1
+                    )
+                    continue
                 try:
                     prediction = self.ai.orchestrate_standalone(market,
                                                                 niche=niche)
@@ -1036,175 +908,39 @@ class Orchestrator:
                 log.debug("scan: skipping disabled niche %s", name)
                 continue
             self.scan_niche(name)
+        # Time-driven niche notifications (e.g. MLB game-start alerts) — once per
+        # cycle, after the niches have priced/followed this scan's markets.
+        self._emit_niche_notifications()
         # Back to rest between cycles — the activity dashboard reads this as
         # "idle" with the interval so it can show "next scan in Xm".
         self._set_phase("idle", {"interval_seconds": cfg_get(
             self.config, "scan_interval_seconds", 300)})
 
-    # -------------------------------------------------- dashboard commands (S8)
-    def _poll_dashboard_commands(self) -> None:
-        """Apply pending dashboard commands. Runs every 10s (wiring only).
-
-        Each command is fetched, dispatched to its handler, and marked
-        applied/rejected/failed — a single command's failure can never crash the
-        loop or affect the others. Afterward a small liveness snapshot is written
-        for the dashboard's home hero (last pulse, bankroll, mode, guardian,
-        budget, paused state)."""
-        from core.dashboard_commands import (DashboardCommandError,
-                                             apply_dashboard_command)
-        try:
-            pending = self.memory.get_pending_dashboard_commands()
-        except Exception:  # noqa: BLE001 — a DB hiccup must not kill the loop
-            log.exception("dashboard: failed to read pending commands")
-            pending = []
-        for cmd in pending:
-            cmd_id = cmd.get("id")
-            ctype = cmd.get("command_type", "")
+    def _emit_niche_notifications(self) -> None:
+        """Pump each enabled niche's time-driven notifications to its Discord
+        channel. The orchestrator is a dumb pump: the niche owns the content and
+        its own dedup (``Niche.due_notifications``). Best-effort per niche — one
+        niche's failure never blocks another or the scan."""
+        now = time.time()
+        for name, niche in self.niches.items():
+            status = self.memory.get_niche_status(name)
+            if (status and not status["enabled"]) or name in self._disabled_niches:
+                continue
             try:
-                msg = apply_dashboard_command(self, ctype, cmd.get("params", {}))
-                self.memory.mark_dashboard_command(cmd_id, "applied", msg)
-                log.info("dashboard command %s applied: %s", ctype, msg)
-            except DashboardCommandError as exc:
-                log.warning("dashboard command %s rejected: %s", ctype, exc)
-                self.memory.mark_dashboard_command(cmd_id, "rejected", str(exc))
-            except Exception as exc:  # noqa: BLE001 — one bad command ≠ stop
-                log.exception("dashboard command %s failed", ctype)
-                self.memory.mark_dashboard_command(cmd_id, "failed", str(exc))
-        self._write_dashboard_snapshot()
-        # Liveness heartbeat: refresh the current phase's last_updated_at so the
-        # /activity "Now" widget doesn't flip to "stale" during the idle gap
-        # between scans (the gap can exceed the 180s staleness threshold). Cheap
-        # single-row touch; runs on the same free-thread 10s cadence as the
-        # snapshot above. During a scan the thread is busy and the per-market
-        # _set_phase calls cover liveness instead.
-        self._heartbeat()
-
-    def _write_dashboard_snapshot(self) -> None:
-        """Persist the orchestrator's live runtime state the dashboard can't
-        recompute from the databases alone (paper cash, mode/venue, guardian
-        status, LLM budget, pause/disabled state) plus a heartbeat timestamp.
-        Best-effort: a snapshot failure must never affect trading."""
-        try:
-            payload = self._pulse_payload()
-            payload["paused"] = self._paused
-            payload["disabled_niches"] = sorted(self._disabled_niches)
-            payload["llm_budget"] = self.llm_budget.status()
-            # Sprint 9: surface the audit cadence + the auditor's own budget so
-            # the /improvements page can show a "next audit in Xm" countdown.
-            payload["audit_interval_seconds"] = cfg_get(
-                self.config, "audit_interval_seconds", 3600)
-            payload["audit_budget"] = self.audit_budget.status()
-            payload["pulse_at"] = time.time()
-            self.memory.set_system_state("dashboard_pulse", payload)
-        except Exception:  # noqa: BLE001 — liveness snapshot is best-effort
-            log.exception("dashboard: snapshot write failed")
-
-    def _write_liveness_pulse(self) -> None:
-        """Process-liveness signal for the dashboard hero. Written by a dedicated
-        daemon thread (``LivenessHeartbeat``) on a fixed cadence, independent of
-        the single scheduler thread — so a long startup ritual or scan can't
-        freeze the 'bot is alive' dot. Deliberately tiny: ONLY a timestamp + pid,
-        never phase or runtime state (those stay on the work thread so a real
-        hang is still visible as a stale phase). Best-effort."""
-        try:
-            self.memory.set_system_state(
-                "liveness_pulse", {"pulse_at": time.time(), "pid": os.getpid()})
-        except Exception:  # noqa: BLE001 — liveness is never load-bearing
-            log.exception("dashboard: liveness pulse write failed")
-
-    def _repredict_market(self, market_id: str) -> None:
-        """Re-run the full prediction pipeline on a single known market (the
-        dashboard's 'reevaluate this market' command). Mirrors one iteration of
-        ``_repredict_followed``."""
-        row = self.memory.get_market(market_id)
-        if row is None or row.get("settled"):
-            return
-        niche_name = row.get("niche", "")
-        niche = self.niches.get(niche_name)
-        if niche is None:
-            return
-        market = self._market_from_memory_row(row)
-        try:
-            prediction = self.quant.predict(niche, market)
-            if prediction is None:
-                return
-            prediction = self.ai.orchestrate(prediction, market, niche=niche,
-                                             mode="researcher")
-            self.ledger.record_prediction(prediction)
-            balance = self.venue.get_balance()
-            decision = self.edge.evaluate(
-                prediction, market, bankroll=balance.cash,
-                remaining_market_capacity=(
-                    self.guardian.remaining_market_capacity(market.market_id)))
-            self.reporter.prediction_made(
-                niche_name, prediction, market, decision,
-                labels=self._outcome_labels(niche, market))
-            self._remember_prediction(niche_name, market, prediction, decision)
-        except Exception:  # noqa: BLE001 — one market must not stop the rest
-            log.exception("re-predict failed for %s", market_id)
-
-    @staticmethod
-    def _outcome_labels(niche, market):
-        """The niche's plain-language YES/NO labels for a market, or None.
-
-        Best-effort: labeling is presentational and must never break the
-        prediction or settlement path. The niche owns the semantics; the
-        orchestrator only forwards the result to the reporter."""
-        if niche is None:
-            return None
-        try:
-            return niche.outcome_labels(market)
-        except Exception:  # noqa: BLE001 — labels are cosmetic
-            log.debug("outcome_labels failed", exc_info=True)
-            return None
-
-    # ----------------------------------------------------------- settle
-    def settle_market(self, market_id: str, outcome_yes: bool) -> None:
-        """Record a market resolution (manual via CLI for now; a settlement
-        poller per venue is the natural next addition)."""
-        self.ledger.record_outcome(market_id, self.venue.name, outcome_yes)
-        if isinstance(self.venue, PaperVenue):
-            pnl = self.venue.settle(market_id, outcome_yes)
-            log.info("settled %s YES=%s paper pnl %+.2f",
-                     market_id, outcome_yes, pnl)
-        else:
-            pnl = self.ledger.realized_pnl(market_id=market_id)
-        last = self.ledger.latest_prediction(market_id) or {}
-        niche_name = last.get("niche", "")
-        # Feed market memory too, then extract learnings for the niche so a
-        # manual settlement is as informative as an auto-polled one.
-        if self.memory.is_known(market_id):
-            self.memory.settle_market(market_id, outcome_yes)
-            # Sprint 10 §A: resolve every committed decision on this market so a
-            # manual settlement feeds the track record like an auto-polled one.
-            try:
-                self.memory.resolve_decisions(market_id, outcome_yes)
-            except Exception:  # noqa: BLE001 — resolution must not break settle
-                log.exception("settle: resolve_decisions failed for %s", market_id)
-            if niche_name:
+                specs = niche.due_notifications(now) or []
+            except Exception:  # noqa: BLE001 — notifications are best-effort
+                log.exception("notifications: due_notifications failed for %s",
+                              name)
+                continue
+            for spec in specs:
+                embed = (spec or {}).get("embed")
+                if not embed:
+                    continue
                 try:
-                    n = self.memory.extract_and_store_learnings(
-                        niche_name,
-                        min_sample=cfg_get(self.config,
-                                           "learning_min_sample_size", 5),
-                        min_confidence=cfg_get(self.config,
-                                               "learning_min_confidence", 0.65))
-                    for learning in self.memory.get_learnings(niche_name)[:n]:
-                        self.reporter.learning_stored(niche_name, learning)
+                    self.reporter.send_to_niche(
+                        name, embed, priority=(spec or {}).get("priority"))
                 except Exception:  # noqa: BLE001
-                    log.exception("settle: learning extraction failed")
-        labels = None
-        niche = self.niches.get(niche_name)
-        if niche is not None:
-            row = self.memory.get_market(market_id) or {}
-            meta = row.get("metadata") or {}
-            try:
-                labels = niche.outcome_labels_from_metadata(meta)
-            except Exception:  # noqa: BLE001 — labels are cosmetic
-                labels = None
-        self.reporter.settlement(
-            niche_name, market_id, outcome_yes,
-            pnl=pnl, prediction_prob=last.get("final_prob", 0.5), labels=labels)
+                    log.exception("notifications: send failed for %s", name)
 
     # ------------------------------------------------------------- loop
     def run_forever(self) -> None:
@@ -1337,21 +1073,6 @@ class Orchestrator:
                 self._last_final_brier[name] = cal.final_brier
             self.reporter.calibration_update(name, report)
 
-    def _pulse_payload(self) -> dict:
-        balance = self.venue.get_balance()
-        return {
-            "venue": self.venue.name,
-            "mode": "LIVE" if self.venue.is_live() else "PAPER",
-            "cash": balance.cash,
-            "exposure": self.ledger.open_exposure(),
-            "guardian": self.guardian.status(),
-            "niches": list(self.niches),
-            "last_scans": dict(self._last_scan_at),
-        }
-
-    def _pulse(self) -> None:
-        self.reporter.pulse(self._pulse_payload())
-
     # -------------------------------------------------- self-improvement (S9)
     def _run_audit(self) -> None:
         """Wiring: dispatch the hourly audit cycle. All logic lives in
@@ -1415,73 +1136,6 @@ class Orchestrator:
         never looks hung. Best-effort, exactly like ``_set_phase``."""
         self._set_phase("startup_ritual", detail or {})
 
-    def data_sources_loaded(self) -> list:
-        """Every globally-registered data source instance (Sprint 11)."""
-        from data_sources import all_sources
-        return list(all_sources().values())
-
-    def _check_anthropic_credits(self) -> dict:
-        """Minimal probe for Anthropic credit availability. Catches the 400
-        'credit balance too low' error explicitly so an exhausted balance is
-        surfaced on the dashboard and in the startup embed. Never raises."""
-        if not cfg_get(self.config, "ai_enabled", True):
-            return {"status": "disabled", "available": None}
-        try:
-            self.llm.create("credit_probe", max_tokens=1, cache=False,
-                            messages=[{"role": "user", "content": "ok"}])
-            return {"status": "ok", "available": True}
-        except Exception as exc:  # noqa: BLE001 — a probe failure ≠ a crash
-            msg = str(exc).lower()
-            if "credit balance" in msg or ("400" in msg and "credit" in msg):
-                return {"status": "exhausted", "available": False,
-                        "error": str(exc)[:200]}
-            return {"status": "error", "available": None,
-                    "error": str(exc)[:200]}
-
-    def _startup_capability_census(self) -> dict:
-        """Step 1 inventory: every capability the system currently has."""
-        sources = self.data_sources_loaded()
-        return {
-            "data_sources": [s.name for s in sources],
-            "niches": list(self.niches.keys()),
-            "models_by_niche": {
-                n: list(getattr(self.niches[n], "models", {}).keys())
-                for n in self.niches},
-            "ai_orchestrator_enabled": cfg_get(self.config, "ai_enabled", True),
-            "web_search_enabled": cfg_get(self.config, "web_search_enabled",
-                                          True),
-            "anthropic_credits_available": self._check_anthropic_credits(),
-            "capabilities_marked_added": self.memory.list_capabilities_added(),
-            "discord_webhooks_configured": [
-                n for n, w in (cfg_get(self.config, "discord_niche_webhooks",
-                                       {}) or {}).items() if w],
-            "process_lock_acquired": True,
-            "venue": self.venue.name,
-            "mode": "LIVE" if self.venue.is_live() else "PAPER",
-        }
-
-    def _startup_data_source_health(self) -> dict:
-        """Step 2: probe each registered data source with its cheap health
-        check. A failed/degraded source is reported, never fatal."""
-        results: dict[str, dict] = {}
-        for source in self.data_sources_loaded():
-            try:
-                health = source.health_check()
-                status = "healthy" if getattr(health, "healthy", False) \
-                    else "degraded"
-                results[source.name] = {
-                    "status": status,
-                    "latency_ms": round(getattr(health, "latency_ms", 0.0), 1),
-                    "detail": (getattr(health, "detail", "") or "")[:200],
-                }
-                log.info("startup: data source %s: %s", source.name, status)
-            except Exception as exc:  # noqa: BLE001 — never crash startup
-                results[source.name] = {"status": "failed",
-                                        "error": str(exc)[:200]}
-                log.warning("startup: data source %s: failed (%s)",
-                            source.name, exc)
-        return results
-
     def _startup_portfolio_pool(self, niche_name: str) -> list:
         """Step 3 input: a freshly discovered + prioritized score pool for the
         niche, as flat ScoredMarket views (the reassessment is purely score-
@@ -1510,6 +1164,10 @@ class Orchestrator:
         try:
             prediction = self.quant.predict(niche, market)
             if prediction is None:
+                if not _niche_allows_standalone(niche, market):
+                    log.info("startup: skipping standalone for unparsed market "
+                             "%s (niche refused)", market_id)
+                    return None
                 prediction = self.ai.orchestrate_standalone(market, niche=niche)
             else:
                 prediction = self.ai.orchestrate(prediction, market,

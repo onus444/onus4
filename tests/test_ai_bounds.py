@@ -121,4 +121,6 @@ def test_api_failure_degrades_to_quant(config, monkeypatch):
     out = orch.orchestrate(p, market=None)
     assert out.final_prob == pytest.approx(0.6)
     assert out.ai_adjustment is not None
-    assert out.ai_adjustment.error == "api down"
+    # The recorded error now carries the exception type for diagnosability.
+    assert "api down" in out.ai_adjustment.error
+    assert "RuntimeError" in out.ai_adjustment.error

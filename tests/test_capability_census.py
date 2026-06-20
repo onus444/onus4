@@ -50,6 +50,8 @@ def orch(tmp_path, monkeypatch):
     cfg.kill_switch_file = str(tmp_path / ".k")
     cfg.ai_enabled = False
     cfg.discord_enabled = False
+    cfg.enabled_niches = ["chess", "cs2", "mlb"]
+    cfg.enable_chess = True
     return Orchestrator(cfg)
 
 

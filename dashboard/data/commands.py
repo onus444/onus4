@@ -25,7 +25,7 @@ ALLOWED_COMMANDS = {
     "force_discovery", "force_prioritization", "reevaluate_market",
     "reevaluate_followed", "pause_orchestrator", "resume_orchestrator",
     "rerun_bootstrap", "reset_circuit_breaker", "reset_niche_memory",
-    "update_suggestion_status", "bulk_update_suggestion_status",
+    "purge_niche", "update_suggestion_status", "bulk_update_suggestion_status",
 }
 
 

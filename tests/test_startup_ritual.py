@@ -27,6 +27,8 @@ def memory(tmp_path):
 def config():
     cfg = GlobalConfig()
     cfg.ai_enabled = False
+    cfg.enabled_niches = ["chess", "cs2", "mlb"]
+    cfg.enable_chess = True
     return cfg
 
 

@@ -215,6 +215,38 @@ table.data tbody tr:hover { background: var(--surface-2); cursor: pointer; }
 .chip-pass { color: var(--muted); }
 .chip-mono { font-family: "JetBrains Mono", monospace; }
 
+/* Bet-type badge: one color per kind of bet so the TYPE of each prediction is
+   readable at a glance and visually grouped when sorted. Keyed on the exact
+   label from niches/mlb/labels.py; an unmapped type falls back to the neutral
+   base style. */
+.bet-type-chip { display: inline-block; padding: 0.1rem 0.5rem;
+  border-radius: 999px; font-size: 0.7rem; font-weight: 700;
+  letter-spacing: 0.02em; white-space: nowrap;
+  background: var(--surface-2); color: var(--muted);
+  border: 1px solid var(--border); }
+.bet-type-chip[data-bet-type="Game Winner"] {
+  color: var(--info); border-color: color-mix(in srgb, var(--info) 45%, var(--border));
+  background: color-mix(in srgb, var(--info) 12%, transparent); }
+.bet-type-chip[data-bet-type="Total Runs O/U"] {
+  color: var(--edge); border-color: color-mix(in srgb, var(--edge) 45%, var(--border));
+  background: color-mix(in srgb, var(--edge) 12%, transparent); }
+.bet-type-chip[data-bet-type="Series Winner"] {
+  color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, var(--border));
+  background: color-mix(in srgb, var(--good) 12%, transparent); }
+.bet-type-chip[data-bet-type="Playoff Winner"] {
+  color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.bet-type-chip[data-bet-type="World Series"] {
+  color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--border));
+  background: color-mix(in srgb, var(--bad) 12%, transparent); }
+/* Player props — distinct hues so a batter bet reads apart from team bets. */
+.bet-type-chip[data-bet-type="Player Home Run"] {
+  color: #14b8a6; border-color: color-mix(in srgb, #14b8a6 45%, var(--border));
+  background: color-mix(in srgb, #14b8a6 12%, transparent); }
+.bet-type-chip[data-bet-type="Player Hits O/U"] {
+  color: #ec4899; border-color: color-mix(in srgb, #ec4899 45%, var(--border));
+  background: color-mix(in srgb, #ec4899 12%, transparent); }
+
 /* ---------------------------------------------------------------- mono blocks */
 pre.feemath, pre.block {
   font-family: "JetBrains Mono", monospace; font-size: 0.78rem;

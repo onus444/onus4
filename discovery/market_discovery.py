@@ -75,6 +75,10 @@ class NicheDiscovery(ABC):
     SERIES_ALLOWLIST: set[str] = set()
     SERIES_DENYLIST: set[str] = set()
     KEYWORD_HINTS: list[str] = []
+    # The shared LLM spend guard, injected by the coordinator before claiming so
+    # a discovery that interprets markets with the LLM (e.g. MLB player-prop
+    # learning) honors the same budget as series classification. None = unset.
+    budget = None
 
     @property
     @abstractmethod
@@ -242,6 +246,9 @@ class DiscoveryCoordinator:
 
     # ------------------------------------------------------------------
     def _discover_niche(self, niche_name: str, disc) -> "DiscoveryResult":
+        # Share the LLM spend guard so a discovery that learns ticker formats
+        # with the LLM (MLB player props) is metered like series classification.
+        disc.budget = self.budget
         try:
             series = self.catalog.get_all_series()
         except Exception:  # noqa: BLE001 — a dead catalog must not stop scanning

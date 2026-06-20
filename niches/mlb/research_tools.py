@@ -25,7 +25,13 @@ from data_normalization.normalizers.pybaseball import PyBaseballNormalizer
 from data_sources import get_source
 from niches.mlb.game_resolution import UNRESOLVED_TEAMS, MLBGameResolver
 from niches.mlb.known_teams import team_context
+from niches.mlb.player_names import normalize_player_name
 from niches.mlb.ticker_parser import parse_mlb_ticker
+
+# Live-feed empty reasons that mean "the feed FAILED" (vs. legitimately
+# reporting no injuries) — only these justify falling back to persisted state.
+_FEED_FAILURE_REASONS = ("source_unavailable", "disabled", "rate_limited",
+                         "parse_error")
 
 log = logging.getLogger(__name__)
 
@@ -61,9 +67,13 @@ class MLBResearchTools:
 
     def __init__(self, resolver,
                  source_getter: Callable[[str], object] | None = None,
-                 normalizers: dict | None = None):
+                 normalizers: dict | None = None,
+                 player_repo=None):
         self.resolver = resolver
         self._get_source = source_getter or get_source
+        # Persistent player store (memory.mlb_players) for injury write-through /
+        # read-through. None disables persistence — the tool still works live.
+        self._players = player_repo
         norms = normalizers or {}
         self._weather = (norms.get("open_meteo")
                          or OpenMeteoNormalizer(self._get_source("open_meteo")))
@@ -171,15 +181,81 @@ class MLBResearchTools:
             return self._empty("espn_api", "entity_not_found",
                                f"unresolved team short code {code!r}", team=code)
         espn_id = ctx.get("espn_team_id")
+        # The MLB team id (store key) comes from the resolver — team_context
+        # carries only stadium/espn fields, not the id it was built from.
+        resolved = self.resolver.resolve(code) if self.resolver else None
+        team_id = resolved.get("team_id") if resolved else None
         report = self._injuries.get_injuries(espn_id)
+        injuries = [
+            {"player": i.get("player"), "position": i.get("position"),
+             "status": i.get("status"), "description": i.get("description")}
+            for i in report.injuries]
+
+        if not report.meta.is_empty and injuries:
+            # Live feed has data → it is the source of truth: persist it and
+            # clear any stored injury for this team no longer reported.
+            self._persist_team_injuries(team_id, code, injuries)
+            return {"team": code, "espn_team_id": espn_id,
+                    **self._meta_fields(report.meta),
+                    "injury_count": len(injuries), "injuries": injuries}
+
+        reason = report.meta.empty_reason
+        if reason in _FEED_FAILURE_REASONS:
+            # Feed FAILED (not "no injuries") → surface last-known persisted
+            # injuries so a known-out player isn't silently dropped this cycle.
+            persisted = self._persisted_team_injuries(team_id)
+            if persisted:
+                return {"team": code, "espn_team_id": espn_id,
+                        "source": "mlb_players", "is_empty": False,
+                        "empty_reason": "", "from_persisted": True,
+                        "as_of": max((p.get("as_of") or "") for p in persisted),
+                        "live_feed_reason": reason,
+                        "injury_count": len(persisted), "injuries": persisted}
+        elif reason == "source_returned_empty":
+            # Feed explicitly reports NO injuries → clear stale persisted state.
+            self._persist_team_injuries(team_id, code, [])
+
         return {"team": code, "espn_team_id": espn_id,
                 **self._meta_fields(report.meta),
-                "injury_count": len(report.injuries),
-                "injuries": [
-                    {"player": i.get("player"), "position": i.get("position"),
-                     "status": i.get("status"),
-                     "description": i.get("description")}
-                    for i in report.injuries]}
+                "injury_count": 0, "injuries": []}
+
+    def _persist_team_injuries(self, team_id, code, injuries) -> None:
+        """Write-through the live injury list to the player store and clear any
+        previously-stored injury for this team that's no longer reported, so
+        recovered players don't linger. No-op without a store or team id."""
+        if self._players is None or not team_id:
+            return
+        keep = []
+        try:
+            for inj in injuries:
+                name = inj.get("player")
+                name_key = normalize_player_name(name)
+                if not name_key:
+                    continue
+                keep.append(name_key)
+                self._players.set_injury(
+                    name_key, status=inj.get("status"),
+                    detail=inj.get("description"), team_id=team_id,
+                    display_name=name)
+            self._players.clear_team_injuries(team_id, keep_name_keys=keep)
+        except Exception:  # noqa: BLE001 — persistence must not break research
+            log.exception("mlb injuries: persist failed for team_id=%s", team_id)
+
+    def _persisted_team_injuries(self, team_id) -> list[dict]:
+        """Last-known injuries for a team from the player store, shaped like the
+        live tool payload. [] without a store or team id."""
+        if self._players is None or not team_id:
+            return []
+        try:
+            rows = self._players.team_injuries(team_id)
+        except Exception:  # noqa: BLE001
+            log.exception("mlb injuries: persisted read failed team_id=%s",
+                          team_id)
+            return []
+        return [{"player": r.get("display_name") or r.get("name_key"),
+                 "position": r.get("position"), "status": r.get("injury_status"),
+                 "description": r.get("injury_detail"),
+                 "as_of": r.get("injury_updated_at")} for r in rows]
 
     def get_team_splits(self, tool_input: dict) -> dict:
         code = str(tool_input.get("team_short_code", "")).strip()

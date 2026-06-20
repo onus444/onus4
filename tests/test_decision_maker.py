@@ -23,7 +23,10 @@ def maker(memory):
 
 
 def _pred(market_id="KX-1", niche="chess", probability=0.62, confidence=0.30,
-          evidence=None, decline=""):
+          evidence=None, decline="", feature_completeness=None):
+    components = {"overall": confidence}
+    if feature_completeness is not None:
+        components["feature_completeness"] = feature_completeness
     return {
         "market_id": market_id, "niche": niche, "probability": probability,
         "confidence": confidence, "quant_prob": 0.58, "quant_model": "m_v1",
@@ -31,7 +34,7 @@ def _pred(market_id="KX-1", niche="chess", probability=0.62, confidence=0.30,
         "ai_reasoning": "carlsen underpriced",
         "evidence_used": evidence if evidence is not None else ["blitz 2882"],
         "data_wishlist": [], "web_search_calls": [],
-        "confidence_components": {"overall": confidence}, "implied_prob": 0.5,
+        "confidence_components": components, "implied_prob": 0.5,
         "decline_reason": decline,
     }
 
@@ -74,6 +77,24 @@ def test_refresh_triggers_after_window_and_delta(maker, memory):
     assert maker.should_make_decision("KX-1", _pred(probability=0.70)) is True
     # Too small a move → no refresh even after the window.
     assert maker.should_make_decision("KX-1", _pred(probability=0.63)) is False
+
+
+def test_feature_completeness_jump_triggers_refresh(maker):
+    # A far-out follow committed with sparse features (no starters yet)...
+    maker.commit_decision(_market(), _pred(probability=0.62,
+                                           feature_completeness=0.40))
+    # ...then the starters/weather post: completeness jumps >= 0.20. Refresh
+    # promptly even with only a small probability move and inside the window.
+    p = _pred(probability=0.63, feature_completeness=0.75)
+    assert maker.should_make_decision("KX-1", p) is True
+
+
+def test_small_feature_change_does_not_trigger(maker):
+    maker.commit_decision(_market(), _pred(probability=0.62,
+                                           feature_completeness=0.40))
+    # A minor completeness change (< 0.20) and small prob move → no refresh.
+    p = _pred(probability=0.63, feature_completeness=0.50)
+    assert maker.should_make_decision("KX-1", p) is False
 
 
 def test_new_evidence_triggers_refresh(maker):

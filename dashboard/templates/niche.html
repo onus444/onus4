@@ -29,6 +29,16 @@
     <option value="followed">Followed only</option>
     <option value="unfollowed">Unfollowed only</option>
   </select>
+  {# Bet-type filter: distinct types present across all tabs, so you can isolate
+     e.g. just "Game Winner" or "Total Runs O/U" markets at a glance. #}
+  {% set bet_types = [] %}
+  {% for m in (followed + watching + settled) %}
+    {% if m.bet_type and m.bet_type not in bet_types %}{{ bet_types.append(m.bet_type) or '' }}{% endif %}
+  {% endfor %}
+  <select class="inp" id="bettype-filter" onchange="onusFilter()">
+    <option value="all">All bet types</option>
+    {% for bt in bet_types|sort %}<option value="{{ bt }}">{{ bt }}</option>{% endfor %}
+  </select>
 </div>
 
 <div class="tabs" style="margin-top:1rem;">
@@ -69,6 +79,8 @@
   function onusFilter() {
     const q = (document.getElementById("niche-search").value || "").toLowerCase();
     const follow = document.getElementById("follow-filter").value;
+    const betEl = document.getElementById("bettype-filter");
+    const betType = betEl ? betEl.value : "all";
     const container = document.getElementById("tab-" + onusActiveTab);
     container.querySelectorAll("tbody tr").forEach(function (tr) {
       const text = tr.textContent.toLowerCase();
@@ -79,6 +91,10 @@
       if (show && follow !== "all" && f !== null) {
         if (follow === "followed" && f !== "1") show = false;
         if (follow === "unfollowed" && f !== "0") show = false;
+      }
+      // Bet-type filter: match the row's stamped bet type exactly.
+      if (show && betType !== "all") {
+        if (tr.getAttribute("data-bet-type") !== betType) show = false;
       }
       tr.style.display = show ? "" : "none";
     });

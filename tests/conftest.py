@@ -17,6 +17,12 @@ def config(tmp_path, monkeypatch):
     cfg.ledger_path = str(tmp_path / "ledger.sqlite")
     cfg.kill_switch_file = str(tmp_path / ".kill_switch")
     cfg.ai_enabled = False
+    # The production default profile is MLB-only (chess/cs2 are implemented but
+    # off). The test suite exercises niche-agnostic orchestrator behavior using
+    # all three niches, so the shared fixture opts into the full roster; tests
+    # that specifically assert the shipped default read GlobalConfig() directly.
+    cfg.enabled_niches = ["chess", "cs2", "mlb"]
+    cfg.enable_chess = True
     return cfg
 
 

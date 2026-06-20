@@ -85,6 +85,18 @@ class MLBTotalRunsModel(QuantModel):
         lam = max(0.1, exp_a + exp_b)
 
         prob_over = self._poisson_over(lam, float(threshold))
+
+        # Bookmaker-consensus anchor (optional): when the sportsbook totals line
+        # matches this market's threshold, blend our Poisson over-probability
+        # toward the de-vigged consensus over-probability. A mismatched line is
+        # skipped (a consensus over-prob at a different number isn't comparable),
+        # so consensus only ever sharpens, never distorts.
+        consensus_info = self._consensus_blend(context, team_a, team_b,
+                                               float(threshold))
+        if consensus_info:
+            w = consensus_info["weight"]
+            prob_over = (1.0 - w) * prob_over + w * consensus_info["prob_over"]
+
         prob_over = max(0.05, min(0.95, prob_over))
 
         sample = (stats_a.games_played or 0) + (stats_b.games_played or 0)
@@ -109,6 +121,12 @@ class MLBTotalRunsModel(QuantModel):
                 "expected_runs_total": round(lam, 3),
                 "expected_runs_home": round(exp_a, 3),
                 "expected_runs_away": round(exp_b, 3),
+                "consensus_prob_over": (consensus_info["prob_over"]
+                                        if consensus_info else None),
+                "consensus_total_line": (consensus_info["point"]
+                                         if consensus_info else None),
+                "consensus_weight": (consensus_info["weight"]
+                                     if consensus_info else None),
                 "combined_games_played": sample,
             },
             rationale=(
@@ -116,6 +134,32 @@ class MLBTotalRunsModel(QuantModel):
                 f"{lam:.2f} expected; Poisson P(total > {threshold}) "
                 f"= {prob_over:.3f}"),
             data_as_of=time.time())
+
+    # ------------------------------------------------------ consensus prior
+    # Only blend when the book's line is essentially the same number as the
+    # market threshold; a half-run apart is a different bet.
+    _LINE_MATCH_TOLERANCE = 0.5
+
+    def _consensus_blend(self, context, team_a, team_b, threshold: float):
+        """``{prob_over, point, weight}`` for the totals-consensus anchor, or
+        None when unavailable or the lines don't match."""
+        consensus = context.get("mlb_consensus")
+        blend_w = context.get("mlb_consensus_blend_weight", 0.0) or 0.0
+        if consensus is None or blend_w <= 0:
+            return None
+        try:
+            gc = consensus.for_game(team_a.get("team_id"),
+                                    team_b.get("team_id"), subject_is_home=True)
+        except Exception as exc:  # noqa: BLE001 — consensus is optional
+            log.info("mlb_total_runs: consensus lookup failed: %s", exc)
+            return None
+        if gc is None or not gc.has_total:
+            return None
+        if abs(float(gc.total_point) - threshold) > self._LINE_MATCH_TOLERANCE:
+            return None
+        weight = blend_w * min(1.0, max(1, gc.books) / 3.0)
+        return {"prob_over": round(gc.prob_over, 4),
+                "point": gc.total_point, "weight": round(weight, 3)}
 
     # ----------------------------------------------------------- internals
     @staticmethod

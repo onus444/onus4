@@ -69,18 +69,43 @@ def test_log5_math():
 
 # ----------------------------------------------------------- predict
 def test_home_field_advantage_applied():
-    # Two identical teams → log5 0.5; home gets +0.04, away -0.04.
+    # Two identical teams with equally-rated starters → log5 0.5, no pitcher
+    # edge and no missing-signal shrink; home gets +0.04, away -0.04. Equal
+    # starters are supplied so this isolates HFA from the no-pitcher shrink.
     stats = {147: {"runs_scored": 600, "runs_allowed": 600, "games_played": 80},
              119: {"runs_scored": 600, "runs_allowed": 600, "games_played": 80}}
+    pitchers = {10: {"ERA": 3.50, "FIP": 3.50}, 20: {"ERA": 3.50, "FIP": 3.50}}
     model = MLBMatchWinnerModel()
-    ctx = _ctx(_FakeAPI(stats))
+    ctx = _ctx(_FakeAPI(stats, pitchers))
 
-    home_meta = {"subject_team": "NYY", "opponent_team": "LAD", "is_home": True}
-    away_meta = {"subject_team": "NYY", "opponent_team": "LAD", "is_home": False}
-    home = model.predict(_market(), home_meta, ctx)
-    away = model.predict(_market(), away_meta, ctx)
+    base = {"subject_team": "NYY", "opponent_team": "LAD",
+            "probable_pitcher_subject_id": 10,
+            "probable_pitcher_opponent_id": 20}
+    home = model.predict(_market(), {**base, "is_home": True}, ctx)
+    away = model.predict(_market(), {**base, "is_home": False}, ctx)
     assert abs(home.quant_prob - 0.54) < 1e-6
     assert abs(away.quant_prob - 0.46) < 1e-6
+
+
+def test_missing_pitchers_shrinks_probability_toward_half():
+    # A clear season-strength favorite with NEITHER starter rated must not be
+    # priced at full team-strength: missing the biggest game-level variable
+    # pulls the point estimate toward a coin flip (Brier scores the number, not
+    # the confidence scalar). The shrink is linear about 0.5, so the two sides
+    # stay complementary.
+    stats = {147: {"runs_scored": 820, "runs_allowed": 600, "games_played": 80},
+             119: {"runs_scored": 600, "runs_allowed": 780, "games_played": 80}}
+    model = MLBMatchWinnerModel()
+    ctx = _ctx(_FakeAPI(stats))  # no pitchers, no schedule
+    meta = {"subject_team": "NYY", "opponent_team": "LAD", "is_home": True}
+    pred = model.predict(_market(), meta, ctx)
+    assert pred.features["pitcher_adjustment"] is None
+    assert pred.features["missing_signal_shrink"] == \
+        MLBMatchWinnerModel.NO_PITCHER_PROB_SHRINK
+    # Still favored (same direction) but pulled toward 0.5 vs the unshrunk edge.
+    unshrunk = 0.5 + (pred.quant_prob - 0.5) / (
+        1.0 - MLBMatchWinnerModel.NO_PITCHER_PROB_SHRINK)
+    assert 0.5 < pred.quant_prob < unshrunk
 
 
 def test_pitcher_adjustment_capped():

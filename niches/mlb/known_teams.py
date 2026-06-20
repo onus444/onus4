@@ -171,6 +171,30 @@ _TEAM_META: dict[int, dict] = {
 }
 
 
+# --------------------------------------------------------------------------
+# Cross-source team identity (Phase A). The MLB Stats API ``team_id`` is the
+# hub; these map a team to the identifiers OTHER providers use so a game named
+# by The Odds API ("New York Yankees") or SportsDataIO ("NYY") resolves to the
+# exact same team_id with no fuzzy guessing. DATA, not logic.
+#
+# The Odds API uses full team display names — those already match the canonical
+# name and the alias list, so ``known_team()`` resolves them directly; the
+# canonical name IS the odds_api_name. SportsDataIO uses a short ``Key`` that
+# equals the Kalshi short for all but two teams (Arizona, Athletics), captured
+# as overrides below.
+_SPORTSDATAIO_KEY_OVERRIDES: dict[int, str] = {
+    109: "ARI",   # Kalshi AZ
+    133: "OAK",   # Kalshi ATH (Athletics)
+}
+
+
+def _sportsdataio_keys() -> dict[int, str]:
+    out: dict[int, str] = {}
+    for team_id, _canonical, short, _aliases in _TEAMS:
+        out[team_id] = _SPORTSDATAIO_KEY_OVERRIDES.get(team_id, short)
+    return out
+
+
 def _build() -> dict[str, tuple[int, str, str]]:
     out: dict[str, tuple[int, str, str]] = {}
     for team_id, canonical, short, aliases in _TEAMS:
@@ -193,6 +217,13 @@ KNOWN_SHORTS: frozenset[str] = frozenset(s for _, _, s, _ in _TEAMS)
 
 # team_id → kalshi_short, for resolving Stats-API ids back to ticker codes.
 SHORT_BY_ID: dict[int, str] = {tid: s for tid, _, s, _ in _TEAMS}
+
+# team_id → SportsDataIO team Key, and its reverse, for the identity crosswalk.
+SPORTSDATAIO_KEY_BY_ID: dict[int, str] = _sportsdataio_keys()
+ID_BY_SPORTSDATAIO_KEY: dict[str, int] = {
+    key: tid for tid, key in SPORTSDATAIO_KEY_BY_ID.items()}
+# team_id → canonical full name (the string The Odds API uses).
+CANONICAL_NAME_BY_ID: dict[int, str] = {tid: name for tid, name, _, _ in _TEAMS}
 
 
 def known_team(alias: str) -> tuple[int, str, str] | None:
@@ -224,3 +255,20 @@ def espn_team_id(team_id: int) -> int | None:
     """ESPN's team id for an MLB Stats API team_id, or None."""
     ctx = team_context(team_id)
     return ctx.get("espn_team_id") if ctx else None
+
+
+def team_by_sportsdataio_key(key: str) -> tuple[int, str, str] | None:
+    """Resolve a SportsDataIO team ``Key`` (e.g. "NYY", "OAK") to
+    ``(team_id, canonical_name, kalshi_short)``, or None. Pure lookup, no I/O."""
+    if not key:
+        return None
+    team_id = ID_BY_SPORTSDATAIO_KEY.get(str(key).upper().strip())
+    if team_id is None:
+        return None
+    return (team_id, CANONICAL_NAME_BY_ID[team_id], SHORT_BY_ID[team_id])
+
+
+def sportsdataio_key(team_id: int) -> str | None:
+    """SportsDataIO team Key for an MLB Stats API team_id, or None."""
+    return SPORTSDATAIO_KEY_BY_ID.get(int(team_id)) if team_id is not None \
+        else None

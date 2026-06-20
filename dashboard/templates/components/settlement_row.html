@@ -1,9 +1,13 @@
 {# A single settled market row (track-record audit). Reused by the niche table. #}
 {% macro settlement_row(m) %}
 <tr onclick="location.href='/predictions/{{ m.market_id }}'"
-    class="{{ 'row-yes' if m.outcome_yes else 'row-no' }}">
+    class="{{ 'row-yes' if m.outcome_yes else 'row-no' }}"
+    data-bet-type="{{ m.bet_type }}">
   <td class="truncate-200" title="{{ m.title }}">{{ m.title or m.market_id }}</td>
   <td class="mono text-muted">{{ m.series_ticker or '—' }}</td>
+  <td data-sort="{{ m.bet_type }}">
+    {% if m.bet_type %}<span class="bet-type-chip" data-bet-type="{{ m.bet_type }}">{{ m.bet_type }}</span>{% else %}<span class="text-muted">—</span>{% endif %}
+  </td>
   <td><span class="chip {{ 'chip-bet' if m.outcome_yes else 'chip-pass' }}">{{ 'YES' if m.outcome_yes else 'NO' }}</span></td>
   <td class="mono" data-sort="{{ m.ai_adjusted_prob if m.ai_adjusted_prob is not none else m.model_prob or 0 }}">
     {{ (m.ai_adjusted_prob if m.ai_adjusted_prob is not none else m.model_prob) | prob }}</td>

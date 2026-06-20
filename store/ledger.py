@@ -142,6 +142,49 @@ class Ledger:
              health.detail, health.checked_at),
         )
 
+    # ------------------------------------------------------------- maintenance
+    def purge_niche(self, niche: str) -> dict:
+        """Hard-delete every ledger row belonging to ``niche`` — predictions and
+        their AI adjustments, bet intents, the orders/fills under them, and the
+        settled outcomes for the niche's markets. Returns ``{table: rows}``.
+
+        The ledger is append-only by convention; this is the deliberate, operator
+        -only exception used by a full niche wipe ('start completely fresh'). It
+        runs as ONE atomic transaction so a niche is never left half-purged.
+        Raises ValueError on an empty niche so a typo can never wipe nothing."""
+        if not niche:
+            raise ValueError("niche is required")
+        # (label, sql) in dependency-safe order: children before parents, and the
+        # outcomes/ai_adjustments subqueries resolve before predictions go.
+        steps = (
+            ("ai_adjustments",
+             "DELETE FROM ai_adjustments WHERE prediction_id IN "
+             "(SELECT prediction_id FROM predictions WHERE niche = ?)"),
+            ("fills",
+             "DELETE FROM fills WHERE order_id IN (SELECT order_id FROM orders "
+             "WHERE intent_id IN (SELECT intent_id FROM bet_intents "
+             "WHERE niche = ?))"),
+            ("orders",
+             "DELETE FROM orders WHERE intent_id IN "
+             "(SELECT intent_id FROM bet_intents WHERE niche = ?)"),
+            ("bet_intents", "DELETE FROM bet_intents WHERE niche = ?"),
+            ("outcomes",
+             "DELETE FROM outcomes WHERE market_id IN "
+             "(SELECT market_id FROM predictions WHERE niche = ?)"),
+            ("predictions", "DELETE FROM predictions WHERE niche = ?"),
+        )
+        deleted: dict[str, int] = {}
+        with self._lock:
+            try:
+                for label, sql in steps:
+                    cur = self._conn.execute(sql, (niche,))
+                    deleted[label] = max(0, cur.rowcount or 0)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return deleted
+
     # ------------------------------------------------------------- reads
     def settled_predictions(self, niche: str | None = None,
                             since: float = 0.0) -> list[dict]:
@@ -257,6 +300,27 @@ class Ledger:
         rows = self._query(
             "SELECT * FROM predictions WHERE market_id = ? "
             "ORDER BY created_at DESC LIMIT 1", (market_id,))
+        return dict(rows[0]) if rows else None
+
+    def audit_row_for_market(self, market_id: str) -> Optional[dict]:
+        """The newest prediction for ``market_id`` joined to its AI adjustment,
+        shaped exactly like ``recent_predictions_with_ai`` rows. Lets the audit
+        sampler enrich a candidate it only knows by market_id (e.g. a startup
+        decision committed outside the rolling lookback window) with the real
+        quant/final probs, confidences, AI rationale, and features — so those
+        rows are auditable instead of surfacing with subject='' and
+        market_type='unknown'. None when the market has no prediction."""
+        rows = self._query(
+            "SELECT p.prediction_id, p.niche, p.market_id, p.model_name, "
+            "p.quant_prob, p.final_prob, p.confidence, p.rationale, "
+            "p.features_json, p.created_at, "
+            "a.applied_prob AS ai_applied_prob, "
+            "a.confidence AS ai_confidence, a.rationale AS ai_rationale, "
+            "a.vetoed AS ai_vetoed "
+            "FROM predictions p "
+            "LEFT JOIN ai_adjustments a ON a.prediction_id = p.prediction_id "
+            "WHERE p.market_id = ? ORDER BY p.created_at DESC LIMIT 1",
+            (market_id,))
         return dict(rows[0]) if rows else None
 
     def decision_view(self, market_id: str) -> Optional[dict]:

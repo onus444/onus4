@@ -141,7 +141,8 @@ class SettlementPoller:
             last.get("niche", niche), ticker, outcome_yes,
             pnl=pnl, prediction_prob=last.get("final_prob", 0.5),
             title=market.get("title", ""), calibration=calibration,
-            decision=bot_decision, labels=labels)
+            decision=bot_decision, labels=labels,
+            bet_type=(market.get("metadata") or {}).get("bet_type"))
         log.info("settlement: %s settled YES=%s pnl %+.2f", ticker,
                  outcome_yes, pnl)
 

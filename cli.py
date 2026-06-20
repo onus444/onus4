@@ -205,6 +205,43 @@ def cmd_reset_memory(args) -> int:
     return 0
 
 
+def cmd_wipe_niche(args) -> int:
+    """HARD wipe a niche across memory + ledger + niche-owned tables — a complete
+    fresh start. Irreversible; requires --yes. For MLB this also clears the
+    player and ticker-pattern stores so the niche rediscovers and re-learns from
+    scratch under its current logic."""
+    from config import cfg_get
+    from config.global_config import GlobalConfig
+    from core.niche_wipe import wipe_niche
+    from store.ledger import Ledger
+    if not args.yes:
+        print(f"This will IRREVERSIBLY delete ALL state for niche "
+              f"{args.niche!r} across the memory and ledger databases "
+              f"(discovered markets, predictions, decisions, bets, outcomes, "
+              f"capabilities, and any niche-owned tables). Re-run with --yes to "
+              f"confirm.")
+        return 1
+    config = GlobalConfig()
+    memory = _open_memory()
+    ledger = Ledger(cfg_get(config, "ledger_path", "onus4_ledger.sqlite"))
+    try:
+        report = wipe_niche(memory, ledger, args.niche)
+    finally:
+        memory.close()
+        ledger.close()
+    total = 0
+    print(f"hard-wiped niche {args.niche!r}:")
+    for store_name, counts in report.items():
+        if not counts:
+            continue
+        print(f"  [{store_name}]")
+        for table, n in counts.items():
+            total += n
+            print(f"    {table:28s} {n:6d}")
+    print(f"  total rows cleared: {total}")
+    return 0
+
+
 def cmd_health(args) -> int:
     from data_sources import all_sources, register_source
     from data_sources.chesscom import ChessComSource
@@ -297,6 +334,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--yes", action="store_true",
                    help="confirm the wipe (required to proceed)")
     p.set_defaults(fn=cmd_reset_memory)
+
+    p = sub.add_parser("wipe-niche",
+                       help="HARD wipe ALL of a niche's state (memory + ledger; "
+                            "irreversible)")
+    p.add_argument("--niche", required=True)
+    p.add_argument("--yes", action="store_true",
+                   help="confirm the irreversible full wipe (required)")
+    p.set_defaults(fn=cmd_wipe_niche)
 
     p = sub.add_parser("health", help="data source health checks")
     p.set_defaults(fn=cmd_health)

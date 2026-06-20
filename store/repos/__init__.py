@@ -9,6 +9,7 @@ an omniscient class.
 """
 
 from store.repos.ai_cache import AIResearchCacheRepo
+from store.repos.api_credit import ApiCreditRepo
 from store.repos.audit import AuditRepo
 from store.repos.calibration import CalibrationRepo
 from store.repos.capabilities import CapabilitiesRepo
@@ -17,6 +18,9 @@ from store.repos.decisions import DecisionsRepo
 from store.repos.learnings import LearningsRepo
 from store.repos.maintenance import MemoryMaintenanceRepo
 from store.repos.markets import MarketsRepo
+from store.repos.mlb_matchup import MLBMatchupRepo
+from store.repos.mlb_players import MLBPlayerRepo
+from store.repos.mlb_ticker_patterns import MLBTickerPatternRepo
 from store.repos.players import PlayerHandleRepo
 from store.repos.series import SeriesRepo
 from store.repos.startup import StartupRepo
@@ -26,9 +30,10 @@ from store.repos.titled_tuesday import TitledTuesdayRepo
 from store.repos.web_search import WebSearchRepo
 
 __all__ = [
-    "AIResearchCacheRepo", "AuditRepo", "CalibrationRepo", "CapabilitiesRepo",
-    "DataRequestsRepo", "DecisionsRepo", "LearningsRepo",
-    "MemoryMaintenanceRepo", "MarketsRepo",
+    "AIResearchCacheRepo", "ApiCreditRepo", "AuditRepo", "CalibrationRepo",
+    "CapabilitiesRepo", "DataRequestsRepo", "DecisionsRepo", "LearningsRepo",
+    "MemoryMaintenanceRepo", "MarketsRepo", "MLBMatchupRepo", "MLBPlayerRepo",
+    "MLBTickerPatternRepo",
     "PlayerHandleRepo", "SeriesRepo", "StartupRepo",
     "SuggestionsRepo", "SystemRepo", "TitledTuesdayRepo", "WebSearchRepo",
 ]

@@ -783,6 +783,164 @@ def _mem_022_subject_ratings(conn: sqlite3.Connection) -> None:
     """)
 
 
+@MEMORY.register(23, "mlb_players")
+def _mem_023_mlb_players(conn: sqlite3.Connection) -> None:
+    """Persistent MLB player knowledge — the durable, accumulating identity +
+    stats + injury crosswalk the MLB niche reads BEFORE any live lookup.
+
+    Keyed by a normalized ``name_key`` (accent/suffix-folded) so a probable
+    starter named in the schedule resolves to a stable MLB ``player_id`` once
+    and is remembered. That id unlocks the official, reliable component-FIP path
+    even when the schedule didn't stamp the id and FanGraphs has no row — the
+    root cause of ``pitcher_adjustment=null`` on otherwise well-formed games.
+    ``fip``/``era`` cache the latest season read with a freshness stamp;
+    ``injury_*`` persist the last known IL/day-to-day state so a known-out
+    player is still surfaced when the live ESPN feed returns empty. Niche-scoped
+    by nature (MLB ids) — no other niche touches it."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS mlb_players (
+            name_key TEXT PRIMARY KEY,
+            display_name TEXT,
+            mlb_id INTEGER,
+            team_id INTEGER,
+            position TEXT,
+            fip REAL,
+            era REAL,
+            stats_season INTEGER,
+            stats_updated_at TEXT,
+            injury_status TEXT,
+            injury_detail TEXT,
+            injury_updated_at TEXT,
+            last_seen_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_mlb_players_mlb_id
+            ON mlb_players (mlb_id);
+        CREATE INDEX IF NOT EXISTS idx_mlb_players_team
+            ON mlb_players (team_id);
+    """)
+
+
+@MEMORY.register(24, "mlb_players_external_ids")
+def _mem_024_mlb_players_external_ids(conn: sqlite3.Connection) -> None:
+    """Cross-source identity columns on ``mlb_players`` so a player resolves to
+    the SAME person no matter which provider named them. ``mlb_id`` stays the
+    hub; these hang external provider keys off it (SportsDataIO ``PlayerID``,
+    The Odds API participant name, FanGraphs id) so a name seen in one feed is
+    never confused with a different player in another. PRAGMA-guarded ALTERs
+    keep the migration idempotent (SQLite can't do ADD COLUMN IF NOT EXISTS)."""
+    existing = {row[1] for row in
+                conn.execute("PRAGMA table_info(mlb_players)").fetchall()}
+    for col in ("sportsdataio_id", "odds_api_name", "fangraphs_id"):
+        if col not in existing:
+            conn.execute(f"ALTER TABLE mlb_players ADD COLUMN {col} TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_mlb_players_sdio "
+                 "ON mlb_players (sportsdataio_id)")
+
+
+@MEMORY.register(25, "api_credit_usage")
+def _mem_025_api_credit_usage(conn: sqlite3.Connection) -> None:
+    """Per-source, per-month metered API credit usage — the durable counter
+    behind the graceful-degradation quota guard for metered feeds (The Odds API
+    free tier = 500 credits/month). Keyed by ``(source, period)`` where period
+    is ``YYYY-MM``; a new month is simply a new key that starts at zero, so the
+    budget 'just works again' on the calendar rollover with no manual reset."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS api_credit_usage (
+            source TEXT NOT NULL,
+            period TEXT NOT NULL,
+            used INTEGER NOT NULL DEFAULT 0,
+            last_remaining INTEGER,
+            updated_at TEXT,
+            PRIMARY KEY (source, period)
+        );
+    """)
+
+
+@MEMORY.register(26, "mlb_players_batting")
+def _mem_026_mlb_players_batting(conn: sqlite3.Connection) -> None:
+    """Batter season-rate columns on ``mlb_players`` — the durable cache the
+    Phase 2 player-prop models read for a hitter's home-run and hit rates.
+
+    Phase 1 only ever stored pitcher ``fip``/``era`` here; player props need the
+    batting side. ``bat_hr``/``bat_h``/``bat_ab``/``bat_pa`` are the raw season
+    counting stats the prop models turn into per-PA rates (HR/PA for the
+    home-run model, H/PA for the hits over/under), with ``bat_stats_season`` and
+    ``bat_stats_updated_at`` carrying freshness so a stale season is refetched.
+    Hangs off the same ``name_key`` hub — no second player table. PRAGMA-guarded
+    ALTERs keep it idempotent (SQLite has no ADD COLUMN IF NOT EXISTS)."""
+    existing = {row[1] for row in
+                conn.execute("PRAGMA table_info(mlb_players)").fetchall()}
+    int_cols = ("bat_hr", "bat_h", "bat_ab", "bat_pa", "bat_stats_season")
+    for col in int_cols:
+        if col not in existing:
+            conn.execute(f"ALTER TABLE mlb_players ADD COLUMN {col} INTEGER")
+    if "bat_stats_updated_at" not in existing:
+        conn.execute(
+            "ALTER TABLE mlb_players ADD COLUMN bat_stats_updated_at TEXT")
+
+
+@MEMORY.register(27, "mlb_ticker_patterns")
+def _mem_027_mlb_ticker_patterns(conn: sqlite3.Connection) -> None:
+    """Learned Kalshi player-prop ticker structure — the durable memory behind
+    'discover the format once with AI, then parse deterministically forever'.
+
+    Kalshi's player-prop ticker layout is not known up front and cannot be
+    hand-verified. The first time a prop market under a newly matched series
+    can't be parsed deterministically, ``MLBPropLearner`` interprets it once via
+    the cheap discovery-tier LLM and writes the result here keyed by the series
+    prefix: the ``market_type`` it maps to (e.g. ``player_home_run``) and a
+    ``template_json`` describing where each field (player, line) lives in the
+    ticker/title/subtitle. Every later market in that series is then parsed by
+    ``MLBPropInterpreter`` with zero LLM cost, and the knowledge survives
+    restarts. ``confidence``/``method`` record how it was learned."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS mlb_ticker_patterns (
+            series_prefix TEXT PRIMARY KEY,
+            market_type TEXT NOT NULL,
+            template_json TEXT,
+            sample_ticker TEXT,
+            sample_title TEXT,
+            confidence REAL,
+            method TEXT,
+            learned_at TEXT
+        );
+    """)
+
+
+@MEMORY.register(28, "mlb_matchup_history")
+def _mem_028_mlb_matchup_history(conn: sqlite3.Connection) -> None:
+    """Per-pair player-prop matchup history — how a specific batter has fared on
+    a prop against a specific opposing STARTER, and how a specific pitcher's
+    strikeout prop has fared against a specific opposing TEAM (lineup).
+
+    This is the durable 'gets smarter the more days it scans' store: every time a
+    prop settles, the model's ``update_from_outcome`` hook records the result
+    here keyed by (subject, opponent, opponent_kind, market_type). At the next
+    prediction the matchup layer reads the accumulated pair record and the model
+    shrinks its season-rate baseline toward the empirical pair hit-rate — lightly
+    at first, more as the sample grows. ``games`` is the sample size, ``yes_count``
+    the times the prop hit (the over / the home run); the rest is recency context
+    so a stale pair can be judged. MLB-only by design (no niche column)."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS mlb_matchup_history (
+            subject_key TEXT NOT NULL,
+            opponent_key TEXT NOT NULL,
+            opponent_kind TEXT NOT NULL,
+            market_type TEXT NOT NULL,
+            games INTEGER NOT NULL DEFAULT 0,
+            yes_count INTEGER NOT NULL DEFAULT 0,
+            last_line REAL,
+            last_outcome_yes INTEGER,
+            last_game_pk INTEGER,
+            first_seen_at TEXT,
+            updated_at TEXT,
+            PRIMARY KEY (subject_key, opponent_key, opponent_kind, market_type)
+        );
+        CREATE INDEX IF NOT EXISTS idx_mlb_matchup_subject
+            ON mlb_matchup_history (subject_key, market_type);
+    """)
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

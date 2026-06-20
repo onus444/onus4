@@ -11,6 +11,49 @@ from __future__ import annotations
 from engine.outcome_labels import OutcomeLabels, default_outcome_labels
 from niches.mlb.known_teams import known_team
 
+# market_type (as the ticker parser emits) → human-facing bet-type label. The
+# SINGLE source of truth for how a bet's TYPE is named everywhere it surfaces:
+# the dashboard's sortable "Bet Type" badge, Discord cards, and discovery
+# metadata. Adding a Phase-2 player-prop type is one entry here, not a change in
+# three places. ``unknown`` covers anything the parser couldn't classify.
+_BET_TYPE_LABELS = {
+    # Legacy game/team markets (no longer discovered or modeled — the niche is
+    # player-props only) kept here only so historical settled rows still label.
+    "match_winner": "Game Winner",
+    "playoff": "Playoff Winner",
+    "series_winner": "Series Winner",
+    "total_runs": "Total Runs O/U",
+    "world_series": "World Series",
+    "unknown": "Other",
+    # Player props — the single source of truth for the dashboard badge, the
+    # bet-type filter, and Discord. New prop types land as one entry here.
+    "player_home_run": "Player Home Run",
+    "player_hits": "Player Hits O/U",
+    "player_strikeouts": "Pitcher Strikeouts O/U",
+}
+
+# market_type values that name a single PLAYER (not a team). Centralized so the
+# label/outcome/subject helpers and discovery enrichment all agree on what a
+# "player prop" is, and adding a prop type doesn't fan out edits.
+PLAYER_PROP_TYPES = ("player_home_run", "player_hits", "player_strikeouts")
+
+# Of the player props, which name the PITCHER (opponent is a lineup) vs a batter
+# (opponent is a starting pitcher). The matchup layer keys opposing-side lookups
+# off this distinction.
+PITCHER_PROP_TYPES = ("player_strikeouts",)
+
+
+def bet_type_label(market_type: str | None) -> str:
+    """Human-readable name for a market_type (e.g. 'Game Winner'). Falls back to
+    a title-cased version of an unrecognized type, never an empty string, so the
+    dashboard/Discord always have something concrete to display and sort on."""
+    if not market_type:
+        return _BET_TYPE_LABELS["unknown"]
+    key = str(market_type).lower()
+    if key in _BET_TYPE_LABELS:
+        return _BET_TYPE_LABELS[key]
+    return key.replace("_", " ").title()
+
 
 def outcome_labels_from_metadata(meta: dict) -> OutcomeLabels:
     """Name the YES/NO sides of an MLB market for human-facing surfaces.
@@ -25,6 +68,23 @@ def outcome_labels_from_metadata(meta: dict) -> OutcomeLabels:
         return OutcomeLabels(subject="Over",
                              yes=f"over {thr_str} total runs",
                              no=f"under {thr_str} total runs")
+    if mtype in PLAYER_PROP_TYPES:
+        player = (meta.get("subject_player_name") or meta.get("subject_player")
+                  or "the player")
+        if mtype == "player_home_run":
+            return OutcomeLabels(subject=str(player),
+                                 yes=f"{player} hits a home run",
+                                 no=f"{player} does not hit a home run")
+        thr = meta.get("threshold")
+        thr_str = f"{thr}" if thr is not None else "the line"
+        if mtype == "player_strikeouts":
+            return OutcomeLabels(subject=str(player),
+                                 yes=f"{player} over {thr_str} strikeouts",
+                                 no=f"{player} under {thr_str} strikeouts")
+        # player_hits over/under on the threshold.
+        return OutcomeLabels(subject=str(player),
+                             yes=f"{player} over {thr_str} hits",
+                             no=f"{player} under {thr_str} hits")
     subj = meta.get("subject_team") or meta.get("team_a")
     if not subj:
         return default_outcome_labels(None)
@@ -42,8 +102,19 @@ def canonical_subjects(meta: dict) -> list[str]:
     Returns both Kalshi short codes (COL, CHC) and canonical names
     (Colorado Rockies, Chicago Cubs) so ratings, calibration, and batch
     learnings cross-reference the same team instead of splitting records."""
-    if (meta.get("market_type") or meta.get("match_type")) == "total_runs":
+    mtype = meta.get("market_type") or meta.get("match_type")
+    if mtype == "total_runs":
         return []
+    if mtype in PLAYER_PROP_TYPES:
+        # A prop is remembered under the PLAYER, not the teams: keep the
+        # canonical display name and the raw code so calibration/ratings for a
+        # hitter never split across name spellings.
+        out: list[str] = []
+        for key in ("subject_player_name", "subject_player"):
+            val = meta.get(key)
+            if val and str(val) not in out:
+                out.append(str(val))
+        return out
     out: list[str] = []
     for code in (meta.get("subject_team") or meta.get("team_a"),
                  meta.get("opponent_team") or meta.get("team_b")):

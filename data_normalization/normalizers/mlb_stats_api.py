@@ -105,6 +105,47 @@ class MLBStatsAPINormalizer:
                 "IP": raw.get("IP"),
                 "K": raw.get("K"),
                 "BB": raw.get("BB"),
+                "HR": raw.get("HR"),
+                "HR9": raw.get("HR9"),
+            },
+            meta=CanonicalMeta.ok(self.source_name, q),
+        )
+
+    def get_batter_stats(self, player_id, season: int | None = None
+                         ) -> PlayerStats:
+        """Canonical hitter season stats (HR/H/AB/PA/AVG/OBP/SLG in ``extras``)
+        for the Phase 2 player-prop models. ``entity_not_found`` when no player
+        id / lookup miss, so the prop model abstains rather than guessing."""
+        q = {"player_id": player_id, "season": season}
+        pid = str(player_id) if player_id is not None else None
+        if self.source is None:
+            return PlayerStats.empty(self.source_name, "disabled",
+                                     "mlb_stats_api source not registered", q,
+                                     player_id=pid, season=season)
+        if not player_id:
+            return PlayerStats.empty(self.source_name, "entity_not_found",
+                                     "no player id given", q, season=season)
+        try:
+            raw = self.source.get_batter_season_stats(player_id, season)
+        except Exception as exc:  # noqa: BLE001
+            return PlayerStats.empty(self.source_name, "source_unavailable",
+                                     str(exc)[:200], q, player_id=pid,
+                                     season=season)
+        if not isinstance(raw, dict) or not raw:
+            return PlayerStats.empty(self.source_name, "entity_not_found",
+                                     "no batter stats returned", q,
+                                     player_id=pid, season=season)
+        return PlayerStats(
+            player_id=pid,
+            season=raw.get("season", season),
+            extras={
+                "HR": raw.get("HR"),
+                "H": raw.get("H"),
+                "AB": raw.get("AB"),
+                "PA": raw.get("PA"),
+                "AVG": raw.get("AVG"),
+                "OBP": raw.get("OBP"),
+                "SLG": raw.get("SLG"),
             },
             meta=CanonicalMeta.ok(self.source_name, q),
         )

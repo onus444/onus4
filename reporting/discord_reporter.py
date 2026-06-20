@@ -824,11 +824,13 @@ class DiscordReporter:
                    pnl: float, prediction_prob: float,
                    title: str = "", calibration: dict | None = None,
                    learning: dict | None = None,
-                   decision: dict | None = None, labels=None) -> None:
+                   decision: dict | None = None, labels=None,
+                   bet_type: str | None = None) -> None:
         """Niche channel: compact resolution card with verdict.
 
         ``labels`` is an optional OutcomeLabels naming what the resolved YES/NO
-        outcome means; rendering stays niche-agnostic here."""
+        outcome means; ``bet_type`` is the optional human bet-type label so the
+        card states what kind of bet settled. Rendering stays niche-agnostic."""
         if not self.EMIT_SETTLEMENTS:
             log.info("settlement(%s): %s outcome=%s pnl=%+.2f predicted=%.3f "
                      "(suppressed from Discord)", niche, market_id,
@@ -837,7 +839,8 @@ class DiscordReporter:
         self.send_to_niche(
             niche,
             settlement_card(niche, market_id, outcome_yes, pnl, prediction_prob,
-                            title=title, decision=decision, labels=labels),
+                            title=title, decision=decision, labels=labels,
+                            bet_type=bet_type),
             critical=True)
 
     def ai_adjustment(self, niche: str, prediction, market) -> None:

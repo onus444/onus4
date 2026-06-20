@@ -1,5 +1,6 @@
-"""MLB discovery: KXMLB* tickers classified into the right MarketType, metadata
-extracted from the ticker."""
+"""MLB discovery is player-props only: legacy game/series/totals series are
+declined and denied, and player-prop market shapes classify by learned metadata.
+"""
 
 import types
 
@@ -7,61 +8,46 @@ from niches.base import MarketType
 from niches.mlb.discovery import MLBDiscovery
 
 
-def _classify(disc, series, ticker="T"):
-    market = types.SimpleNamespace(market_id=ticker)
+def _classify(disc, series, ticker="T", metadata=None):
+    market = types.SimpleNamespace(market_id=ticker, metadata=metadata or {})
     return disc.classify_market_type(series, market)
 
 
-def test_classify_market_types():
+def test_legacy_game_market_types_declined():
     disc = MLBDiscovery()
-    assert _classify(disc, "KXMLBGAME") == MarketType.HEAD_TO_HEAD
-    assert _classify(disc, "KXMLBSERIES") == MarketType.HEAD_TO_HEAD
-    assert _classify(disc, "KXMLBPLAYOFF") == MarketType.HEAD_TO_HEAD
-    assert _classify(disc, "KXMLBTOTALRUNS") == MarketType.OVER_UNDER
-    assert _classify(disc, "KXMLBWORLDSERIES") == MarketType.LARGE_FIELD_WINNER
+    # The niche no longer bets who wins a game/series/total — those decline.
+    assert _classify(disc, "KXMLBGAME") == MarketType.DECLINED
+    assert _classify(disc, "KXMLBSERIES") == MarketType.DECLINED
+    assert _classify(disc, "KXMLBTOTALRUNS") == MarketType.DECLINED
+    assert _classify(disc, "KXMLBWORLDSERIES") == MarketType.DECLINED
     assert _classify(disc, "KXNFLGAME") == MarketType.DECLINED
 
 
-def test_extract_metadata_from_ticker():
+def test_player_prop_market_shapes():
     disc = MLBDiscovery()
-    meta = disc.extract_metadata({"ticker": "KXMLBGAME-26JUN15LADNYM-LAD"})
-    assert meta["market_type"] == "match_winner"
-    assert meta["subject_team"] == "LAD"
-    assert meta["game"] == "MLB"
+    hr = _classify(disc, "KXMLBHR", metadata={"market_type": "player_home_run"})
+    hits = _classify(disc, "KXMLBHITS", metadata={"market_type": "player_hits"})
+    ks = _classify(disc, "KXMLBSO",
+                   metadata={"market_type": "player_strikeouts"})
+    assert hr == MarketType.YES_NO_EVENT
+    assert hits == MarketType.OVER_UNDER
+    assert ks == MarketType.OVER_UNDER
 
 
-def test_claim_series_markets():
+def test_legacy_game_series_is_denied():
     disc = MLBDiscovery()
-    markets = [
-        {"ticker": "KXMLBGAME-26JUN15LADNYM-LAD", "series_ticker": "KXMLBGAME",
-         "event_ticker": "E", "title": "Dodgers beat Mets?",
-         "yes_bid": 0.55, "yes_ask": 0.57, "volume": 100,
-         "close_time": "2026-06-15T22:00:00Z"},
-        {"ticker": "KXMLBTOTALRUNS-26JUN15LADNYM-8.5",
-         "series_ticker": "KXMLBTOTALRUNS", "event_ticker": "E",
-         "title": "Over 8.5 runs?", "yes_bid": 0.5, "yes_ask": 0.52,
-         "volume": 50, "close_time": "2026-06-15T22:00:00Z"},
-    ]
-    claimed = disc.claim_series_markets(markets)
-    assert len(claimed) == 2
-    assert all(c.niche == "mlb" for c in claimed)
-    by_id = {c.market_id: c for c in claimed}
-    assert by_id["KXMLBTOTALRUNS-26JUN15LADNYM-8.5"].metadata["threshold"] == 8.5
+    verdict, method, _ = disc.classify_series_cheap(
+        {"series_ticker": "KXMLBGAME", "title": "MLB game winner"})
+    assert verdict == "no_match"
+    assert method == "denylist"
 
 
-def test_claim_markets_fallback_scan():
+def test_no_prefix_fallback_claims():
+    """Player-prop series prefixes aren't known up front, so the prefix-based
+    fallback scan claims nothing — discovery relies on the LLM series matcher."""
     disc = MLBDiscovery()
     markets = [
         {"ticker": "KXMLBGAME-26JUN15LADNYM-LAD", "series_ticker": "KXMLBGAME"},
         {"ticker": "KXNBAGAME-1", "series_ticker": "KXNBAGAME"},
     ]
-    claimed = disc.claim_markets(markets)
-    assert [c.market_id for c in claimed] == ["KXMLBGAME-26JUN15LADNYM-LAD"]
-
-
-def test_series_allowlist_classification():
-    disc = MLBDiscovery()
-    verdict, method, _ = disc.classify_series_cheap(
-        {"series_ticker": "KXMLBGAME", "title": "MLB game"})
-    assert verdict == "match"
-    assert method == "allowlist"
+    assert disc.claim_markets(markets) == []

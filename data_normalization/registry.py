@@ -26,6 +26,8 @@ from data_normalization.normalizers.pandascore import PandaScoreNormalizer
 from data_normalization.normalizers.polymarket_odds import \
     PolymarketOddsNormalizer
 from data_normalization.normalizers.pybaseball import PyBaseballNormalizer
+from data_normalization.normalizers.sportsdataio import SportsDataIONormalizer
+from data_normalization.normalizers.the_odds_api import TheOddsAPINormalizer
 
 # source name -> normalizer class. Keyed by the SAME name the source registers
 # under and the niche context looks it up by, so wiring is name-symmetric.
@@ -39,6 +41,8 @@ _NORMALIZER_CLASSES = {
     "pandascore": PandaScoreNormalizer,
     "kalshi_odds": KalshiOddsNormalizer,
     "polymarket_odds": PolymarketOddsNormalizer,
+    "the_odds_api": TheOddsAPINormalizer,
+    "sportsdataio": SportsDataIONormalizer,
 }
 
 

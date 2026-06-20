@@ -189,6 +189,22 @@ class Niche(abc.ABC):
         empty — most niches use only the generic fetch_data/web_search tools."""
         return {}
 
+    # ------------------------------------------------ time-driven notifications
+    # A niche may have alerts that are driven by wall-clock time rather than by a
+    # market scan — e.g. "an MLB game is starting in 45 minutes, here are the
+    # props we identified for it". The orchestrator calls this once per scan for
+    # each niche and posts every returned spec to the niche's Discord channel; it
+    # never branches on the niche name. The niche owns its OWN dedup (a spec it
+    # has already alerted must not be returned again), so the orchestrator stays a
+    # dumb pump. Each spec is ``{"embed": <discord embed dict>, "priority":
+    # <MessagePriority|None>}``. Default: none.
+    def due_notifications(self, now: float) -> list[dict]:
+        """Time-driven Discord notifications this niche wants posted on the
+        current scan. Returns a list of ``{"embed", "priority"}`` specs (empty by
+        default). Must be cheap and must not raise — the orchestrator treats any
+        failure as 'no notifications'."""
+        return []
+
     # --------------------------------------------------------- market type
     # Sprint 10 §B: each niche classifies its markets into the shared MarketType
     # vocabulary so the prioritizer can prefer the shapes that teach the most per
@@ -211,6 +227,37 @@ class Niche(abc.ABC):
         if mtype in ("map_winner",):
             return MarketType.DECLINED
         return MarketType.YES_NO_EVENT
+
+    # ------------------------------------------------ standalone eligibility
+    # When the quant abstains, the orchestrator may give the AI a "standalone"
+    # (no-baseline) research pass. That is right for a well-formed but data-poor
+    # market (e.g. an unresolved chess subject the AI can still research), but
+    # WRONG for a market the niche cannot structurally parse — pricing it anyway
+    # emits an unattributable probability on a row with no subject/market_type.
+    # A niche overrides this to refuse standalone pricing on such markets.
+    def should_standalone_price(self, market: Market) -> bool:
+        """May the AI price ``market`` from scratch when the quant abstained?
+        Default True. Return False for markets this niche could not parse
+        (unknown market type, unresolved participants), so the pipeline skips
+        them rather than publishing a number it cannot attribute."""
+        return True
+
+    # ------------------------------------------------- two-sided coherence
+    # Some venues list both complementary YES sides of one underlying event as
+    # separate markets (e.g. both teams of a single MLB game). Priced
+    # independently, the AI layer can research them into divergent, incoherent
+    # adjustments (one side nudged, its mirror left alone). A niche that knows
+    # which markets are the two complementary sides of one event returns a
+    # STABLE key shared by exactly those sides; the AI orchestrator then
+    # researches the event ONCE and mirrors the adjustment (P and 1 - P) onto the
+    # sibling, which keeps the two coherent and halves the LLM spend. The
+    # orchestrator never branches on the niche name — it only consumes this key.
+    def coherence_group(self, market: Market) -> Optional[str]:
+        """Stable key shared by the two complementary YES sides of one event,
+        or None when this market has no such sibling. All markets returning the
+        same key MUST be mutually-exclusive complementary outcomes (their YES
+        probabilities sum to 1). Default: no coherence grouping."""
+        return None
 
     # ------------------------------------------------------- data richness
     # Sprint 6: the prioritizer asks the niche whether it can research a

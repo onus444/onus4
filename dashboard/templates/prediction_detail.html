@@ -19,6 +19,9 @@
     <div>
       <div style="display:flex; align-items:center; gap:.6rem; flex-wrap:wrap;">
         <div style="font-size:1.25rem; font-weight:700;">{{ market.title or market.market_id }}</div>
+        {% if market.bet_type %}
+          <span class="bet-type-chip" data-bet-type="{{ market.bet_type }}">{{ market.bet_type }}</span>
+        {% endif %}
         {% if kalshi_url %}
           <a href="{{ kalshi_url }}" target="_blank" rel="noopener noreferrer"
              class="kalshi-link" title="Open this market on Kalshi">

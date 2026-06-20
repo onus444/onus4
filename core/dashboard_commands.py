@@ -174,6 +174,22 @@ def _reset_niche_memory(orch, params: dict) -> str:
     return f"reset '{scope}' memory for {niche}: {total} rows cleared"
 
 
+def _purge_niche(orch, params: dict) -> str:
+    """HARD wipe a niche across memory + ledger + niche-owned tables — a complete
+    fresh start (discovered markets, predictions, decisions, capabilities, the
+    ledger track record, and for MLB the player/ticker stores). Irreversible, so
+    it requires an explicit ``confirm=True`` param (the dashboard surfaces a
+    typed confirmation). Delegates to ``core.niche_wipe.wipe_niche``."""
+    from core.niche_wipe import wipe_niche
+    niche = _known_niche(orch, params)
+    if params.get("confirm") is not True:
+        raise DashboardCommandError(
+            "purge_niche is irreversible; pass confirm=true to proceed")
+    report = wipe_niche(orch.memory, getattr(orch, "ledger", None), niche)
+    total = sum(sum(part.values()) for part in report.values() if part)
+    return f"purged ALL {niche} state across stores: {total} rows cleared"
+
+
 # Sprint 9: the dashboard's /improvements triage. The auditor writes
 # suggestions; the operator marks them in_progress/applied/dismissed/obsolete
 # from the dashboard, which lands here as a command and persists via the memory
@@ -244,6 +260,7 @@ COMMAND_HANDLERS = {
     "rerun_bootstrap": _rerun_bootstrap,
     "reset_circuit_breaker": _reset_circuit_breaker,
     "reset_niche_memory": _reset_niche_memory,
+    "purge_niche": _purge_niche,
     "update_suggestion_status": _update_suggestion_status,
     "bulk_update_suggestion_status": _bulk_update_suggestion_status,
 }

@@ -13,6 +13,8 @@ repositories under ``store/repos/`` (and the learning extractor under
     memory.learnings      structured learnings (store/retrieve)
     memory.calibration    per-model rolling Brier + per-subject history
     memory.players        player display-name ⇄ handle crosswalk
+    memory.mlb_players    MLB player identity ⇄ id, stats cache, injury state
+    memory.api_credits    metered API monthly credit usage (quota guard)
     memory.titled_tuesday Titled Tuesday history + win-rate calibrations
     memory.ai_cache       AI research cache
     memory.capabilities   capability registry + pending + most-recent
@@ -43,9 +45,10 @@ from learning.extraction import LearningExtractor
 from store.db import Database
 from store.migrations import MEMORY as MEMORY_MIGRATIONS
 from store.repos import (
-    AIResearchCacheRepo, AuditRepo, CalibrationRepo, CapabilitiesRepo,
-    DataRequestsRepo, DecisionsRepo, LearningsRepo, MarketsRepo,
-    MemoryMaintenanceRepo, PlayerHandleRepo, SeriesRepo, StartupRepo,
+    AIResearchCacheRepo, ApiCreditRepo, AuditRepo, CalibrationRepo,
+    CapabilitiesRepo, DataRequestsRepo, DecisionsRepo, LearningsRepo,
+    MarketsRepo, MemoryMaintenanceRepo, MLBMatchupRepo, MLBPlayerRepo,
+    MLBTickerPatternRepo, PlayerHandleRepo, SeriesRepo, StartupRepo,
     SuggestionsRepo, SystemRepo, TitledTuesdayRepo, WebSearchRepo,
 )
 from store.subject_ratings import SubjectRatingStore
@@ -71,6 +74,10 @@ class MarketMemory:
         self.learnings = LearningsRepo(self._db)
         self.calibration = CalibrationRepo(self._db)
         self.players = PlayerHandleRepo(self._db)
+        self.mlb_players = MLBPlayerRepo(self._db)
+        self.mlb_ticker_patterns = MLBTickerPatternRepo(self._db)
+        self.mlb_matchup = MLBMatchupRepo(self._db)
+        self.api_credits = ApiCreditRepo(self._db)
         self.titled_tuesday = TitledTuesdayRepo(self._db)
         self.ai_cache = AIResearchCacheRepo(self._db)
         self.capabilities = CapabilitiesRepo(self._db)

@@ -7,7 +7,8 @@ and caching are exercised by injecting a fake pybaseball module.
 
 import types
 
-from data_sources.pybaseball_source import PyBaseballSource
+from data_sources.pybaseball_source import (PyBaseballSource, _find_name_row,
+                                             _norm_name)
 
 
 class _FakeDF:
@@ -118,3 +119,47 @@ def test_disk_cache_survives_new_instance(tmp_path):
     src2 = _source(tmp_path, fake)
     src2.get_park_factors(2026)
     assert counter["park"] == 1
+
+
+# --------------------------------------------------- tolerant name matching
+def test_norm_name_folds_accents_punct_and_suffixes():
+    assert _norm_name("José Ramírez") == "jose ramirez"
+    assert _norm_name("Ronald Acuña Jr.") == "ronald acuna"
+    assert _norm_name("Vladimir Guerrero II") == "vladimir guerrero"
+    # Punctuation becomes a space; what matters is BOTH sides fold identically.
+    assert _norm_name("Shea O'Neil") == "shea o neil"
+    assert _norm_name("Shea O'Neil") == _norm_name("Shea O Neil")
+
+
+def test_find_name_row_matches_through_accents_and_suffix():
+    records = [{"Name": "José Ramírez", "FIP": 3.0},
+               {"Name": "Ronald Acuña Jr.", "FIP": 4.0}]
+    assert _find_name_row(records, "Jose Ramirez")["FIP"] == 3.0
+    assert _find_name_row(records, "Ronald Acuna")["FIP"] == 4.0
+
+
+def test_find_name_row_initial_last_match_when_unique():
+    records = [{"Name": "Freddy Peralta", "FIP": 3.1},
+               {"Name": "Corbin Burnes", "FIP": 2.9}]
+    # 'F. Peralta' → unique first-initial+last match.
+    assert _find_name_row(records, "F. Peralta")["FIP"] == 3.1
+
+
+def test_find_name_row_initial_last_ambiguous_is_skipped():
+    records = [{"Name": "Jon Gray", "FIP": 4.0},
+               {"Name": "Josiah Gray", "FIP": 4.5}]
+    # Two 'J. Gray' → ambiguous, refuse rather than match the wrong pitcher.
+    assert _find_name_row(records, "J. Gray") == {}
+
+
+class _AccentPyb:
+    def pitching_stats(self, *args, **kwargs):
+        return _FakeDF([{"Name": "José Berríos", "FIP": 3.55, "ERA": 3.80,
+                         "K%": "24.0%", "BB%": "6.0%", "IP": 100.0}])
+
+
+def test_pitcher_advanced_resolves_accented_name(tmp_path):
+    src = _source(tmp_path, _AccentPyb())
+    stats = src.get_pitcher_advanced("Jose Berrios")
+    assert stats is not None
+    assert stats["FIP"] == 3.55

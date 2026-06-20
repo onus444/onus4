@@ -37,6 +37,7 @@ from engine.prediction import Prediction
 from niches.base import QuantModel
 from niches.mlb.game_resolution import MLBGameResolver, resolution_from_metadata
 from niches.mlb.known_teams import team_context
+from niches.mlb.player_knowledge import MLBPlayerKnowledge
 from store.subject_ratings import SubjectRatingStore
 
 log = logging.getLogger(__name__)
@@ -78,6 +79,16 @@ class MLBMatchWinnerModel(QuantModel):
     # one-sided read (only one starter) gets a smaller discount.
     NO_PITCHER_CONFIDENCE_FACTOR = 0.82
     ONE_SIDED_PITCHER_CONFIDENCE_FACTOR = 0.93
+    # Missing-signal probability shrink toward 0.5 — distinct from, and applied
+    # ON TOP OF, the confidence discount above. A lower confidence scalar does
+    # NOT change the number Brier scores; the probability does. So when the
+    # single largest game-level variable (starting pitching) is unrated, pull the
+    # point estimate toward a coin flip instead of pricing a full team-strength
+    # favorite the model can't actually justify. The shrink is LINEAR about 0.5,
+    # which keeps the two sides of a game complementary. A one-sided read (only
+    # one starter rated) gets a smaller shrink than no read at all.
+    NO_PITCHER_PROB_SHRINK = 0.30
+    ONE_SIDED_PITCHER_PROB_SHRINK = 0.12
     # Final clamp — no MLB regular-season game predicts outside this band.
     MIN_PROB = 0.10
     MAX_PROB = 0.90
@@ -199,6 +210,32 @@ class MLBMatchWinnerModel(QuantModel):
         subject_shift = self._subject_shift(team_a, team_b, context)
         prob += subject_shift
 
+        # 8. Missing-signal shrink toward 0.5. Starting pitching is the biggest
+        # game-level factor; when the quant can't rate it the season-strength
+        # edge is unverified by the most predictive single input, so the honest
+        # POINT ESTIMATE moves toward a coin flip — not merely the reported
+        # confidence (which Brier never sees). Linear about 0.5 preserves
+        # two-sided complementarity. 0.0 when both starters are rated.
+        if not have_pitchers:
+            signal_shrink = self.NO_PITCHER_PROB_SHRINK
+        elif pitcher_stat and pitcher_stat.endswith("*"):
+            signal_shrink = self.ONE_SIDED_PITCHER_PROB_SHRINK
+        else:
+            signal_shrink = 0.0
+        if signal_shrink:
+            prob = 0.5 + (prob - 0.5) * (1.0 - signal_shrink)
+
+        # 9. Bookmaker-consensus anchor (optional). The Odds API gives a sharp
+        # external prior that already prices pitching, injuries, and lineups; we
+        # blend our sabermetric estimate toward it with a modest, book-count-
+        # scaled weight. The remaining DISAGREEMENT is exactly the signal the
+        # edge engine monetizes against Kalshi. Absent/keyless/budget-spent →
+        # no change (quant stands alone).
+        consensus_info = self._consensus_blend(context, team_a, team_b, is_home)
+        if consensus_info:
+            w = consensus_info["weight"]
+            prob = (1.0 - w) * prob + w * consensus_info["prob_subject"]
+
         prob = max(self.MIN_PROB, min(self.MAX_PROB, prob))
 
         sample = (stats_a.games_played or 0) + (stats_b.games_played or 0)
@@ -247,6 +284,14 @@ class MLBMatchWinnerModel(QuantModel):
                 "schedule_status": schedule_status,
                 "subject_rating_shift": round(subject_shift, 4) if subject_shift
                 else None,
+                "missing_signal_shrink": round(signal_shrink, 4) if signal_shrink
+                else None,
+                "consensus_prob_subject": (consensus_info["prob_subject"]
+                                           if consensus_info else None),
+                "consensus_books": (consensus_info["books"]
+                                    if consensus_info else None),
+                "consensus_weight": (consensus_info["weight"]
+                                     if consensus_info else None),
                 "combined_games_played": sample,
             },
             rationale=(
@@ -258,8 +303,34 @@ class MLBMatchWinnerModel(QuantModel):
                    if park_shrink else "")
                 + (f", weather {weather_adj:+.3f}" if weather_adj else "")
                 + (f", learned {subject_shift:+.3f}" if subject_shift else "")
+                + (f", no-pitcher shrink ×{1.0 - signal_shrink:.2f}"
+                   if signal_shrink else "")
+                + (f", consensus {consensus_info['prob_subject']:.3f}"
+                   f"×{consensus_info['weight']:.2f}" if consensus_info else "")
                 + f", home {home_adj:+.3f} → P={prob:.3f}"),
             data_as_of=time.time())
+
+    # ------------------------------------------------------ consensus prior
+    def _consensus_blend(self, context, team_a, team_b, is_home):
+        """``{prob_subject, books, weight}`` for the bookmaker-consensus anchor,
+        or None when consensus is unavailable or disabled. The blend weight is
+        the configured ceiling scaled by how many books backed the line, so a
+        thin one-book consensus nudges less than a deep market."""
+        consensus = context.get("mlb_consensus")
+        blend_w = context.get("mlb_consensus_blend_weight", 0.0) or 0.0
+        if consensus is None or blend_w <= 0:
+            return None
+        try:
+            gc = consensus.for_game(team_a.get("team_id"),
+                                    team_b.get("team_id"), is_home)
+        except Exception as exc:  # noqa: BLE001 — consensus is optional
+            log.info("mlb_match_winner: consensus lookup failed: %s", exc)
+            return None
+        if gc is None or not gc.has_match_winner:
+            return None
+        weight = blend_w * min(1.0, max(1, gc.books) / 3.0)
+        return {"prob_subject": round(gc.prob_subject, 4), "books": gc.books,
+                "weight": round(weight, 3)}
 
     # ------------------------------------------------------- learning hook
     def _subject_shift(self, team_a, team_b, context) -> float:
@@ -290,6 +361,19 @@ class MLBMatchWinnerModel(QuantModel):
             prediction_record.get("quant_prob"), bool(outcome_yes))
 
     # ----------------------------------------------------------- internals
+    @staticmethod
+    def _player_knowledge(context, mlb_api):
+        """The persistent MLB player knowledge layer when memory is wired, else
+        None. Read-through cache over the ``mlb_players`` store + the live Stats
+        API: resolves/remembers player ids and caches FIP/ERA. Absent (None) in
+        unit contexts with no memory, so the model degrades to the live path."""
+        memory = context.get("memory")
+        repo = getattr(memory, "mlb_players", None) if memory is not None \
+            else None
+        if repo is None:
+            return None
+        return MLBPlayerKnowledge(repo, mlb_api)
+
     def _pitcher_adjustment(self, metadata, mlb_api, context, team_a, team_b,
                             is_home):
         """Probable-starter adjustment, preferring the FIP gap (skill, not luck)
@@ -307,22 +391,44 @@ class MLBMatchWinnerModel(QuantModel):
         requiring BOTH sides."""
         sub_id, opp_id, sub_name, opp_name = self._pitcher_ids_and_names(
             metadata, mlb_api, team_a, team_b, is_home)
-        mlb = (context.get("normalizers") or {}).get("mlb_stats_api")
-        pa = mlb.get_pitcher_stats(sub_id) if (mlb and sub_id) else None
-        pb = mlb.get_pitcher_stats(opp_id) if (mlb and opp_id) else None
-        record_consulted(context, getattr(pa, "meta", None),
-                         getattr(pb, "meta", None))
 
-        # Gather each side's FIP (API first, then FanGraphs via pybaseball) and
-        # ERA, so both two-sided and one-sided reads can be decided uniformly.
-        fip_a = pa.extras.get("FIP") if (pa and not pa.meta.is_empty) else None
-        fip_b = pb.extras.get("FIP") if (pb and not pb.meta.is_empty) else None
+        # Persistent player knowledge FIRST: it resolves a missing player id from
+        # the starter's name (and remembers it), serves a fresh cached FIP/ERA,
+        # or fetches the official id-keyed component-FIP and caches it. This is
+        # what lets a starter the schedule named but didn't stamp with an id
+        # still get rated — the main cause of the historical pitcher_adjustment=
+        # null. When there's no memory wired (most unit tests), it's absent and
+        # we use the live normalizer exactly as before.
+        know = self._player_knowledge(context, mlb_api)
+        if know is not None:
+            fip_a, era_a, rid_a = know.pitcher_fip_era(
+                sub_name, sub_id, team_a.get("team_id"))
+            fip_b, era_b, rid_b = know.pitcher_fip_era(
+                opp_name, opp_id, team_b.get("team_id"))
+            sub_id = sub_id or rid_a
+            opp_id = opp_id or rid_b
+            pa = pb = None      # knowledge already consulted the official source
+        else:
+            mlb = (context.get("normalizers") or {}).get("mlb_stats_api")
+            pa = mlb.get_pitcher_stats(sub_id) if (mlb and sub_id) else None
+            pb = mlb.get_pitcher_stats(opp_id) if (mlb and opp_id) else None
+            record_consulted(context, getattr(pa, "meta", None),
+                             getattr(pb, "meta", None))
+            fip_a = pa.extras.get("FIP") if (pa and not pa.meta.is_empty) \
+                else None
+            fip_b = pb.extras.get("FIP") if (pb and not pb.meta.is_empty) \
+                else None
+            era_a = pa.extras.get("ERA") if (pa and not pa.meta.is_empty) \
+                else None
+            era_b = pb.extras.get("ERA") if (pb and not pb.meta.is_empty) \
+                else None
+
+        # FanGraphs (via pybaseball), by name, as the final fallback for any
+        # side whose FIP neither knowledge nor the official API resolved.
         if fip_a is None:
             fip_a = self._pitcher_fip(context, sub_name)
         if fip_b is None:
             fip_b = self._pitcher_fip(context, opp_name)
-        era_a = pa.extras.get("ERA") if (pa and not pa.meta.is_empty) else None
-        era_b = pb.extras.get("ERA") if (pb and not pb.meta.is_empty) else None
 
         # 1. Two-sided FIP gap — the strongest signal (skill vs skill).
         if fip_a is not None and fip_b is not None:
@@ -342,6 +448,13 @@ class MLBMatchWinnerModel(QuantModel):
             b = era_b if era_b is not None else self.LEAGUE_AVG_ERA
             return (self._cap_pitcher(b - a, self.ONE_SIDED_PITCHER_WEIGHT),
                     True, "ERA*")
+        # Neither starter resolved a FIP or ERA from any source — the single
+        # largest game-level signal is unavailable. Log the ids/names we had so
+        # the gap is observable (no id at all vs. an id that yielded no stats).
+        log.info(
+            "mlb_pitcher_adjustment: NULL — no FIP/ERA for either starter "
+            "(subject id=%s name=%r; opponent id=%s name=%r)",
+            sub_id, sub_name, opp_id, opp_name)
         return 0.0, False, None
 
     def _cap_pitcher(self, gap: float, weight: float = 1.0) -> float:

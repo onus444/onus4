@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}MLB Live{% endblock %}
+{% block content %}
+
+<div style="display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:.6rem;">
+  <h1 style="font-size:1.4rem; font-weight:700;">⚾ MLB Live Board</h1>
+  <span class="muted-note">today's games &amp; identified props · auto-refreshing</span>
+</div>
+
+<div id="mlb-board" style="margin-top:1rem;"
+     hx-get="/mlb/live/board" hx-trigger="every 30s" hx-swap="innerHTML">
+  {% include "components/mlb_games_board.html" %}
+</div>
+
+{% endblock %}

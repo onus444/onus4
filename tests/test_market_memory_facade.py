@@ -64,9 +64,10 @@ def test_repositories_are_exposed_as_attributes(tmp_path):
     mem = MarketMemory(str(tmp_path / "m.sqlite"))
     try:
         for attr in ("markets", "series", "data_requests", "web_search",
-                     "learnings", "calibration", "players", "titled_tuesday",
-                     "ai_cache", "capabilities", "decisions", "suggestions",
-                     "audit", "startup", "system", "subject_ratings"):
+                     "learnings", "calibration", "players", "mlb_players",
+                     "titled_tuesday", "ai_cache", "capabilities", "decisions",
+                     "suggestions", "audit", "startup", "system",
+                     "subject_ratings"):
             assert hasattr(mem, attr), f"missing repo attribute: {attr}"
         # The core is a single shared Database (one connection / lock / WAL).
         assert isinstance(mem._db, Database)

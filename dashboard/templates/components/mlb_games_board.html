@@ -1,0 +1,76 @@
+{# Today's MLB games + the props the system identified. Rendered both inside the
+   page and as the HTMX-polled fragment, so it stands alone. #}
+{% set state_label = {"live": "● LIVE", "pregame": "◐ PREGAME",
+                      "scheduled": "○ SCHEDULED", "final": "✓ FINAL"} %}
+{% set state_color = {"live": "var(--bad)", "pregame": "var(--good)",
+                      "scheduled": "var(--muted)", "final": "var(--muted)"} %}
+
+{% if not board.games %}
+  <div class="muted-note" style="padding:1rem 0;">
+    No games on the board yet — the MLB niche publishes today's slate on its next
+    scan. (If MLB is disabled or there are no games today, this stays empty.)
+  </div>
+{% else %}
+  <div class="muted-note" style="margin-bottom:.6rem;">
+    {{ board.games | length }} game(s) today · {{ board.n_props }} prop(s)
+    identified{% if board.as_of %} · updated {{ board.as_of | relative }}{% endif %}
+  </div>
+
+  {% for g in board.games %}
+  <div class="card" style="margin-bottom:.8rem;
+       {% if g.state == 'live' %}border-left:3px solid var(--bad);{% elif g.state == 'pregame' %}border-left:3px solid var(--good);{% endif %}">
+    <div style="display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:.5rem;">
+      <div style="font-weight:700; font-size:1.05rem;">
+        {{ g.away_team or "Away" }} <span class="muted-note">@</span> {{ g.home_team or "Home" }}
+      </div>
+      <div style="display:flex; gap:.6rem; align-items:baseline;">
+        <span style="font-weight:600; color:{{ state_color.get(g.state, 'var(--muted)') }};">
+          {{ state_label.get(g.state, g.state|upper) }}
+        </span>
+        <span class="muted-note">{{ g.game_datetime | central }}</span>
+      </div>
+    </div>
+    {% if g.venue %}<div class="muted-note" style="margin-top:.15rem;">{{ g.venue }}</div>{% endif %}
+
+    {% if g.props %}
+    <table class="data" style="margin-top:.5rem; width:100%;">
+      <thead><tr><th>Side</th><th>Player</th><th>Prop</th><th data-num>Line</th><th data-num>Model</th><th data-num>Conf</th></tr></thead>
+      <tbody>
+        {% for p in g.props %}
+        <tr>
+          <td><strong>{{ p.direction or "—" }}</strong></td>
+          <td>{{ p.player or "?" }}</td>
+          <td><span class="bet-type-chip" data-bet-type="{{ p.label }}">{{ p.label }}</span></td>
+          <td data-num>{{ p.line if p.line is not none else "—" }}</td>
+          <td data-num>{{ p.model_prob | pct }}</td>
+          <td data-num>{% if p.confidence is not none %}{{ "%.2f"|format(p.confidence) }}{% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="muted-note" style="margin-top:.4rem;">No props identified for this game yet.</div>
+    {% endif %}
+  </div>
+  {% endfor %}
+
+  {% if board.unmatched_props %}
+  <div class="card" style="margin-top:.8rem;">
+    <div class="section-title">Followed props not matched to a game today</div>
+    <table class="data" style="width:100%;">
+      <thead><tr><th>Side</th><th>Player</th><th>Prop</th><th data-num>Line</th><th data-num>Model</th></tr></thead>
+      <tbody>
+        {% for p in board.unmatched_props %}
+        <tr>
+          <td><strong>{{ p.direction or "—" }}</strong></td>
+          <td>{{ p.player or "?" }}</td>
+          <td><span class="bet-type-chip" data-bet-type="{{ p.label }}">{{ p.label }}</span></td>
+          <td data-num>{{ p.line if p.line is not none else "—" }}</td>
+          <td data-num>{{ p.model_prob | pct }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+{% endif %}

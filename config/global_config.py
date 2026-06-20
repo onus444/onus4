@@ -262,6 +262,12 @@ class GlobalConfig:
         # update annually. Keeps the starting-pitcher signal off FanGraphs.
         self.mlb_fip_constant = 3.10
         self.discord_webhook_mlb = os.environ.get("DISCORD_WEBHOOK_MLB", "")
+        # How hard to anchor the sabermetric quant toward the (sharp) bookmaker
+        # consensus from The Odds API when it's available. A modest shrinkage:
+        # consensus is a strong prior, but the disagreement between our model and
+        # the book is part of the edge signal, so we blend rather than defer. 0.0
+        # disables blending entirely (quant stands alone).
+        self.mlb_consensus_blend_weight = 0.40
 
         # ------------------------------------------------------------------
         # Multi-source enrichment (Sprint 14 — all keyless, no signup).
@@ -285,6 +291,63 @@ class GlobalConfig:
         self.pybaseball_cache_splits_seconds = 86400         # 24h
         self.pybaseball_cache_dir = os.environ.get(
             "ONUS4_PYBASEBALL_CACHE", os.path.join(".cache", "pybaseball"))
+
+        # ------------------------------------------------------------------
+        # The Odds API (https://the-odds-api.com) — bookmaker CONSENSUS odds.
+        # The free tier is 500 credits/month of REAL data. The cheap, high-value
+        # path is one /odds request that returns moneyline + totals for every
+        # MLB game at once (a few credits); player props (event-odds, one call
+        # per game) are deferred to Phase 2 and stay off by default to protect
+        # the budget. The source tracks its own monthly credit spend and, when
+        # exhausted, degrades to empty (empty_reason='rate_limited') and resumes
+        # automatically when the calendar month rolls over — no manual reset.
+        # ------------------------------------------------------------------
+        self.the_odds_api_enabled = True
+        self.the_odds_api_key = os.environ.get("THE_ODDS_API_KEY", "") \
+            or os.environ.get("ODDS_API_KEY", "")
+        self.the_odds_api_base = os.environ.get(
+            "THE_ODDS_API_URL", "https://api.the-odds-api.com/v4")
+        self.the_odds_api_regions = "us"        # bookmaker region for consensus
+        # Featured markets only by default (cheap, all-games-in-one-call).
+        self.the_odds_api_markets = ["h2h", "totals"]
+        # Monthly credit budget — the source refuses calls once this many credits
+        # are spent in the current calendar month (free plan ceiling). Leaves a
+        # small safety margin under the real 500 so a miscount never overruns.
+        self.the_odds_api_monthly_credit_budget = 480
+        # Consensus is slow-moving relative to a scan; cache aggressively so the
+        # whole slate costs only a handful of credits per hour, not per scan.
+        self.the_odds_api_cache_seconds = 3600
+        # --- Player props (event-odds) ----------------------------------------
+        # Player-prop odds are fetched per-event (one call per game) and are far
+        # more credit-hungry than the featured all-games call. Phase 2 turns them
+        # ON but HARD-CAPS the spend: only the few highest-priority games per day
+        # are fetched, the same MonthlyCreditBudget meters every call, and the
+        # source degrades to no prop consensus (models stand on their own) once
+        # the cap or the monthly budget is hit.
+        self.the_odds_api_event_odds_enabled = True
+        self.the_odds_api_player_prop_markets = ["batter_home_runs",
+                                                 "batter_hits"]
+        # Cap on how many distinct games per day we'll spend event-odds credits
+        # on, so the free 500/month budget comfortably survives a full season.
+        self.the_odds_api_event_odds_max_games_per_day = 3
+
+        # ------------------------------------------------------------------
+        # SportsDataIO (https://sportsdata.io) — GATED. The free trial returns
+        # SCRAMBLED numeric data (scores/stats/odds perturbed 5-20%); only
+        # schedules/teams/player identity are real. So this source is built and
+        # registered but DISABLED by default: it must never feed scrambled
+        # numbers into a model. Flip ``sportsdataio_enabled`` True only with a
+        # PAID production key, at which point the numeric feeds become usable.
+        # While trialing, ``sportsdataio_allow_identity_only`` may be set True to
+        # consume ONLY the non-scrambled identity fields for the crosswalk.
+        # ------------------------------------------------------------------
+        self.sportsdataio_enabled = False
+        self.sportsdataio_allow_identity_only = False
+        self.sportsdataio_api_key = os.environ.get("SPORTSDATAIO_API_KEY", "") \
+            or os.environ.get("SPORTSDATAIO_KEY", "")
+        self.sportsdataio_api_base = os.environ.get(
+            "SPORTSDATAIO_API_URL", "https://api.sportsdata.io/v3/mlb")
+        self.sportsdataio_cache_seconds = 3600
 
         # ------------------------------------------------------------------
         # Market memory (Sprint 3) — the intelligence layer
@@ -455,7 +518,15 @@ class GlobalConfig:
         # ------------------------------------------------------------------
         # Niches
         # ------------------------------------------------------------------
-        self.enabled_niches = ["chess", "cs2", "mlb"]
+        # MLB-only focus profile. Chess and CS2 remain fully implemented and can
+        # be re-enabled by adding their names back here — disabling a niche is a
+        # one-line config change, never a code change (see niches/registry.py).
+        self.enabled_niches = ["mlb"]
+        # Gate the chess-only data sources (Lichess, Chess.com). With chess out
+        # of ``enabled_niches`` they are dead weight; keeping them off avoids
+        # needless startup health probes. Flip True (and re-add "chess" above)
+        # to bring the chess niche back online.
+        self.enable_chess = False
 
     @staticmethod
     def _load_niche_webhooks() -> dict:

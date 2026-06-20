@@ -39,6 +39,32 @@ _ALL_EXTRA_TABLES = (
     "series_classifications",
 )
 
+# Every niche-scoped memory table cleared by a HARD purge (a full fresh start for
+# one niche), paired with the column that carries the niche. This is the union of
+# the learned/all tables PLUS the runtime tables a normal reset deliberately
+# preserves (discovered markets, predictions, the decision track record,
+# capabilities, pending/historical data requests, rotations, suggestions).
+# ``audited_markets`` has no niche column and is handled separately (by the
+# niche's market ids). Order is dependency-free; discovered_markets is cleared
+# last so the market-id subquery for audited_markets still resolves.
+_HARD_TABLES = (
+    ("market_predictions", "niche"),
+    ("market_decisions", "niche"),
+    ("model_predictions_settled", "niche"),
+    ("subject_ratings", "niche"),
+    ("market_learnings", "niche"),
+    ("series_classifications", "niche"),
+    ("ai_research_cache", "niche"),
+    ("web_search_cache", "niche"),
+    ("web_search_calls", "niche"),
+    ("capabilities", "niche"),
+    ("capability_pending", "niche"),
+    ("pending_data_requests", "niche"),
+    ("ai_data_requests", "niche"),
+    ("portfolio_rotations", "niche"),
+    ("improvement_suggestions", "affected_niche"),
+)
+
 SCOPES = ("learned", "all")
 
 
@@ -113,4 +139,38 @@ class MemoryMaintenanceRepo:
                                    (niche,))
                 deleted[table] = cur.rowcount if cur.rowcount and cur.rowcount > 0 \
                     else 0
+        return deleted
+
+    def purge_niche(self, niche: str) -> dict:
+        """HARD reset: delete EVERY niche-scoped row in the market-memory DB so
+        the niche can start completely fresh — not just learned memory but the
+        discovered markets, prediction/decision track record, capabilities,
+        pending/historical data requests, rotations, and the niche's improvement
+        suggestions. Returns ``{table: rows_deleted}``.
+
+        This is the memory half of an operator's full niche wipe; the ledger
+        (``Ledger.purge_niche``) and any niche-specific tables (e.g. the MLB
+        player/ticker stores) are cleared by their own owners — this repo only
+        knows tables that carry a niche column, so it stays niche-agnostic.
+
+        Raises ValueError on an empty niche so a typo can never wipe nothing."""
+        if not niche:
+            raise ValueError("niche is required")
+        deleted: dict[str, int] = {}
+        with self._db.transaction() as conn:
+            # audited_markets has no niche column — clear it by the niche's market
+            # ids BEFORE discovered_markets is emptied (the subquery needs it).
+            cur = conn.execute(
+                "DELETE FROM audited_markets WHERE market_id IN "
+                "(SELECT market_id FROM discovered_markets WHERE niche = ?)",
+                (niche,))
+            deleted["audited_markets"] = max(0, cur.rowcount or 0)
+            for table, column in _HARD_TABLES:
+                cur = conn.execute(
+                    f"DELETE FROM {table} WHERE {column} = ?", (niche,))
+                deleted[table] = max(0, cur.rowcount or 0)
+            # discovered_markets last (other deletes may reference its rows).
+            cur = conn.execute(
+                "DELETE FROM discovered_markets WHERE niche = ?", (niche,))
+            deleted["discovered_markets"] = max(0, cur.rowcount or 0)
         return deleted

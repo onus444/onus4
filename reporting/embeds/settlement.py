@@ -15,6 +15,7 @@ def settlement_card(
     title: str = "",
     decision: dict | None = None,
     labels=None,
+    bet_type: str | None = None,
 ) -> dict:
     """Phone-friendly resolution: verdict in the title, essentials below.
 
@@ -59,5 +60,7 @@ def settlement_card(
     fields = [("Verdict", verdict, False)]
     if outcome_meaning:
         fields.append(("Outcome", f"{outcome} — {outcome_meaning}", False))
+    if bet_type:
+        fields.append(("Bet Type", bet_type, True))
     fields.append(("Paper P&L", f"${pnl:+.2f}", True))
     return make_embed(title_line, fields, color, footer_niche=niche)

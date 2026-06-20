@@ -29,6 +29,7 @@ import json
 import logging
 import os
 import time
+import unicodedata
 from datetime import datetime
 from typing import Any, Callable, Optional
 
@@ -236,36 +237,48 @@ class PyBaseballSource(DataSource):
         return self._disk_cached(f"team_batting:{team_abbr}:{season}",
                                  self._ttl_team, _produce)
 
+    def _season_pitching_records(self, season: int) -> list[dict]:
+        """Every qualified-and-unqualified pitcher's FanGraphs row for a season,
+        cached ONCE (the table is identical across players). Per-name lookups
+        then match against this in-memory table, so (a) a name miss is never
+        memoized as a permanent per-player failure — it simply re-matches next
+        call and resolves the moment matching improves or the pitcher appears —
+        and (b) we don't re-download the table for every starter on the slate."""
+        def _produce() -> list[dict]:
+            df = self._call("pitching_stats", season, season, qual=0) \
+                or self._call("pitching_stats", season)
+            return self._df_records(df) or []
+
+        return self._disk_cached(f"pitching_table:{season}", self._ttl_player,
+                                 _produce) or []
+
     def get_pitcher_advanced(self, player_name: str,
                              season: int | None = None) -> Optional[dict]:
         """A starter's advanced stats from FanGraphs: FIP, xFIP, SIERA, K%, BB%,
         ERA. None when unavailable or no name given — the model then skips the
-        FIP refinement and falls back to ERA."""
+        FIP refinement and falls back to ERA. Matched against the cached season
+        table with accent/suffix/initial tolerance, so common name-spelling
+        drift (José vs Jose, 'F. Peralta' vs 'Freddy Peralta', Jr./II suffixes)
+        no longer drops the single most predictive game-level signal."""
         if not player_name:
             return None
         season = season or self._current_season()
-
-        def _produce() -> Optional[dict]:
-            df = self._call("pitching_stats", season, season, qual=0) \
-                or self._call("pitching_stats", season)
-            row = _find_name_row(self._df_records(df), player_name)
-            if not row:
-                return None
-            return {
-                "player_name": player_name, "season": season,
-                "ERA": _to_float(row.get("ERA")),
-                "FIP": _to_float(row.get("FIP")),
-                "xFIP": _to_float(row.get("xFIP")),
-                "xERA": _to_float(row.get("xERA")),
-                "SIERA": _to_float(row.get("SIERA")),
-                "K_pct": _pct(row.get("K%")),
-                "BB_pct": _pct(row.get("BB%")),
-                "IP": _to_float(row.get("IP")),
-            }
-
-        return self._disk_cached(
-            f"pitcher_adv:{player_name.lower()}:{season}", self._ttl_player,
-            _produce)
+        row = _find_name_row(self._season_pitching_records(season), player_name)
+        if not row:
+            log.info("pybaseball: no FanGraphs row matched pitcher %r (season "
+                     "%s)", player_name, season)
+            return None
+        return {
+            "player_name": player_name, "season": season,
+            "ERA": _to_float(row.get("ERA")),
+            "FIP": _to_float(row.get("FIP")),
+            "xFIP": _to_float(row.get("xFIP")),
+            "xERA": _to_float(row.get("xERA")),
+            "SIERA": _to_float(row.get("SIERA")),
+            "K_pct": _pct(row.get("K%")),
+            "BB_pct": _pct(row.get("BB%")),
+            "IP": _to_float(row.get("IP")),
+        }
 
     def get_team_splits(self, team_abbr: str, split_type: str = "platoon",
                         season: int | None = None) -> dict:
@@ -409,17 +422,55 @@ def _find_team_row(records: list[dict], team_abbr: str) -> dict:
     return {}
 
 
+_NAME_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
+
+
+def _norm_name(name: str) -> str:
+    """A name folded for tolerant matching: accents removed (José -> jose),
+    punctuation dropped (O'Neil -> oneil), lowercased, generational suffixes
+    (Jr/Sr/II/III) stripped, whitespace collapsed."""
+    if not name:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", str(name))
+    ascii_name = "".join(c for c in decomposed if not unicodedata.combining(c))
+    cleaned = "".join(c if (c.isalnum() or c.isspace()) else " "
+                      for c in ascii_name.lower())
+    parts = [p for p in cleaned.split() if p and p not in _NAME_SUFFIXES]
+    return " ".join(parts)
+
+
+def _initial_last_key(norm_name: str) -> str:
+    """'first-initial last-name' key (e.g. 'f peralta') for a normalized name,
+    or '' when there aren't at least two name parts."""
+    parts = norm_name.split()
+    if len(parts) < 2:
+        return ""
+    return f"{parts[0][0]} {parts[-1]}"
+
+
 def _find_name_row(records: list[dict], player_name: str) -> dict:
-    """The row whose Name column matches a player name (case-insensitive,
-    tolerant of minor whitespace)."""
+    """Best matching row for a player name. Tries (1) an exact normalized match
+    (accent/punctuation/suffix-folded), then (2) a 'first-initial + last-name'
+    match but ONLY when it identifies exactly one pitcher, so a shortened or
+    slightly-misspelled schedule name still resolves without risking a wrong
+    match when several pitchers share an initial+surname. {} on no confident
+    match."""
     if not player_name:
         return {}
-    want = " ".join(player_name.strip().lower().split())
-    for r in records:
-        name = " ".join(str(r.get("Name") or r.get("name") or "")
-                        .strip().lower().split())
+    want = _norm_name(player_name)
+    if not want:
+        return {}
+    normalized = [(r, _norm_name(str(r.get("Name") or r.get("name") or "")))
+                  for r in records]
+    for r, name in normalized:
         if name == want:
             return r
+    want_key = _initial_last_key(want)
+    if want_key:
+        hits = [r for r, name in normalized
+                if _initial_last_key(name) == want_key]
+        if len(hits) == 1:
+            return hits[0]
     return {}
 
 

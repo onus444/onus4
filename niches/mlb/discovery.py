@@ -14,26 +14,39 @@ from typing import Optional
 
 from discovery.market_discovery import DiscoveredMarket, NicheDiscovery
 from niches.base import MarketType
+from niches.mlb.known_teams import known_team
+from niches.mlb.labels import PLAYER_PROP_TYPES, bet_type_label
+from niches.mlb.prop_learner import MLBPropLearner
 from niches.mlb.ticker_parser import parse_mlb_ticker
 
 log = logging.getLogger(__name__)
 
+# Metadata team-code keys to enrich with canonical name + id, paired with the
+# output key prefixes. Deterministic (curated crosswalk, no network) so it's
+# safe to run for every discovered market.
+_TEAM_ROLE_KEYS = ("subject_team", "opponent_team", "home_team", "away_team")
+
 
 class MLBDiscovery(NicheDiscovery):
-    # The KXMLB* series MLB owns. These claim immediately (no LLM); anything else
-    # never reaches the LLM unless a keyword hint matches.
-    SERIES_ALLOWLIST = {
+    # The niche is PLAYER PROPS ONLY: it no longer claims game/series/totals/
+    # world-series markets (betting on who wins a game is removed). Player-prop
+    # series prefixes aren't known up front, so nothing is hard-coded here — the
+    # keyword hints below route candidate series to the LLM series matcher, which
+    # grows the allowlist once, and ``MLBPropLearner`` then learns the prop
+    # ticker body format once (home run / hits / strikeouts).
+    SERIES_ALLOWLIST: set[str] = set()
+    # Explicitly refuse the legacy team/game series so a stray keyword never
+    # re-claims them after the wipe.
+    SERIES_DENYLIST: set[str] = {
         "KXMLBGAME", "KXMLBSERIES", "KXMLBTOTALRUNS", "KXMLBPLAYOFF",
         "KXMLBWORLDSERIES",
     }
-    SERIES_DENYLIST: set[str] = set()
-    KEYWORD_HINTS = ["mlb", "baseball", "world series"]
+    KEYWORD_HINTS = ["mlb", "baseball", "home run", "hits", "to hit",
+                     "strikeout", "strikeouts", "player", "pitcher"]
 
-    # Series prefixes whose markets MLB recognizes, for the fallback scan.
-    KNOWN_SERIES_PREFIXES = (
-        "KXMLBGAME", "KXMLBSERIES", "KXMLBTOTALRUNS", "KXMLBPLAYOFF",
-        "KXMLBWORLDSERIES",
-    )
+    # No hard-coded prop prefixes — the fallback scan claims nothing by prefix;
+    # prop series are found via the LLM matcher and learned per series.
+    KNOWN_SERIES_PREFIXES: tuple[str, ...] = ()
 
     def __init__(self, matcher=None, memory=None) -> None:
         self.matcher = matcher
@@ -42,6 +55,7 @@ class MLBDiscovery(NicheDiscovery):
         # across instances/tests (mirrors cs2).
         self.SERIES_ALLOWLIST = set(type(self).SERIES_ALLOWLIST)
         self.SERIES_DENYLIST = set(type(self).SERIES_DENYLIST)
+        self._prop_learner: Optional[MLBPropLearner] = None
 
     @property
     def niche_name(self) -> str:
@@ -49,18 +63,30 @@ class MLBDiscovery(NicheDiscovery):
 
     # ----------------------------------------------------- market type
     def classify_market_type(self, series_ticker: str, market) -> MarketType:
-        """MLB market shape (Sprint 10 §B). Daily game and series winners and
-        playoff games are head-to-head (~0.50 priors — the highest-learning
-        shape); total-runs is over/under; the World Series is a season-long
-        large field that settles YES once a year."""
-        s = (series_ticker or "").upper()
-        if s.startswith("KXMLBTOTALRUNS"):
+        """MLB market shape for the prioritizer. Player props only: a home-run
+        prop is a binary yes/no event; hits and pitcher-strikeout props are
+        over/under lines. The shape comes from the learned metadata stamped at
+        discovery time, never a hard-coded prefix. Anything else (legacy game/
+        team markets) is declined."""
+        mtype = self._metadata_market_type(market)
+        if mtype == "player_home_run":
+            return MarketType.YES_NO_EVENT
+        if mtype in ("player_hits", "player_strikeouts"):
             return MarketType.OVER_UNDER
-        if s.startswith("KXMLBWORLDSERIES"):
-            return MarketType.LARGE_FIELD_WINNER
-        if s.startswith(("KXMLBGAME", "KXMLBSERIES", "KXMLBPLAYOFF")):
-            return MarketType.HEAD_TO_HEAD
         return MarketType.DECLINED
+
+    @staticmethod
+    def _metadata_market_type(market) -> Optional[str]:
+        """The ``market_type`` already stamped on a market's metadata, tolerant
+        of either a dict or a venue ``Market`` (``.metadata`` / ``.raw``)."""
+        meta = getattr(market, "metadata", None)
+        if not isinstance(meta, dict):
+            raw = getattr(market, "raw", None)
+            if isinstance(raw, dict):
+                meta = raw.get("metadata")
+            elif isinstance(market, dict):
+                meta = market.get("metadata") or market
+        return meta.get("market_type") if isinstance(meta, dict) else None
 
     # --------------------------------------------------------- claim
     def claim_series_markets(self, markets: list[dict]) -> list[DiscoveredMarket]:
@@ -96,7 +122,53 @@ class MLBDiscovery(NicheDiscovery):
         if not ticker:
             return None
         meta = parse_mlb_ticker(ticker)
+        # Team tickers parse deterministically; anything the parser couldn't
+        # classify gets one shot at the self-learning player-prop path (cached
+        # pattern first, LLM at most once per series).
+        if meta.get("market_type") in (None, "unknown"):
+            prop = self._learn_prop(market)
+            if prop is not None:
+                meta = prop
         meta["game"] = "MLB"
+        return self._enrich(meta)
+
+    def _learn_prop(self, market: dict) -> Optional[dict]:
+        """Resolve a player-prop market's metadata via the learned-pattern store
+        (deterministic) or, for a brand-new series, the budget-gated learner.
+        None when it isn't a prop we model or the LLM is unavailable."""
+        if self.memory is None:
+            return None
+        if self._prop_learner is None:
+            self._prop_learner = MLBPropLearner(
+                matcher=self.matcher, memory=self.memory,
+                budget=getattr(self, "budget", None),
+                config=getattr(self.matcher, "config", None))
+        try:
+            return self._prop_learner.learn(market)
+        except Exception:  # noqa: BLE001 — one odd market never stops discovery
+            log.exception("mlb discovery: prop learn failed on %r",
+                          market.get("ticker"))
+            return None
+
+    @staticmethod
+    def _enrich(meta: dict) -> dict:
+        """Stamp the deterministic, network-free identity + bet-type facts the
+        prioritizer, dashboard, and Discord all read: each team short code gets
+        its canonical name and MLB Stats API id, and a human ``bet_type`` label
+        names the kind of bet at a glance (and to sort/filter by). Pure curated
+        lookups — never a network call, so it runs for every discovered market."""
+        # A clear, sortable name for the TYPE of bet (Game Winner, Total Runs…).
+        meta["bet_type"] = bet_type_label(meta.get("market_type"))
+        for key in _TEAM_ROLE_KEYS:
+            code = meta.get(key)
+            if not code:
+                continue
+            resolved = known_team(str(code))
+            if resolved is None:
+                continue
+            team_id, canonical, _short = resolved
+            meta[f"{key}_name"] = canonical
+            meta.setdefault(f"{key}_id", team_id)
         return meta
 
     # ----------------------------------------------------------- helpers

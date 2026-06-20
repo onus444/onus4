@@ -55,6 +55,13 @@ def _market_dict(row: sqlite3.Row) -> dict:
                       or meta.get("subject_a"))
     d["subject_b"] = (meta.get("player_b") or meta.get("team_b")
                       or meta.get("subject_b"))
+    # The TYPE of bet, for the dashboard's sortable/filterable "Bet Type" badge.
+    # Discovery stamps a human ``bet_type`` label into metadata; fall back to a
+    # title-cased market_type for any older row that predates the stamp.
+    d["market_type"] = meta.get("market_type")
+    d["bet_type"] = meta.get("bet_type") or (
+        str(meta.get("market_type")).replace("_", " ").title()
+        if meta.get("market_type") else "")
     # Plain-language meaning of the YES/NO sides so a bare direction badge is
     # legible (YES = "Colorado Rockies wins", not bare "YES"). Routed through
     # the niche's label module when one exists (MLB uses canonical team names).

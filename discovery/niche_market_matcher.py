@@ -74,10 +74,11 @@ _FALLBACK_SCOPE = {
             "version. Also excludes AI/tech rankings (coding model "
             "benchmarks), corporate event markets (Tesla deliveries), and "
             "non-game tournaments."),
-    "mlb": ("Major League Baseball game, series, and season outcomes — daily "
-            "game winners, series winners, total-runs over/under, playoff "
-            "series, and the World Series winner. Excludes all other sports and "
-            "leagues and non-game markets."),
+    "mlb": ("Major League Baseball game, series, season, and player outcomes — "
+            "daily game winners, series winners, total-runs over/under, playoff "
+            "series, the World Series winner, and single-game batter player "
+            "props (batter home run yes/no; batter hits over/under). Excludes "
+            "all other sports and leagues and non-game markets."),
 }
 
 

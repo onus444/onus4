@@ -26,6 +26,8 @@ from typing import Optional
 
 from config import cfg_get
 from data_sources import all_sources, get_source
+from engine.ai_bounds import BoundsMixin
+from engine.ai_research_cache import ResearchCacheMixin
 from engine.llm_client import LLMClient
 from engine.prediction import AIAdjustment, Prediction
 from venues.base import Market
@@ -204,7 +206,26 @@ RECORD_DECISION_TOOL = {
 }
 
 
-class AIOrchestrator:
+def _sanitize_assistant_content(content):
+    """Drop empty text blocks from an assistant turn before it is replayed to the
+    API. Anthropic rejects (HTTP 400 invalid_request_error) any message whose
+    text content block is empty, which a model occasionally emits alongside its
+    tool_use — the intermittent failure that took down half the MLB research
+    calls. Non-text blocks (tool_use) pass through untouched, and a turn that
+    would otherwise become empty keeps a single-space placeholder."""
+    blocks = list(content or [])
+    kept = []
+    for block in blocks:
+        if getattr(block, "type", "") == "text":
+            if not (getattr(block, "text", "") or "").strip():
+                continue
+        kept.append(block)
+    if not kept:
+        return [{"type": "text", "text": " "}]
+    return kept
+
+
+class AIOrchestrator(ResearchCacheMixin, BoundsMixin):
     def __init__(self, config, memory=None, budget=None, web_search=None,
                  llm=None) -> None:
         """``web_search`` is an optional ``audit.web_search.WebSearch`` instance.
@@ -291,6 +312,26 @@ class AIOrchestrator:
                          cached.get("age_hours", 0.0))
                 return self._apply_cached(prediction, cached)
 
+        # Two-sided game coherence: if the OTHER side of this event was already
+        # researched this freshness window, mirror its adjustment (1 - p) rather
+        # than researching this side independently. The quant baselines are
+        # complementary by construction, so the two final probs stay coherent and
+        # the LLM is called once per game, not once per ticker.
+        game_key = self._coherence_cache_key(prediction, market, niche)
+        if (self.memory is not None and game_key is not None
+                and cfg_get(self.config, "ai_game_coherence_enabled", True)):
+            try:
+                ttl = cfg_get(self.config, "ai_research_cache_hours", 6)
+                sibling = self.memory.get_cached_ai_research(
+                    game_key, max_age_hours=ttl)
+            except Exception:  # noqa: BLE001 — coherence must never break predict
+                sibling = None
+            mid = getattr(market, "market_id", None)
+            if sibling and sibling.get("source_market_id") not in (None, mid):
+                log.info("ai_orchestrator: mirroring game-sibling research for "
+                         "%s from %s", mid, sibling.get("source_market_id"))
+                return self._apply_mirrored(prediction, sibling)
+
         # Budget guard: when the daily LLM cap is hit, degrade to quant-only
         # rather than burning credits. The budget posts its own WARN once.
         if self.budget is not None and not self.budget.can_spend():
@@ -300,14 +341,21 @@ class AIOrchestrator:
         try:
             adjustment = self._run(prediction, market, niche)
         except Exception as exc:  # noqa: BLE001 — degrade to quant-only
+            # Capture the full error (Anthropic 400s carry the actionable detail
+            # in the body, which str(exc) usually includes) so a recurring failure
+            # is diagnosable from the ledger instead of a truncated one-liner.
+            detail = getattr(getattr(exc, "response", None), "text", "") or ""
+            full = f"{type(exc).__name__}: {exc}"
+            if detail and detail not in full:
+                full = f"{full} | body={detail}"
             log.warning("ai_orchestrator: failed for %s, using quant prob: %s",
-                        getattr(market, "market_id", "?"), exc)
+                        getattr(market, "market_id", "?"), full)
             adjustment = AIAdjustment(
                 requested_prob=None,
                 applied_prob=prediction.quant_prob,
                 vetoed=False,
                 rationale="",
-                error=str(exc),
+                error=full[:2000],
             )
         prediction.ai_adjustment = adjustment
         prediction.final_prob = adjustment.applied_prob
@@ -320,6 +368,16 @@ class AIOrchestrator:
                 self.memory.set_cached_ai_research(
                     cache_key, self._adjustment_to_dict(adjustment),
                     ttl_hours=ttl)
+                # Also publish the game-level entry so the OTHER side of this
+                # event mirrors this research instead of researching itself.
+                if (game_key is not None
+                        and cfg_get(self.config, "ai_game_coherence_enabled",
+                                    True)):
+                    game_entry = self._adjustment_to_dict(adjustment)
+                    game_entry["source_market_id"] = getattr(
+                        market, "market_id", None)
+                    self.memory.set_cached_ai_research(
+                        game_key, game_entry, ttl_hours=ttl)
             except Exception:  # noqa: BLE001 — caching is best-effort
                 pass
         return prediction
@@ -368,69 +426,6 @@ class AIOrchestrator:
             return None
         seed.final_prob = adjustment.applied_prob
         return seed
-
-    # ------------------------------------------------- research cache (§8)
-    @staticmethod
-    def _research_cache_key(prediction, market, niche):
-        niche_name = getattr(niche, "name", None) or getattr(
-            prediction, "niche", "")
-        mid = getattr(market, "market_id", None)
-        if not mid:
-            return None
-        feat = (getattr(prediction, "confidence_components", {}) or {}).get(
-            "feature_completeness", 0)
-        return (niche_name, mid, prediction.model_name,
-                round(prediction.quant_prob, 3), round(float(feat or 0), 2))
-
-    @staticmethod
-    def _adjustment_to_dict(adj: AIAdjustment) -> dict:
-        return {
-            "requested_prob": adj.requested_prob,
-            "applied_prob": adj.applied_prob,
-            "vetoed": adj.vetoed,
-            "rationale": adj.rationale,
-            "confidence": adj.confidence,
-            "data_requests_made": adj.data_requests_made,
-            "model": adj.model,
-            "clamped": adj.clamped,
-            "sources_queried": list(adj.sources_queried),
-            "human_action_required": adj.human_action_required,
-            "human_action_description": adj.human_action_description,
-            "reasoning_human": adj.reasoning_human,
-            "summary": adj.summary,
-            "key_points": list(adj.key_points),
-            "quant_flags": list(adj.quant_flags),
-            "evidence_used": list(adj.evidence_used),
-            "data_wishlist": list(adj.data_wishlist),
-        }
-
-    def _apply_cached(self, prediction, cached: dict):
-        """Rebuild an AIAdjustment from a cache hit and apply it. The cache key
-        pins the quant prob, so the stored applied_prob is still valid."""
-        adj = AIAdjustment(
-            requested_prob=cached.get("requested_prob"),
-            applied_prob=cached.get("applied_prob", prediction.quant_prob),
-            vetoed=bool(cached.get("vetoed", False)),
-            rationale=str(cached.get("rationale", "")),
-            confidence=float(cached.get("confidence", 0.5)),
-            data_requests_made=int(cached.get("data_requests_made", 0)),
-            model=str(cached.get("model", "")),
-            clamped=bool(cached.get("clamped", False)),
-            sources_queried=tuple(cached.get("sources_queried", ())),
-            human_action_required=bool(cached.get("human_action_required",
-                                                  False)),
-            human_action_description=str(
-                cached.get("human_action_description", "")),
-            reasoning_human=str(cached.get("reasoning_human", "")),
-            summary=str(cached.get("summary", "")),
-            key_points=tuple(cached.get("key_points", ())),
-            quant_flags=tuple(cached.get("quant_flags", ())),
-            evidence_used=tuple(cached.get("evidence_used", ())),
-            data_wishlist=tuple(cached.get("data_wishlist", ())),
-        )
-        prediction.ai_adjustment = adj
-        prediction.final_prob = adj.applied_prob
-        return prediction
 
     # ------------------------------------------------------------------
     def _run(self, prediction: Prediction, market: Market,
@@ -487,7 +482,9 @@ class AIOrchestrator:
                 break
             if response.stop_reason != "tool_use":
                 break
-            messages.append({"role": "assistant", "content": response.content})
+            messages.append({"role": "assistant",
+                             "content": _sanitize_assistant_content(
+                                 response.content)})
             results = []
             for block in response.content:
                 if block.type != "tool_use":
@@ -860,81 +857,3 @@ class AIOrchestrator:
         log.warning("ai_orchestrator: decision tool not called — keeping quant")
         return {"adjusted_probability": None, "veto": False}
 
-    def _apply_bounds(self, decision: dict, prediction: Prediction,
-                      model: str, data_requests: int,
-                      sources_queried: tuple = (),
-                      standalone: bool = False) -> AIAdjustment:
-        max_adj = cfg_get(self.config, "ai_max_abs_adjustment", 0.08)
-        allow_veto = cfg_get(self.config, "ai_allow_veto", True)
-        quant = prediction.quant_prob
-
-        requested = decision.get("adjusted_probability")
-        veto = bool(decision.get("veto", False)) and allow_veto
-        clamped = False
-        if standalone:
-            # No quant baseline → accept the AI's full-range estimate (only the
-            # hard [0,1] guard applies). A null estimate means the AI declined to
-            # price: publishing 0.5 (a coin flip) on a market the quant already
-            # abstained on is itself a fabricated number — exactly what standalone
-            # mode promises never to do. Signal "no estimate" (None) so the caller
-            # skips the market instead (S4).
-            if requested is None:
-                applied = None
-            else:
-                requested = float(requested)
-                applied = min(max(requested, 1e-4), 1 - 1e-4)
-        elif requested is None:
-            applied = quant
-        else:
-            requested = float(requested)
-            lo, hi = quant - max_adj, quant + max_adj
-            applied = min(max(requested, lo), hi)
-            applied = min(max(applied, 1e-4), 1 - 1e-4)
-            clamped = abs(applied - requested) > 1e-9
-
-        return AIAdjustment(
-            requested_prob=requested,
-            applied_prob=applied,
-            vetoed=veto,
-            rationale=str(decision.get("rationale", ""))[:2000],
-            confidence=float(decision.get("confidence", 0.5)),
-            data_requests_made=data_requests,
-            model=model,
-            clamped=clamped,
-            sources_queried=sources_queried,
-            human_action_required=bool(decision.get("human_action_required", False)),
-            human_action_description=str(
-                decision.get("human_action_description", ""))[:2000],
-            reasoning_human=str(decision.get("reasoning_human", ""))[:2000],
-            summary=str(decision.get("summary", ""))[:200],
-            key_points=tuple(
-                str(k)[:200] for k in (decision.get("key_points") or [])
-                if k)[:5],
-            quant_flags=tuple(
-                str(q)[:200] for q in (decision.get("quant_flags") or [])
-                if q)[:3],
-            evidence_used=tuple(
-                str(e)[:200] for e in (decision.get("evidence_used") or [])
-                if e)[:12],
-            data_wishlist=tuple(self._clean_wishlist(
-                decision.get("data_wishlist") or [])),
-        )
-
-    @staticmethod
-    def _clean_wishlist(items: list) -> list[dict]:
-        """Normalize wishlist items to the documented shape, dropping junk."""
-        out: list[dict] = []
-        for it in items:
-            if not isinstance(it, dict) or not it.get("what"):
-                continue
-            out.append({
-                "what": str(it.get("what", ""))[:300],
-                "why": str(it.get("why", ""))[:500],
-                "estimated_value": str(it.get("estimated_value", ""))[:300],
-                "how_to_get": str(it.get("how_to_get", ""))[:300],
-                "human_action_required": bool(it.get("human_action_required",
-                                                     False)),
-            })
-            if len(out) >= 6:
-                break
-        return out

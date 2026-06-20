@@ -41,6 +41,33 @@ try:  # optional dependency — degrade cleanly when absent (mirrors PandaScore)
 except Exception:  # noqa: BLE001 — ImportError or a broken transitive dep
     statsapi = None
 
+import unicodedata as _unicodedata
+
+_NAME_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
+
+
+def _name_variants(name: str) -> list[str]:
+    """Ordered fallbacks for a player-name lookup: the original first, then an
+    accent-folded form (José -> Jose), then a suffix-stripped form (Tatis Jr. ->
+    Tatis). Deduped, original-first, so the cheapest exact match wins and the
+    library only sees folded names when the exact one missed."""
+    variants: list[str] = []
+
+    def _add(value: str) -> None:
+        value = " ".join((value or "").split())
+        if value and value not in variants:
+            variants.append(value)
+
+    _add(name)
+    folded = "".join(
+        c for c in _unicodedata.normalize("NFKD", name or "")
+        if not _unicodedata.combining(c))
+    _add(folded)
+    tokens = [t for t in folded.replace(".", " ").split()
+              if t.lower().strip(".") not in _NAME_SUFFIXES]
+    _add(" ".join(tokens))
+    return variants
+
 
 def _to_float(value) -> Optional[float]:
     """Parse a stat value (often a string like '4.10' or '.275') to float, or
@@ -286,12 +313,43 @@ class MLBStatsAPISource(DataSource):
         return self._cached(("team_by_name", name.lower()), _produce,
                             self._stats_ttl)
 
+    def get_player_id(self, name: str) -> Optional[int]:
+        """Resolve a player's display name to their MLB Stats API player id via
+        the library's ``lookup_player``. None when nothing matches or the call
+        fails. This is the crosswalk that unlocks the reliable, id-keyed
+        component-FIP path when the schedule named a probable starter but didn't
+        stamp the id (common before official lineups post). Cached by name."""
+        if statsapi is None or not name:
+            return None
+
+        def _produce():
+            # Try the name as given, then progressively folded variants. The
+            # schedule names starters with accents (José) and suffixes (Jr.) that
+            # the library's exact lookup misses — the root cause of pitchers
+            # resolving to entity_not_found. Each variant is a cheap library call;
+            # the first that resolves wins.
+            for variant in _name_variants(name):
+                try:
+                    matches = statsapi.lookup_player(variant)
+                except Exception as exc:  # noqa: BLE001
+                    log.info("mlb: lookup_player(%r) failed: %s", variant, exc)
+                    continue
+                if matches:
+                    pid = matches[0].get("id")
+                    if pid is not None:
+                        return int(pid)
+            return None
+
+        return self._cached(("player_id", name.lower()), _produce,
+                            self._stats_ttl)
+
     def get_team_season_stats(self, team_id: int, season: int | None = None
                               ) -> dict:
         """Season-to-date team stats: runs_scored, runs_allowed, wins, losses,
-        win_pct, games_played, ops, era, recent_form_last_10, home_record,
-        away_record. Missing values are None — the model treats them as absent
-        features (honest low confidence) rather than fabricating numbers."""
+        win_pct, games_played, ops, era, bat_k_pct (team strikeout rate per PA),
+        recent_form_last_10, home_record, away_record. Missing values are None —
+        the model treats them as absent features (honest low confidence) rather
+        than fabricating numbers."""
         season = season or self._current_season()
 
         def _produce() -> dict:
@@ -301,6 +359,14 @@ class MLBStatsAPISource(DataSource):
             wins = _to_int(record.get("wins"))
             losses = _to_int(record.get("losses"))
             gp = (wins or 0) + (losses or 0)
+            # How often this lineup strikes out (team K per plate appearance).
+            # The single most predictive opponent input for a pitcher-strikeout
+            # prop: a high-K offense lifts a starter's expected punchouts. None
+            # when the hitting split lacks strikeouts/PA.
+            team_k = _to_int(hitting.get("strikeOuts"))
+            team_pa = _to_int(hitting.get("plateAppearances"))
+            bat_k_pct = (team_k / team_pa) if (team_k is not None and team_pa) \
+                else None
             return {
                 "team_id": team_id,
                 "season": season,
@@ -313,6 +379,8 @@ class MLBStatsAPISource(DataSource):
                 "ops": _to_float(hitting.get("ops")),
                 "era": _to_float(pitching.get("era")),
                 "team_fip": None,   # not exposed by the Stats API; AI may refine
+                "bat_k_pct": round(bat_k_pct, 4) if bat_k_pct is not None
+                else None,
                 "recent_form_last_10": record.get("last_ten"),
                 "home_record": record.get("home"),
                 "away_record": record.get("away"),
@@ -323,10 +391,11 @@ class MLBStatsAPISource(DataSource):
 
     def get_pitcher_season_stats(self, player_id: int, season: int | None = None
                                  ) -> Optional[dict]:
-        """A starter's season stats: ERA, WHIP, FIP, IP, K, BB,
-        recent_starts_last_5. None when no player id is given (no probable
-        pitcher announced) or the lookup fails — the model then simply skips the
-        pitcher adjustment."""
+        """A starter's season stats: ERA, WHIP, FIP, IP, K, K9, BB, HR, HR9,
+        games_started, recent_starts_last_5. None when no player id is given (no
+        probable pitcher announced) or the lookup fails — the model then simply
+        skips the pitcher adjustment. K9 (strikeouts per 9 IP) and games_started
+        feed the pitcher-strikeout prop model; HR9 feeds the home-run prop."""
         if not player_id or statsapi is None:
             return None
         season = season or self._current_season()
@@ -346,12 +415,25 @@ class MLBStatsAPISource(DataSource):
             # compute it here (official source, keyed by player_id) instead of
             # scraping FanGraphs. Falls back to None when components are missing.
             innings = _innings_to_float(stats.get("inningsPitched"))
+            hr = _to_int(stats.get("homeRuns"))
             fip = _compute_fip(
-                _to_int(stats.get("homeRuns")),
+                hr,
                 _to_int(stats.get("baseOnBalls")),
                 _to_int(stats.get("hitByPitch")),
                 _to_int(stats.get("strikeOuts")),
                 innings, self._fip_constant)
+            # HR allowed per 9 IP — the matchup signal the player home-run model
+            # uses to nudge a hitter's HR rate for a homer-prone/-stingy starter.
+            hr9 = round(hr * 9.0 / innings, 3) if (hr is not None and innings) \
+                else None
+            strikeouts = _to_int(stats.get("strikeOuts"))
+            # Strikeouts per 9 IP — the core rate the pitcher-strikeout prop model
+            # turns into an expected-K Poisson mean. None when innings are missing.
+            k9 = round(strikeouts * 9.0 / innings, 3) \
+                if (strikeouts is not None and innings) else None
+            # Games started — lets the strikeout model estimate IP-per-start
+            # (workload) instead of assuming a flat league default.
+            games_started = _to_int(stats.get("gamesStarted"))
             return {
                 "player_id": player_id,
                 "season": season,
@@ -359,12 +441,60 @@ class MLBStatsAPISource(DataSource):
                 "WHIP": _to_float(stats.get("whip")),
                 "FIP": fip,
                 "IP": _to_float(stats.get("inningsPitched")),
-                "K": _to_int(stats.get("strikeOuts")),
+                "K": strikeouts,
+                "K9": k9,
                 "BB": _to_int(stats.get("baseOnBalls")),
+                "HR": hr,
+                "HR9": hr9,
+                "games_started": games_started,
                 "recent_starts_last_5": None,
             }
 
         return self._cached(("pitcher_stats", player_id, season), _produce,
+                            self._stats_ttl)
+
+    def get_batter_season_stats(self, player_id: int, season: int | None = None
+                                ) -> Optional[dict]:
+        """A hitter's season stats: HR, H, AB, PA, AVG, OBP, SLG. None when no
+        player id is given or the lookup fails — the player-prop models then
+        abstain rather than guess. The Phase 2 complement to
+        ``get_pitcher_season_stats``: HR and PA feed the home-run model's per-PA
+        rate; H and PA feed the hits over/under model."""
+        if not player_id or statsapi is None:
+            return None
+        season = season or self._current_season()
+
+        def _produce() -> Optional[dict]:
+            try:
+                data = statsapi.player_stat_data(
+                    player_id, group="hitting", type="season")
+            except Exception as exc:  # noqa: BLE001
+                log.info("mlb: batter %s stat fetch failed: %s", player_id, exc)
+                return None
+            stats = self._first_stat_block(data)
+            if not stats:
+                return None
+            pa = _to_int(stats.get("plateAppearances"))
+            ab = _to_int(stats.get("atBats"))
+            return {
+                "player_id": player_id,
+                "season": season,
+                "HR": _to_int(stats.get("homeRuns")),
+                "H": _to_int(stats.get("hits")),
+                "AB": ab,
+                "PA": pa,
+                # Strikeouts and walks let a matchup blend a hitter's contact
+                # tendency against a pitcher's K profile (strikeout props) and
+                # keep AVG/OBP/SLG honest. None when the line is missing.
+                "SO": _to_int(stats.get("strikeOuts")),
+                "BB": _to_int(stats.get("baseOnBalls")),
+                "AVG": _to_float(stats.get("avg")),
+                "OBP": _to_float(stats.get("obp")),
+                "SLG": _to_float(stats.get("slg")),
+                "TB": _to_int(stats.get("totalBases")),
+            }
+
+        return self._cached(("batter_stats", player_id, season), _produce,
                             self._stats_ttl)
 
     def get_head_to_head(self, team_a_id: int, team_b_id: int,

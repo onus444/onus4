@@ -152,20 +152,12 @@ def test_ai_schedule_tool_registered():
 
 
 # --------------------------------------------------- niche-level protection
-def test_niche_abstains_on_mismatch_for_every_model(monkeypatch):
-    """The whole point of centralizing resolution: a published-but-contradicting
-    slate aborts the market BEFORE any model runs, so total_runs and
-    series_winner (which never validated before) are now protected too."""
+def test_niche_abstains_on_legacy_game_markets(monkeypatch):
+    """The niche is player-props only: legacy team/game market types are no
+    longer modeled, so they abstain (None) before any data access — the bot no
+    longer prices who wins a game, a series, or a total."""
     import niches.mlb.niche as niche_mod
 
-    class _MismatchResolver:
-        def __init__(self, *a, **k):
-            pass
-
-        def resolve(self, meta):
-            return GameResolution(MISMATCH, note="slate published, pairing absent")
-
-    monkeypatch.setattr(niche_mod, "MLBGameResolver", _MismatchResolver)
     monkeypatch.setattr(niche_mod, "get_source", lambda name: None)
     niche = MLBNiche(config=types.SimpleNamespace())
 
@@ -176,6 +168,7 @@ def test_niche_abstains_on_mismatch_for_every_model(monkeypatch):
          "opponent_team": "CLE", "game_date": "2026-06-18"},
         {"market_type": "match_winner", "subject_team": "MIL",
          "opponent_team": "CLE", "game_date": "2026-06-18"},
+        {"market_type": "world_series", "subject_team": "LAD"},
     ):
         market = types.SimpleNamespace(
             market_id="KX-TEST", venue="paper", metadata=dict(meta))

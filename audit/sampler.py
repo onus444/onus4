@@ -271,15 +271,20 @@ def select_audit_sample(memory, ledger, niches: list[str],
     # STARTUP_DECISIONS (Sprint 11 §E): decisions committed during the most
     # recent startup ritual deserve closer examination — they're the bot's
     # coherent best-guess view at session-start, not a rolling estimate.
-    for c in _startup_decision_candidates(memory):
+    for c in _startup_decision_candidates(memory, ledger):
         _record(selected, c, "STARTUP_DECISIONS")
 
     return list(selected.values())
 
 
-def _startup_decision_candidates(memory) -> list[dict]:
-    """Minimal candidate dicts for the markets the most recent startup ritual
-    committed decisions on. Niche-agnostic: reads the latest startup audit."""
+def _startup_decision_candidates(memory, ledger=None) -> list[dict]:
+    """Candidate dicts for the markets the most recent startup ritual committed
+    decisions on. The startup audit only records (market_id, niche, direction,
+    probability), so each candidate is ENRICHED from the ledger's real
+    prediction (subject + market_type from features, quant_prob, confidence, AI
+    rationale) when available — otherwise an audited startup decision surfaces
+    with subject='' and market_type='unknown' even though the full record
+    exists. Niche-agnostic: reads the store only."""
     try:
         audit = memory.get_latest_startup_audit()
     except Exception:  # noqa: BLE001 — best-effort
@@ -292,10 +297,40 @@ def _startup_decision_candidates(memory) -> list[dict]:
         mid = d.get("market_id")
         if not mid:
             continue
-        out.append({"market_id": mid, "niche": d.get("niche"),
-                    "final_prob": d.get("probability"),
-                    "title": d.get("market_id")})
+        cand = {"market_id": mid, "niche": d.get("niche"),
+                "final_prob": d.get("probability"),
+                "title": d.get("market_id")}
+        _enrich_from_ledger(cand, ledger, mid)
+        out.append(cand)
     return out
+
+
+def _enrich_from_ledger(candidate: dict, ledger, market_id: str) -> None:
+    """Fill a sparse candidate with the real prediction record (subject,
+    market_type, quant_prob, confidence, AI rationale). Best-effort — a missing
+    ledger row or lookup error leaves the candidate as-is."""
+    if ledger is None or not hasattr(ledger, "audit_row_for_market"):
+        return
+    try:
+        row = ledger.audit_row_for_market(market_id)
+    except Exception:  # noqa: BLE001 — enrichment must never crash sampling
+        row = None
+    if not row:
+        return
+    feats = _features_of(row)
+    subject = _subject_of(feats)
+    if subject:
+        candidate["subject"] = subject
+    market_type = feats.get("market_type")
+    if market_type:
+        candidate["market_type"] = market_type
+    candidate.setdefault("niche", row.get("niche"))
+    candidate["quant_prob"] = row.get("quant_prob")
+    if candidate.get("final_prob") is None:
+        candidate["final_prob"] = row.get("final_prob")
+    candidate["confidence"] = row.get("confidence")
+    candidate["ai_confidence"] = row.get("ai_confidence")
+    candidate["ai_rationale"] = row.get("ai_rationale") or ""
 
 
 def _record(selected: dict, c: dict, category: str) -> None:

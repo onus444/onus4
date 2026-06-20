@@ -1,0 +1,355 @@
+"""The Odds API — bookmaker CONSENSUS odds for MLB (https://the-odds-api.com).
+
+A dumb pipe (no prediction logic): it fetches sportsbook odds for MLB games and
+reduces the many bookmakers to a single median consensus per outcome. The MLB
+niche treats that consensus as a sharp external prior to anchor its sabermetric
+quant against, and as the disagreement signal that makes Kalshi market selection
+more intentional.
+
+Budget discipline is the defining feature here. The free tier is 500 credits per
+calendar month; one ``/odds`` request returns moneyline + totals for EVERY MLB
+game at once and costs ``len(markets) * len(regions)`` credits (2 with the
+defaults), so the whole slate is a few credits per refresh. A persistent monthly
+:class:`MonthlyCreditBudget` refuses calls once the configured ceiling is hit —
+``fetch`` then returns a ``rate_limited`` marker and ``normalize`` yields ``[]``,
+so the niche degrades cleanly to quant-only. On the calendar rollover the budget
+key changes and live data resumes automatically with no manual reset.
+
+Player props (event-odds, one call per game) are intentionally NOT fetched here —
+they are expensive in credits and belong to Phase 2.
+"""
+
+from __future__ import annotations
+
+import logging
+import statistics
+import time
+from collections import Counter
+from typing import Any
+
+from config import cfg_get
+from data_sources.base import DataSource, SourceHealth
+from data_sources.quota import MonthlyCreditBudget
+
+log = logging.getLogger(__name__)
+
+# The Odds API sport key for Major League Baseball.
+SPORT_KEY = "baseball_mlb"
+
+
+class TheOddsAPISource(DataSource):
+    name = "the_odds_api"
+    description = (
+        "Bookmaker consensus odds for MLB (The Odds API). Query "
+        "{kind: 'odds'} returns one record per upcoming MLB game with the "
+        "median moneyline (h2h) and totals (over/under) across US sportsbooks — "
+        "a sharp external prior to compare against Kalshi prices. Featured "
+        "markets only; player props are not fetched (credit budget). Requires "
+        "THE_ODDS_API_KEY; free tier is 500 credits/month and the source stops "
+        "calling when its monthly budget is spent, resuming next month."
+    )
+    # Polite spacing; the budget guard is the real limiter, not the interval.
+    min_request_interval = 2.0
+    cache_ttl = 3600.0
+
+    def __init__(self, config=None, memory=None) -> None:
+        super().__init__()
+        self.base_url = cfg_get(config, "the_odds_api_base",
+                                "https://api.the-odds-api.com/v4").rstrip("/")
+        self.api_key = cfg_get(config, "the_odds_api_key", "")
+        self.has_key = bool(self.api_key)
+        self.regions = cfg_get(config, "the_odds_api_regions", "us")
+        self.markets = cfg_get(config, "the_odds_api_markets",
+                               ["h2h", "totals"])
+        self.cache_ttl = float(cfg_get(config, "the_odds_api_cache_seconds",
+                                       3600.0))
+        budget = cfg_get(config, "the_odds_api_monthly_credit_budget", 480)
+        self.budget = MonthlyCreditBudget(self.name, budget, memory=memory)
+        # Phase 2 seam (player props / event-odds), off by default.
+        self.event_odds_enabled = bool(
+            cfg_get(config, "the_odds_api_event_odds_enabled", False))
+        self.player_prop_markets = cfg_get(
+            config, "the_odds_api_player_prop_markets", ["batter_home_runs"])
+
+    # ------------------------------------------------------------------
+    def _estimated_cost(self) -> int:
+        """Credits a featured-markets ``/odds`` call will cost: one per market
+        per region (The Odds API's documented metering)."""
+        markets = self.markets if isinstance(self.markets, (list, tuple)) \
+            else [self.markets]
+        n_regions = len([r for r in str(self.regions).split(",") if r.strip()])
+        return max(1, len(markets)) * max(1, n_regions)
+
+    def fetch(self, query: dict) -> Any:
+        kind = (query or {}).get("kind", "odds")
+        if not self.has_key:
+            return {"backend": "nokey", "data": []}
+        if kind == "event_odds":
+            return self._fetch_event_odds(query or {})
+        if kind != "odds":
+            # Only featured-market odds are supported in Phase A.
+            return {"backend": "unsupported", "kind": kind, "data": []}
+        cost = self._estimated_cost()
+        if not self.budget.can_spend(cost):
+            log.warning("the_odds_api: monthly credit budget exhausted "
+                        "(used=%d, budget=%d) — degrading to no consensus until "
+                        "next month", self.budget.used(), self.budget.budget)
+            return {"backend": "rate_limited", "data": []}
+        markets = ",".join(self.markets) if isinstance(
+            self.markets, (list, tuple)) else str(self.markets)
+        url = f"{self.base_url}/sports/{SPORT_KEY}/odds"
+        params = {"regions": self.regions, "markets": markets,
+                  "oddsFormat": "decimal", "apiKey": self.api_key}
+        try:
+            resp = self._session.get(url, params=params, timeout=15.0)
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:  # noqa: BLE001 — a dead feed ≠ a crash
+            log.info("the_odds_api: fetch failed: %s", exc)
+            return {"backend": "error", "data": [], "detail": str(exc)[:200]}
+        # Charge the budget by the provider-reported actual cost when available,
+        # else by our estimate — never trust the header over our own running sum.
+        last = _header_int(resp, "x-requests-last")
+        remaining = _header_int(resp, "x-requests-remaining")
+        self.budget.record(last if last is not None else cost, remaining)
+        return {"backend": "api", "kind": kind, "data": data}
+
+    def _event_odds_cost(self, markets) -> int:
+        """Credits one event-odds call costs: one per prop market per region."""
+        mkts = markets if isinstance(markets, (list, tuple)) else [markets]
+        n_regions = len([r for r in str(self.regions).split(",") if r.strip()])
+        return max(1, len(mkts)) * max(1, n_regions)
+
+    def _fetch_event_odds(self, query: dict) -> Any:
+        """Player-prop odds for ONE game (event-scoped, credit-hungry). Gated by
+        ``the_odds_api_event_odds_enabled`` and the SAME monthly budget as
+        featured odds; the per-day game cap is enforced by the caller (the niche
+        prop-consensus layer) so this just meters and fetches one event."""
+        if not self.event_odds_enabled:
+            return {"backend": "disabled", "kind": "event_odds", "data": []}
+        event_id = query.get("event_id")
+        if not event_id:
+            return {"backend": "error", "kind": "event_odds", "data": [],
+                    "detail": "no event_id"}
+        markets = query.get("markets") or self.player_prop_markets
+        cost = self._event_odds_cost(markets)
+        if not self.budget.can_spend(cost):
+            log.warning("the_odds_api: budget exhausted — skipping event-odds "
+                        "for %s (used=%d/%d)", event_id, self.budget.used(),
+                        self.budget.budget)
+            return {"backend": "rate_limited", "kind": "event_odds", "data": []}
+        mkts = ",".join(markets) if isinstance(markets, (list, tuple)) \
+            else str(markets)
+        url = f"{self.base_url}/sports/{SPORT_KEY}/events/{event_id}/odds"
+        params = {"regions": self.regions, "markets": mkts,
+                  "oddsFormat": "decimal", "apiKey": self.api_key}
+        try:
+            resp = self._session.get(url, params=params, timeout=15.0)
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:  # noqa: BLE001 — a dead feed ≠ a crash
+            log.info("the_odds_api: event-odds fetch failed: %s", exc)
+            return {"backend": "error", "kind": "event_odds", "data": [],
+                    "detail": str(exc)[:200]}
+        last = _header_int(resp, "x-requests-last")
+        remaining = _header_int(resp, "x-requests-remaining")
+        self.budget.record(last if last is not None else cost, remaining)
+        return {"backend": "api", "kind": "event_odds", "data": data}
+
+    def normalize(self, raw: Any) -> list[dict]:
+        if not isinstance(raw, dict) or raw.get("backend") != "api":
+            return []
+        if raw.get("kind") == "event_odds":
+            return self._normalize_event_odds(raw.get("data"))
+        now = time.time()
+        out: list[dict] = []
+        for game in raw.get("data", []) or []:
+            home = game.get("home_team")
+            away = game.get("away_team")
+            if not home or not away:
+                continue
+            h2h, totals = self._consensus(game.get("bookmakers", []) or [],
+                                          home, away)
+            out.append({
+                "source": self.name,
+                "record_type": "game_odds",
+                "event_id": game.get("id"),
+                "home_team": home,
+                "away_team": away,
+                "commence_time": game.get("commence_time"),
+                "h2h": h2h,            # {home_dec, away_dec, books}
+                "totals": totals,      # {point, over_dec, under_dec, books}
+                "fetched_at": now,
+            })
+        return out
+
+    # ----------------------------------------------------------- internals
+    @staticmethod
+    def _consensus(bookmakers: list, home: str, away: str
+                   ) -> tuple[dict, dict]:
+        """Median decimal odds across books for h2h (home/away) and totals
+        (over/under at the modal line). Empty dicts when a market is absent."""
+        home_prices: list[float] = []
+        away_prices: list[float] = []
+        # Group totals by line point so the median over/under is computed at the
+        # line the most books actually posted.
+        over_by_point: dict[float, list[float]] = {}
+        under_by_point: dict[float, list[float]] = {}
+        point_counts: Counter = Counter()
+        for bk in bookmakers:
+            for mkt in bk.get("markets", []) or []:
+                key = mkt.get("key")
+                outcomes = mkt.get("outcomes", []) or []
+                if key == "h2h":
+                    for o in outcomes:
+                        price = _as_float(o.get("price"))
+                        if price is None:
+                            continue
+                        if o.get("name") == home:
+                            home_prices.append(price)
+                        elif o.get("name") == away:
+                            away_prices.append(price)
+                elif key == "totals":
+                    for o in outcomes:
+                        price = _as_float(o.get("price"))
+                        point = _as_float(o.get("point"))
+                        if price is None or point is None:
+                            continue
+                        point_counts[point] += 1
+                        if str(o.get("name")).lower() == "over":
+                            over_by_point.setdefault(point, []).append(price)
+                        elif str(o.get("name")).lower() == "under":
+                            under_by_point.setdefault(point, []).append(price)
+        h2h: dict = {}
+        if home_prices and away_prices:
+            h2h = {"home_dec": _median(home_prices),
+                   "away_dec": _median(away_prices),
+                   "books": min(len(home_prices), len(away_prices))}
+        totals: dict = {}
+        if point_counts:
+            point = point_counts.most_common(1)[0][0]
+            overs = over_by_point.get(point, [])
+            unders = under_by_point.get(point, [])
+            if overs and unders:
+                totals = {"point": point, "over_dec": _median(overs),
+                          "under_dec": _median(unders),
+                          "books": min(len(overs), len(unders))}
+        return h2h, totals
+
+    @staticmethod
+    def _normalize_event_odds(event: Any) -> list[dict]:
+        """One de-vigged consensus record per (player, prop market). The Odds API
+        event-odds payload groups player props under each bookmaker's markets,
+        with the player in each outcome's ``description``:
+
+          - ``batter_home_runs`` is a Yes/No two-way → ``prob`` = P(hits a HR).
+          - ``batter_hits`` is Over/Under at a ``point`` → ``prob`` = P(over).
+
+        Prices are de-vigged two-way per book, then the median across books is
+        the consensus. Empty list when the payload has no usable props."""
+        if not isinstance(event, dict):
+            return []
+        now = time.time()
+        # (market_key, player, point) -> {"over": [probs], "books": n}
+        agg: dict[tuple, list[float]] = {}
+        points: dict[tuple, float] = {}
+        for bk in event.get("bookmakers", []) or []:
+            for mkt in bk.get("markets", []) or []:
+                key = mkt.get("key")
+                if key not in ("batter_home_runs", "batter_hits"):
+                    continue
+                # Group this book's outcomes by player so we can de-vig the
+                # two complementary sides (Yes/No or Over/Under) together.
+                by_player: dict[str, dict] = {}
+                for o in mkt.get("outcomes", []) or []:
+                    player = o.get("description") or o.get("participant")
+                    price = _as_float(o.get("price"))
+                    side = str(o.get("name", "")).lower()
+                    if not player or price is None or price <= 1.0:
+                        continue
+                    slot = by_player.setdefault(player, {})
+                    slot[side] = price
+                    pt = _as_float(o.get("point"))
+                    if pt is not None:
+                        slot["point"] = pt
+                for player, slot in by_player.items():
+                    prob, point = _devig_prop(key, slot)
+                    if prob is None:
+                        continue
+                    agg_key = (key, player, point)
+                    agg.setdefault(agg_key, []).append(prob)
+                    if point is not None:
+                        points[agg_key] = point
+        out: list[dict] = []
+        for (key, player, point), probs in agg.items():
+            if not probs:
+                continue
+            out.append({
+                "source": "the_odds_api",
+                "record_type": "player_prop_odds",
+                "event_id": event.get("id"),
+                "market_key": key,
+                "player": player,
+                "prob": _median(probs),
+                "point": point,
+                "books": len(probs),
+                "fetched_at": now,
+            })
+        return out
+
+    def health_check(self) -> SourceHealth:
+        if not self.has_key:
+            return SourceHealth(self.name, False, 0.0,
+                                detail="no THE_ODDS_API_KEY — MLB runs without "
+                                       "bookmaker consensus")
+        if not self.budget.can_spend(self._estimated_cost()):
+            return SourceHealth(
+                self.name, False, 0.0,
+                detail=f"monthly credit budget spent (used={self.budget.used()}/"
+                       f"{self.budget.budget}); resumes next month")
+        # Don't burn a credit on a health probe — report healthy by configuration.
+        return SourceHealth(self.name, True, 0.0,
+                            detail=f"budget {self.budget.remaining()} credits "
+                                   f"remaining this month",
+                            last_success_at=self._last_success_at)
+
+
+def _header_int(resp, name: str) -> int | None:
+    try:
+        val = resp.headers.get(name)
+        return int(float(val)) if val is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_float(val) -> float | None:
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _devig_prop(market_key: str, slot: dict) -> tuple[float | None, float | None]:
+    """De-vig one book's two-way player-prop prices into the probability of the
+    positive side (Yes for home runs, Over for hits) and the line ``point``.
+
+    Returns ``(None, None)`` when the complementary side is missing, so a
+    one-sided quote never produces a vig-inflated probability."""
+    point = slot.get("point")
+    if market_key == "batter_home_runs":
+        yes, no = slot.get("yes"), slot.get("no")
+        if not yes or not no:
+            return None, None
+        pos = 1.0 / yes
+        return pos / (pos + 1.0 / no), point
+    if market_key == "batter_hits":
+        over, under = slot.get("over"), slot.get("under")
+        if not over or not under:
+            return None, None
+        pos = 1.0 / over
+        return pos / (pos + 1.0 / under), point
+    return None, None
+
+
+def _median(values: list[float]) -> float:
+    return float(statistics.median(values)) if values else 0.0

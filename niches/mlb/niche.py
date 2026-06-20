@@ -15,37 +15,49 @@ from typing import Optional
 
 from config import cfg_get
 from data_sources import get_source
+from niches.mlb.labels import PLAYER_PROP_TYPES
 from niches.mlb.labels import canonical_subjects as mlb_canonical_subjects
 from niches.mlb.labels import outcome_labels_from_metadata as mlb_outcome_labels
 from engine.prediction import Prediction
 from niches.base import MarketType, Niche, QuantModel
 from niches.mlb.config import MLBConfig
+from niches.mlb.matchup import build_matchup_patch
+from niches.mlb.prop_consensus import MLBPropConsensus
+from niches.mlb.prop_game import resolve_prop_game
 from niches.mlb.discovery import MLBDiscovery
-from niches.mlb.game_resolution import MLBGameResolver
-from niches.mlb.models.match_winner import MLBMatchWinnerModel
-from niches.mlb.models.series_winner import MLBSeriesWinnerModel
-from niches.mlb.models.total_runs import MLBTotalRunsModel
+from niches.mlb.live_board import build_live_board
+from niches.mlb.models.pitcher_strikeouts import MLBPitcherStrikeoutsModel
+from niches.mlb.models.player_hits import MLBPlayerHitsModel
+from niches.mlb.models.player_home_run import MLBPlayerHomeRunModel
 from niches.mlb.research_tools import MLBResearchTools
 from niches.mlb.researcher_prompt import MLB_RESEARCHER_SYSTEM_PROMPT
+from niches.mlb.slate import LIVE, MLBSlate, game_start_epoch
 from niches.mlb.team_resolver import MLBTeamResolver
+from reporting.embeds.game_start import game_start_embed
 from venues.base import Market
 
 log = logging.getLogger(__name__)
 
 MLB_SCOPE = (
-    "Major League Baseball game, series, and season outcomes — daily game "
-    "winners, series winners, total-runs over/under, playoff series, and the "
-    "World Series winner. Excludes all other sports, leagues (NFL, NBA, NHL, "
-    "soccer), other baseball leagues (NPB, KBO, college), and non-game markets."
+    "Major League Baseball single-game PLAYER PROP outcomes only: a pitcher's "
+    "strikeouts over/under a line, a batter's hits over/under a line, and "
+    "whether a batter hits a home run (yes/no). Excludes game/series/match "
+    "winners, total-runs and other team markets, season awards, all other "
+    "sports and leagues (NFL, NBA, NHL, soccer), and other baseball leagues "
+    "(NPB, KBO, college)."
 )
 
-# Ticker-parser market_type → registered model key.
+# market_type (from the ticker parser / prop learner) → registered model key.
+# Player props only — game/team markets are intentionally unmapped so the niche
+# abstains on them (it no longer discovers or bets on who wins a game).
 _TYPE_TO_MODEL = {
-    "match_winner": "match_winner",
-    "playoff": "match_winner",      # a playoff game is a head-to-head winner
-    "series_winner": "series_winner",
-    "total_runs": "total_runs",
+    "player_home_run": "player_home_run",
+    "player_hits": "player_hits",
+    "player_strikeouts": "player_strikeouts",
 }
+
+# Every modeled market names a single player; game association is best-effort.
+_PLAYER_PROP_TYPES = PLAYER_PROP_TYPES
 
 
 class MLBNiche(Niche):
@@ -58,11 +70,13 @@ class MLBNiche(Niche):
         self._last_data_at = 0.0
         # Models read their collaborators from the predict context (built once
         # ``memory`` is injected); constructing them with None keeps the registry
-        # cheap and the data handles in one place.
+        # cheap and the data handles in one place. Player props only — adding a
+        # new prop type (total bases, hits+runs+RBIs, ...) is one model class and
+        # one entry here plus its market_type in _TYPE_TO_MODEL.
         self.models: dict[str, QuantModel] = {
-            "match_winner": MLBMatchWinnerModel(),
-            "total_runs": MLBTotalRunsModel(),
-            "series_winner": MLBSeriesWinnerModel(),
+            "player_home_run": MLBPlayerHomeRunModel(),
+            "player_hits": MLBPlayerHitsModel(),
+            "player_strikeouts": MLBPitcherStrikeoutsModel(),
         }
         self._team_resolver: MLBTeamResolver | None = None
         self._discovery = MLBDiscovery()
@@ -78,7 +92,8 @@ class MLBNiche(Niche):
         registers and dispatches these generically — see niches/mlb/research_tools.py."""
         if self._research_tools is None:
             self._research_tools = MLBResearchTools(
-                self._resolver(), normalizers=self.normalizers)
+                self._resolver(), normalizers=self.normalizers,
+                player_repo=getattr(self.memory, "mlb_players", None))
         return self._research_tools.tools()
 
     @property
@@ -97,6 +112,23 @@ class MLBNiche(Niche):
         mid = str(getattr(market, "market_id", "") or "").upper()
         return mid.startswith("KXMLB") or any(k in text for k in keywords)
 
+    def should_standalone_price(self, market: Market) -> bool:
+        """Refuse a from-scratch AI price when the market type didn't parse to a
+        registered model. An MLB game the ticker parser couldn't classify has no
+        subject/market_type to attach a probability to; pricing it anyway is
+        exactly the unattributable ``final_prob`` the auditor flags. A parseable
+        head-to-head/over-under with merely-missing data is still eligible."""
+        meta = self._market_metadata(market)
+        market_type = meta.get("market_type") or "unknown"
+        return _TYPE_TO_MODEL.get(market_type) is not None
+
+    def coherence_group(self, market: Market) -> Optional[str]:
+        """Player props are independent single-player markets, not complementary
+        two-sided game pairs, so there is nothing to mirror — each is researched
+        on its own. Returning None disables game-sibling mirroring for MLB (the
+        old match_winner coherence path is gone)."""
+        return None
+
     def classify_market_type(self, series_ticker: str, market) -> MarketType:
         """MLB market shape (Sprint 10 §B) — delegated to the discovery's
         series-aware classifier so the prioritizer prefers the high-learning
@@ -105,10 +137,12 @@ class MLBNiche(Niche):
         return self._discovery.classify_market_type(s, market)
 
     def predict(self, market: Market) -> Optional[Prediction]:
-        """Dispatch to the QuantModel for this market's type. Pure routing — the
-        sabermetrics live in ``niches/mlb/models/``. World-series (large-field)
-        and unparseable markets abstain (None): the AI may still research them
-        standalone, and the edge engine never bets a fabricated number."""
+        """Price a single-game player prop. Pure routing + day-of focus: find the
+        player's scheduled game, gate on its live/pregame state (we only price
+        the day's handful of games, not far-future slates), enrich the metadata
+        with opposing-side matchup facts, then dispatch to the prop model. The
+        Poisson math lives in ``niches/mlb/models/``. Unmapped market types
+        (game/series winners, totals) abstain — the niche no longer bets them."""
         meta = self._market_metadata(market)
         market_type = meta.get("market_type") or "unknown"
         model_key = _TYPE_TO_MODEL.get(market_type)
@@ -117,22 +151,30 @@ class MLBNiche(Niche):
                      market_type, market.market_id)
             return None
 
-        # Authoritative game resolution, ONCE, before any model runs: match the
-        # ticker pairing to a real scheduled game so home/away, venue, datetime,
-        # and probable starters come from the API (not the ticker convention) and
-        # EVERY model (match_winner, total_runs, series_winner) is protected from
-        # pricing the wrong game. A published-but-contradicting slate aborts the
-        # whole market — pricing the wrong game is worse than not pricing.
-        resolution = MLBGameResolver(self._resolver(),
-                                     get_source("mlb_stats_api")).resolve(meta)
-        if resolution.is_mismatch:
-            log.warning("mlb: abstaining on %s (schedule_mismatch) — %s",
-                        market.market_id, resolution.note)
-            return None
-        meta = {**meta, **resolution.metadata_patch()}
+        ctx = self._build_context()
+        slate = ctx["mlb_slate"]
+        # Best-effort: associate the prop to today's game (opponent, venue,
+        # opposing starter) and gate on the game's state. A prop with no
+        # resolvable game today is either far-future or off-slate — skip it
+        # rather than re-price a stale season-rate estimate every cycle.
+        game, patch = resolve_prop_game(meta, slate, ctx)
+        if game is None:
+            if cfg_get(self.config, "mlb_require_slate_game", True):
+                log.info("mlb: no slate game for %s (%s) — skipping",
+                         market.market_id, meta.get("subject_player_name")
+                         or meta.get("subject_player"))
+                return None
+        else:
+            if (cfg_get(self.config, "mlb_only_actionable_games", True)
+                    and not slate.is_actionable(game)):
+                log.info("mlb: %s game not yet actionable (state=%s) — skipping",
+                         market.market_id, slate.game_state(game))
+                return None
+            meta = {**meta, **patch}
+            # Opposing-side facts (opp starter HR9/K9, park, opponent lineup K%).
+            meta = {**meta, **build_matchup_patch(meta, ctx)}
 
         model = self.models[model_key]
-        ctx = self._build_context()
         try:
             prediction = model.predict(market, meta, ctx)
         except Exception:  # noqa: BLE001 — one bad market ≠ stop the scan
@@ -143,6 +185,69 @@ class MLBNiche(Niche):
         if prediction is not None and ctx.get("data_sources_consulted"):
             prediction.data_sources_consulted = ctx["data_sources_consulted"]
         return prediction
+
+    # ------------------------------------------------ time-driven notifications
+    # system_state keys: the dashboard live board the niche publishes each scan,
+    # and the persisted set of games already alerted (survives restarts).
+    _LIVE_BOARD_KEY = "mlb_live_board"
+    _ALERT_STATE_KEY = "mlb_game_alerts"
+
+    def due_notifications(self, now: float) -> list[dict]:
+        """Once per scan: (1) publish today's live board (games + identified
+        props) to system_state for the dashboard, and (2) emit a 'first pitch
+        soon' alert ~lead minutes before each game starts and a 'now live' alert
+        when it begins, each listing the props the system identified. Dedup is
+        persisted so a game alerts once even across restarts. Best-effort —
+        never raises (the orchestrator treats a throw as 'no notifications')."""
+        if self.memory is None:
+            return []
+        try:
+            ctx = self._build_context()
+            slate = ctx.get("mlb_slate")
+            if slate is None:
+                return []
+            followed = self.memory.get_followed_markets("mlb")
+            board = build_live_board(slate, followed, ctx, now_fn=lambda: now)
+            try:
+                self.memory.system.set_system_state(self._LIVE_BOARD_KEY, board)
+            except Exception:  # noqa: BLE001 — board publish is best-effort
+                log.exception("mlb: failed to publish live board")
+            return self._game_start_alerts(board, now)
+        except Exception:  # noqa: BLE001 — notifications are best-effort
+            log.exception("mlb: due_notifications failed")
+            return []
+
+    def _game_start_alerts(self, board: dict, now: float) -> list[dict]:
+        """Derive the unsent game-start / now-live alert specs from the board and
+        persist the dedup marks. Pregame fires inside the configured lead window
+        (default 45 min before first pitch); live fires on the transition."""
+        raw = self.memory.system.get_system_state(self._ALERT_STATE_KEY)
+        alerted = dict(raw) if isinstance(raw, dict) else {}
+        lead_min = cfg_get(self.config, "mlb_game_alert_lead_minutes", 45)
+        specs: list[dict] = []
+        new_marks: dict = {}
+        for g in board.get("games", []):
+            pk = g.get("game_pk")
+            if pk is None:
+                continue
+            epoch = game_start_epoch(g.get("game_datetime"))
+            pre_key = f"pregame:{pk}"
+            if (epoch is not None and pre_key not in alerted
+                    and 0 < (epoch - now) / 60.0 <= lead_min):
+                specs.append({"embed": game_start_embed(g, "pregame"),
+                              "priority": None})
+                new_marks[pre_key] = now
+            live_key = f"live:{pk}"
+            if g.get("state") == LIVE and live_key not in alerted:
+                specs.append({"embed": game_start_embed(g, "live"),
+                              "priority": None})
+                new_marks[live_key] = now
+        if new_marks:
+            cutoff = now - 48 * 3600  # keep the dedup map bounded (~2 days)
+            merged = {k: v for k, v in {**alerted, **new_marks}.items()
+                      if isinstance(v, (int, float)) and v >= cutoff}
+            self.memory.system.set_system_state(self._ALERT_STATE_KEY, merged)
+        return specs
 
     # ---------------------------------------------------- data richness
     def _subject_covered(self, subject) -> bool:
@@ -173,11 +278,38 @@ class MLBNiche(Niche):
             "espn_api": get_source("espn_api"),
             "pybaseball_source": get_source("pybaseball_source"),
             "normalizers": self.normalizers,
+            # Today's slate + game-time/live state, and the player->game lookup
+            # the prop pipeline keys its day-of focus and matchup resolution off.
+            "mlb_slate": MLBSlate(
+                get_source("mlb_stats_api"),
+                pregame_hours=cfg_get(self.config, "mlb_pregame_window_hours",
+                                      3.0)),
+            # Player-prop consensus (event-odds), capped and budget-gated; None
+            # when The Odds API isn't wired or event odds are off.
+            "mlb_prop_consensus": self._prop_consensus(),
+            "mlb_consensus_blend_weight": cfg_get(
+                self.config, "mlb_consensus_blend_weight", 0.40),
             # Sprint 15: models append CanonicalMeta dicts here as they consult
             # normalizers; predict() attaches the list to the Prediction.
             "data_sources_consulted": [],
             "niche_name": "mlb",
         }
+
+    def _prop_consensus(self) -> Optional["MLBPropConsensus"]:
+        """The player-prop consensus lookup for this scan, or None when The Odds
+        API normalizer isn't wired or event odds are disabled. Hard-capped to a
+        few games per day so the free credit budget survives the season."""
+        if not cfg_get(self.config, "the_odds_api_event_odds_enabled", False):
+            return None
+        norm = (self.normalizers or {}).get("the_odds_api")
+        if norm is None:
+            return None
+        return MLBPropConsensus(
+            norm,
+            max_games=cfg_get(
+                self.config, "the_odds_api_event_odds_max_games_per_day", 3),
+            markets=cfg_get(self.config, "the_odds_api_player_prop_markets",
+                            None))
 
     # --------------------------------------------------- one-time data builds
     def bootstrap_team_resolver(self) -> dict:
@@ -221,9 +353,9 @@ class MLBNiche(Niche):
 
     def backtest(self, limit: int = 200) -> dict:
         """No historical backtest harness yet — MLB calibration accrues from live
-        daily settlements (~15/day). Returns an explicit empty result so the
-        feedback loop treats it as 'no offline data' rather than erroring."""
-        return {"model": "mlb_match_winner_v2", "n": 0,
+        per-prop settlements. Returns an explicit empty result so the feedback
+        loop treats it as 'no offline data' rather than erroring."""
+        return {"model": "mlb_pitcher_strikeouts_v1", "n": 0,
                 "error": "no offline backtest; calibration accrues from live "
                          "settlements"}
 

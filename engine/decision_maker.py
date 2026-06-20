@@ -48,6 +48,8 @@ class DecisionMaker:
         - No prior decision exists yet AND confidence >= decision_min_confidence.
         - The last decision is older than decision_refresh_hours AND the latest
           probability differs from it by >= decision_refresh_delta.
+        - Feature completeness jumped >= decision_refresh_feature_jump since the
+          last decision (new signal arrived, e.g. an MLB game's starters posted).
         - The AI cites new evidence not present in the prior decision's evidence.
 
         Never triggers when we'd only abstain (decline_reason set, or confidence
@@ -85,6 +87,22 @@ class DecisionMaker:
                 and abs(probability - float(last.get("probability", 0.5)))
                 >= refresh_delta):
             return True
+
+        # Newly-arrived signal: a material jump in feature completeness means the
+        # quant now sees inputs it lacked before (e.g. an MLB game's starters,
+        # weather, or park posted as game time approaches). Refresh promptly even
+        # inside the steady-state window — a far-out follow that was shrunk toward
+        # 0.5 for missing pitchers should commit its better-informed call as soon
+        # as the data lands, not wait out the full cadence. Niche-agnostic: any
+        # model that reports feature_completeness benefits.
+        feat_now = (_get(latest_prediction, "confidence_components", {})
+                    or {}).get("feature_completeness")
+        feat_prior = (last.get("confidence_components") or {}).get(
+            "feature_completeness")
+        if (feat_now is not None and feat_prior is not None):
+            jump = cfg_get(self.config, "decision_refresh_feature_jump", 0.20)
+            if float(feat_now) - float(feat_prior) >= jump:
+                return True
 
         # The auditor surfaced a high-severity suggestion touching this market in
         # the last hour — new context worth a fresh snapshot (Sprint 11 §D).
