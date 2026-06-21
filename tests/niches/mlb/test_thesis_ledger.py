@@ -50,6 +50,25 @@ def test_settle_and_winrate_aggregation():
         mem.close()
 
 
+def test_record_persists_evidence_and_key_columns():
+    mem = MarketMemory(":memory:")
+    try:
+        repo = mem.mlb_thesis
+        repo.record({**_thesis(side="NO"), "edge": -0.08, "confidence": 0.62,
+                     "opposing_pitcher": "Soft Tosser", "kalshi_market_id": "KX-1",
+                     "evidence": {"hr_per_pa": 0.002, "opp_pitcher_hr9": 0.7,
+                                  "expected_hr": 0.03, "park_factor": 0.95}})
+        row = repo.pending_for_game(1)[0]
+        assert row["edge"] == -0.08 and row["confidence"] == 0.62
+        assert row["opposing_pitcher"] == "Soft Tosser"
+        assert row["kalshi_market_id"] == "KX-1"
+        import json
+        ev = json.loads(row["evidence_json"])
+        assert ev["hr_per_pa"] == 0.002 and ev["opp_pitcher_hr9"] == 0.7
+    finally:
+        mem.close()
+
+
 def test_settle_only_touches_pending_rows():
     mem = MarketMemory(":memory:")
     try:

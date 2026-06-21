@@ -13,6 +13,7 @@ values so the store stays niche-agnostic.
 
 from __future__ import annotations
 
+import json
 from typing import Optional
 
 from store.db import now_iso
@@ -24,22 +25,29 @@ class MLBThesisRepo:
 
     # -------------------------------------------------------------- writes
     def record(self, thesis: dict) -> None:
-        """Persist one delivered thesis (pending outcome). Idempotent per
-        (game_pk, player, market_type) — re-delivering the same game's thesis
-        never double-counts. Requires ``player``, ``market_type``, ``side``."""
+        """Persist one delivered thesis (pending outcome), including the evidence
+        that produced the lean. Idempotent per (game_pk, player, market_type) —
+        re-delivering the same game's thesis never double-counts. Requires
+        ``player``, ``market_type``, ``side``."""
         if not (thesis.get("player") and thesis.get("market_type")
                 and thesis.get("side")):
             return
+        evidence = thesis.get("evidence")
+        evidence_json = json.dumps(evidence, default=str) if evidence else None
         self._db.execute(
             "INSERT OR IGNORE INTO mlb_thesis_ledger "
             "(game_pk, player, player_id, market_type, line, threshold_mode, "
-            "side, model_prob, baseline, conviction, date_ct, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "side, model_prob, baseline, conviction, date_ct, created_at, "
+            "edge, confidence, opposing_pitcher, kalshi_market_id, evidence_json) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (thesis.get("game_pk"), thesis.get("player"), thesis.get("player_id"),
              thesis.get("market_type"), thesis.get("line"),
              thesis.get("threshold_mode"), thesis.get("side"),
              thesis.get("model_prob"), thesis.get("baseline"),
-             thesis.get("conviction"), thesis.get("date_ct"), now_iso()))
+             thesis.get("conviction"), thesis.get("date_ct"), now_iso(),
+             thesis.get("edge"), thesis.get("confidence"),
+             thesis.get("opposing_pitcher"), thesis.get("kalshi_market_id"),
+             evidence_json))
 
     def settle(self, thesis_id: int, outcome_won: bool,
                actual_value: Optional[float]) -> None:
@@ -98,3 +106,11 @@ class MLBThesisRepo:
                         "games": games, "wins": wins,
                         "win_rate": wins / games if games else None})
         return out
+
+    def purge_all(self) -> int:
+        """Delete every recorded thesis — the thesis-ledger half of a full MLB
+        wipe (the table is MLB-only, no niche column). Returns rows removed."""
+        n = self._db.query(
+            "SELECT COUNT(*) AS c FROM mlb_thesis_ledger")[0]["c"]
+        self._db.execute("DELETE FROM mlb_thesis_ledger")
+        return int(n)

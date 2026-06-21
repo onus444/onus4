@@ -982,6 +982,25 @@ def _mem_029_mlb_thesis_ledger(conn: sqlite3.Connection) -> None:
     """)
 
 
+@MEMORY.register(30, "mlb_thesis_evidence")
+def _mem_030_mlb_thesis_evidence(conn: sqlite3.Connection) -> None:
+    """Capture the SOUL of each thesis, not just its verdict. ``evidence_json``
+    stores the model's full feature stamp (the player's rate, expected value, and
+    matchup factors it priced from) so every settled row reads as a complete,
+    auditable story — inputs → lean → edge → outcome. The first-class columns
+    (``edge``, ``confidence``, ``opposing_pitcher``, ``kalshi_market_id``) make
+    that story queryable for aggregation without parsing JSON. PRAGMA-guarded
+    ALTERs keep it idempotent (SQLite has no ADD COLUMN IF NOT EXISTS)."""
+    existing = {row[1] for row in
+                conn.execute("PRAGMA table_info(mlb_thesis_ledger)").fetchall()}
+    for col, decl in (("evidence_json", "TEXT"), ("edge", "REAL"),
+                      ("confidence", "REAL"), ("opposing_pitcher", "TEXT"),
+                      ("kalshi_market_id", "TEXT")):
+        if col not in existing:
+            conn.execute(
+                f"ALTER TABLE mlb_thesis_ledger ADD COLUMN {col} {decl}")
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

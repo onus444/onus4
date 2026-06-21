@@ -71,6 +71,34 @@ def test_full_wipe_clears_memory_ledger_and_mlb_tables(tmp_path):
         ledger.close()
 
 
+def test_full_wipe_clears_thesis_ledger_and_mlb_system_state():
+    mem = _mem()
+    ledger = Ledger(":memory:")
+    try:
+        # A recorded thesis + every MLB system_state snapshot the niche writes.
+        mem.mlb_thesis.record({
+            "game_pk": 1, "player": "Big Slugger", "player_id": 3,
+            "market_type": "player_home_run", "line": 1, "threshold_mode":
+            "at_least", "side": "YES", "model_prob": 0.3, "baseline": 0.11,
+            "conviction": 0.15, "date_ct": "2026-06-21"})
+        for key in ("mlb_live_board", "mlb_game_alerts", "mlb_game_theses",
+                    "mlb_game_previews", "mlb_thesis_winrates", "mlb_game_signals",
+                    "mlb_repredict_queue", "mlb_settlement_audit"):
+            mem.system.set_system_state(key, {"stale": True})
+
+        report = wipe_niche(mem, ledger, "mlb")
+
+        # Thesis ledger emptied, and every MLB snapshot dropped.
+        assert mem.mlb_thesis.pending_game_pks() == []
+        assert report["mlb"]["mlb_thesis_ledger"] == 1
+        assert report["mlb"]["system_state_keys"] == 8
+        for key in ("mlb_live_board", "mlb_game_alerts", "mlb_thesis_winrates"):
+            assert mem.system.get_system_state(key) is None
+    finally:
+        mem.close()
+        ledger.close()
+
+
 def test_wipe_requires_niche():
     mem = _mem()
     ledger = Ledger(":memory:")

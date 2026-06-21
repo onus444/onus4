@@ -229,6 +229,7 @@ class MLBNiche(Niche):
     _ALERT_STATE_KEY = "mlb_game_alerts"
     _GAME_THESES_KEY = "mlb_game_theses"        # delivered theses, keyed by pk
     _THESIS_WINRATES_KEY = "mlb_thesis_winrates"  # settled per-type win-rates
+    _GAME_PREVIEWS_KEY = "mlb_game_previews"    # light early reads, keyed by pk
 
     def due_notifications(self, now: float) -> list[dict]:
         """Once per scan: (1) publish today's live board (games + identified
@@ -244,6 +245,10 @@ class MLBNiche(Niche):
             slate = ctx.get("mlb_slate")
             if slate is None:
                 return []
+            # Light 'early read' per game — built once when the bot wakes so the
+            # board is informative hours before first pitch (the thesis supersedes
+            # it in the ~60-min window). Built BEFORE the board so it attaches.
+            self._refresh_game_previews(slate, ctx)
             followed = self.memory.get_followed_markets("mlb")
             board = build_live_board(slate, followed, ctx, now_fn=lambda: now)
             try:
@@ -351,6 +356,39 @@ class MLBNiche(Niche):
                 repo.record({**card, "date_ct": date_ct})
             except Exception:  # noqa: BLE001 — one bad row ≠ skip the rest
                 log.exception("mlb: thesis ledger record failed")
+
+    def _refresh_game_previews(self, slate, ctx: dict) -> None:
+        """Ensure every not-yet-final game on today's slate has a light early read
+        cached (keyed by pk). Built once per game — already-cached games are
+        skipped, so this is cheap after the first wake. Best-effort."""
+        from niches.mlb.game_preview import build_game_preview
+        from niches.mlb.slate import FINAL
+        try:
+            games = slate.games()
+        except Exception:  # noqa: BLE001 — empty slate is valid
+            return
+        raw = self.memory.system.get_system_state(self._GAME_PREVIEWS_KEY)
+        store = dict(raw) if isinstance(raw, dict) else {}
+        changed = False
+        for g in games:
+            pk = g.get("game_id") or g.get("game_pk")
+            if pk is None or str(pk) in store:
+                continue
+            try:
+                if slate.game_state(g) == FINAL:
+                    continue
+                store[str(pk)] = build_game_preview(g, ctx)
+                changed = True
+            except Exception:  # noqa: BLE001 — one game ≠ skip the rest
+                log.exception("mlb: game preview build failed for %s", pk)
+        if changed:
+            if len(store) > 40:                       # keep it bounded
+                for stale in list(store.keys())[:-40]:
+                    store.pop(stale, None)
+            try:
+                self.memory.system.set_system_state(self._GAME_PREVIEWS_KEY, store)
+            except Exception:  # noqa: BLE001 — cache write is best-effort
+                log.exception("mlb: cache game previews failed")
 
     def _cache_game_theses(self, game_pk, cards: list[dict]) -> None:
         """Publish a game's delivered theses to system_state (keyed by pk) so the

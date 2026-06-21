@@ -13,8 +13,8 @@
 {% else %}
   <div class="muted-note" style="margin-bottom:.75rem;">
     {{ board.games | length }} game(s) today ·
-    {{ board.n_props }} followed prop(s) ·
-    <strong>{{ board.n_actionable or 0 }} actionable</strong>
+    <strong>{{ board.n_theses or 0 }} thesis angle(s)</strong> ·
+    {{ board.n_props }} Kalshi market(s) tracked
     {% if board.as_of %} · board updated {{ board.as_of | relative }}{% endif %}
   </div>
 
@@ -93,6 +93,34 @@
     </div>
     {% endif %}
 
+    {% if g.preview %}
+    {% set pv = g.preview %}
+    <div class="mlb-earlyread-block" style="margin-top:.65rem;">
+      <div class="kv-label" style="margin-bottom:.35rem;">
+        Early read <span class="muted-note" style="font-weight:400;">— season form (full angles arrive ~1h before first pitch)</span>
+      </div>
+      <div class="mlb-bullet-list" style="font-size:.86rem;">
+        {% macro sp(s, team) %}
+          {% if s and s.get('name') %}
+            <div>⚾ <strong>{{ s.get('name') }}</strong> ({{ team }}){% if s.get('k9') is not none %} · {{ "%.1f"|format(s.get('k9')) }} K/9{% endif %}{% if s.get('hr9') is not none %} · {{ "%.2f"|format(s.get('hr9')) }} HR/9{% endif %}{% if s.get('era') is not none %} · {{ "%.2f"|format(s.get('era')) }} ERA{% endif %}</div>
+          {% endif %}
+        {% endmacro %}
+        {{ sp(pv.away_starter, pv.away_team or "Away") }}
+        {{ sp(pv.home_starter, pv.home_team or "Home") }}
+        {% macro tf(f, team) %}
+          {% if f and (f.get('win_pct') is not none or f.get('ops') is not none) %}
+            <div class="muted-note">{{ team }}:{% if f.get('win_pct') is not none %} {{ "%.3f"|format(f.get('win_pct')) }} win%{% endif %}{% if f.get('ops') is not none %} · {{ "%.3f"|format(f.get('ops')) }} OPS{% endif %}{% if f.get('bat_k_pct') is not none %} · {{ (f.get('bat_k_pct') * 100) | round | int }}% K{% endif %}{% if f.get('recent_form_last_10') %} · last10 {{ f.get('recent_form_last_10') }}{% endif %}</div>
+          {% endif %}
+        {% endmacro %}
+        {{ tf(pv.away_form, pv.away_team or "Away") }}
+        {{ tf(pv.home_form, pv.home_team or "Home") }}
+        {% if pv.park_factor is not none and pv.park_factor != 1.0 %}
+          <div class="muted-note">Park factor {{ "%.2f"|format(pv.park_factor) }} ({{ "hitter-friendly" if pv.park_factor > 1.0 else "pitcher-friendly" }})</div>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+
     {% if g.theses %}
     <div class="mlb-thesis-block" style="margin-top:.75rem;">
       <div class="kv-label" style="color:var(--edge, #9B59B6); margin-bottom:.35rem;">
@@ -119,10 +147,18 @@
     </div>
     {% endif %}
 
+    {% if g.props %}
+    {# Followed Kalshi markets are now a secondary, collapsed detail — the theses
+       above are the product; this is just the venue + standing recommendations. #}
+    <details class="mlb-kalshi-block" style="margin-top:.65rem;">
+      <summary class="kv-label" style="cursor:pointer;">
+        Kalshi markets for this game ({{ g.props | length }}{% if g.actionable_props %} · {{ g.actionable_props | length }} actionable{% endif %})
+      </summary>
+
     {% if g.actionable_props %}
-    <div class="mlb-action-block" style="margin-top:.75rem;">
+    <div class="mlb-action-block" style="margin-top:.5rem;">
       <div class="kv-label" style="color:var(--good); margin-bottom:.35rem;">
-        Actionable prop bets (standing recommendation)
+        Standing recommendations
       </div>
       {% for p in g.actionable_props %}
       <div class="mlb-prop-card" style="margin-bottom:.55rem; padding:.55rem .65rem;
@@ -165,11 +201,6 @@
     </div>
     {% endif %}
 
-    {% if g.props %}
-    <details style="margin-top:.65rem;" {% if not g.actionable_props %}open{% endif %}>
-      <summary class="kv-label" style="cursor:pointer;">
-        All followed props ({{ g.props | length }})
-      </summary>
       <table class="data" style="margin-top:.45rem; width:100%;">
         <thead><tr><th>Side</th><th>Player</th><th>Prop</th><th data-num>Line</th><th data-num>Model</th><th data-num>Conf</th></tr></thead>
         <tbody>
@@ -186,8 +217,6 @@
         </tbody>
       </table>
     </details>
-    {% elif not g.actionable_props %}
-    <div class="muted-note" style="margin-top:.5rem;">No followed props on this game yet.</div>
     {% endif %}
   </div>
   {% endfor %}

@@ -100,6 +100,14 @@ class SystemRepo:
         except (json.JSONDecodeError, ValueError):
             return None
 
+    def delete_system_state(self, key: str) -> int:
+        """Remove one system-state key. Returns rows deleted (0 or 1). Used by the
+        niche wipe to clear niche-owned snapshots (board, dedup, theses) that have
+        no niche column of their own."""
+        with self._db.transaction() as conn:
+            cur = conn.execute("DELETE FROM system_state WHERE key=?", (key,))
+            return max(0, cur.rowcount or 0)
+
     # ---------------------------------------------------- orchestrator phase
     def update_orchestrator_phase(self, phase: str,
                                   detail: Optional[dict] = None) -> None:

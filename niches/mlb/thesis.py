@@ -75,6 +75,11 @@ class Thesis:
     confidence: float
     opposing_pitcher: str | None
     reasons: list[str] = field(default_factory=list)
+    # The data inputs that produced this lean (the model's own feature stamp:
+    # the player's rate, expected value, matchup factors, park, confidence
+    # components). Persisted with the thesis so every settled row is a complete,
+    # auditable story — inputs → lean → edge → outcome — not just a verdict.
+    evidence: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -233,6 +238,10 @@ def _build(spec, model, gb, player, player_id, meta, context, extra_reasons,
     label = spec.more_label if side == "YES" else spec.less_label
     verb = "BACK" if side == "YES" else "FADE"
     reasons = [r for r in [pred.rationale, *extra_reasons] if r]
+    # The model's feature stamp IS the soul of the lean — the rates, expected
+    # value, and matchup factors it priced from. Carry it verbatim (already
+    # curated + JSON-safe) so the ledger row records WHY, not just the verdict.
+    evidence = dict(pred.features or {})
     return Thesis(
         game_pk=gb.game_pk, player=player, player_id=player_id,
         market_type=spec.market_type, line=spec.threshold,
@@ -241,4 +250,4 @@ def _build(spec, model, gb, player, player_id, meta, context, extra_reasons,
         model_prob=round(prob, 4), baseline=spec.baseline,
         edge=round(edge, 4), conviction=round(abs(edge) * confidence, 4),
         confidence=round(confidence, 3), opposing_pitcher=opposing_pitcher,
-        reasons=reasons)
+        reasons=reasons, evidence=evidence)

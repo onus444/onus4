@@ -80,6 +80,7 @@ def build_live_board(slate, followed_markets, context,
     memory = context.get("memory") if context else None
     signals = _stored_signals(memory)
     theses_by_pk = _stored_theses(memory)
+    previews_by_pk = _stored_previews(memory)
     unmatched: list = []
     for m in followed_markets or []:
         meta = m.get("metadata") or {}
@@ -96,7 +97,9 @@ def build_live_board(slate, followed_markets, context,
     for pk in order:
         entry = games_by_pk[pk]
         entry["intel"] = game_intel_bullets(entry, context, signals)
-        # Venue-agnostic theses delivered for this game (the product), if any.
+        # The light early read (shown until the thesis supersedes it) and the
+        # venue-agnostic theses delivered for this game (the product), if any.
+        entry["preview"] = previews_by_pk.get(str(pk))
         entry["theses"] = theses_by_pk.get(str(pk)) or []
         # Rank each game's props by soft-spot strength (model edge × conviction ×
         # confidence) so the strongest opportunities lead. ``actionable_props``
@@ -144,6 +147,18 @@ def _stored_theses(memory) -> dict:
         return {}
     try:
         raw = memory.system.get_system_state("mlb_game_theses") or {}
+    except Exception:  # noqa: BLE001
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _stored_previews(memory) -> dict:
+    """The light early-read cache (keyed by game_pk), shown on the board until a
+    game's thesis is generated. Empty when none/unavailable."""
+    if memory is None:
+        return {}
+    try:
+        raw = memory.system.get_system_state("mlb_game_previews") or {}
     except Exception:  # noqa: BLE001
         return {}
     return raw if isinstance(raw, dict) else {}

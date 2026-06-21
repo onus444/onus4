@@ -62,13 +62,43 @@ def test_live_page_renders_games_and_props(tmp_path):
     assert "Cubs" in r.text and "Pirates" in r.text
     assert "Paul Skenes" in r.text
     assert "LIVE" in r.text
-    assert "Actionable prop bets" in r.text
+    # Followed Kalshi props are now a collapsed secondary; theses lead.
+    assert "Kalshi markets for this game" in r.text
+    assert "Standing recommendations" in r.text
     assert "What we know about this game" in r.text
 
     # The HTMX-polled fragment renders the same board body on its own.
     frag = client.get("/mlb/live/board")
     assert frag.status_code == 200
     assert "Paul Skenes" in frag.text
+
+
+def test_live_page_renders_early_read(tmp_path):
+    mem_path = str(tmp_path / "memory.sqlite")
+    mem = MarketMemory(mem_path)
+    try:
+        mem.system.set_system_state("mlb_live_board", {
+            "as_of": 1_000_000.0, "unmatched_props": [],
+            "games": [{
+                "game_pk": 7, "home_team": "Red Sox", "away_team": "Yankees",
+                "state": "scheduled", "game_datetime": "2026-06-21T23:05:00Z",
+                "preview": {
+                    "away_team": "Yankees", "home_team": "Red Sox",
+                    "away_starter": {"name": "Gerrit Cole", "k9": 11.0,
+                                     "hr9": 0.9, "era": 2.8},
+                    "home_starter": {"name": "Brayan Bello", "era": 4.0},
+                    "away_form": {"win_pct": 0.58, "ops": 0.76},
+                    "home_form": {}, "park_factor": None},
+            }],
+        })
+    finally:
+        mem.close()
+    cfg = DashboardConfig(memory_path=mem_path,
+                          ledger_path=str(tmp_path / "ledger.sqlite"))
+    r = TestClient(create_app(cfg)).get("/mlb/live")
+    assert r.status_code == 200
+    assert "Early read" in r.text
+    assert "Gerrit Cole" in r.text and "11.0 K/9" in r.text
 
 
 def test_live_page_renders_theses_and_winrates(tmp_path):
