@@ -154,27 +154,37 @@ RECORD_DECISION_TOOL = {
             "rationale": {"type": "string",
                           "description": "Concrete, evidence-based reason. Cite data checked. Keep it SHORT (1-2 sentences) — the bullets below carry the detail."},
             "summary": {"type": "string",
-                        "description": "One-line takeaway for a human (<=140 chars). The single most important thing about this call."},
+                        "description": (
+                            "THE primary human output: ONE complete plain-English "
+                            "sentence that anyone (no stats background) understands, "
+                            "stating the decision (which side you back) AND the single "
+                            "main reason. This is what gets shown in Discord and on the "
+                            "dashboard — write it for a person, not an analyst. "
+                            "e.g. 'Backing NO on Díaz 2+ H+R+RBI because he bats 8th "
+                            "with few at-bats against a high-strikeout starter.' "
+                            "<=200 chars, no jargon, no bullet fragments.")},
             "key_points": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 2},
                 "description": (
-                    "2-5 short bullet strings of plain-English reasoning — one "
-                    "idea per bullet, NOT a paragraph. Each is a crisp clause, "
-                    "e.g. 'Recent form favors the away side (14W-2L last 30d)'."
+                    "OPTIONAL supporting detail for the dashboard only — the human "
+                    "summary above is the main output. 0-5 short clauses, one idea "
+                    "each. Leave EMPTY unless a clause genuinely adds something the "
+                    "summary can't hold."
                 ),
-                "minItems": 2,
+                "minItems": 0,
                 "maxItems": 5,
             },
             "quant_flags": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 2},
                 "description": (
-                    "0-3 short bullet strings flagging SPECIFIC problems you "
-                    "detected with the quant baseline this market (e.g. 'Quant "
-                    "used a blind 0.50 prior', 'Home/away looks inverted'). "
-                    "Leave EMPTY when the quant looks right — do not invent flags."
+                    "OPTIONAL. 0-3 short strings flagging SPECIFIC problems you "
+                    "detected with the quant baseline (e.g. 'Quant used a blind 0.50 "
+                    "prior'). Leave EMPTY when the quant looks right — never invent "
+                    "flags."
                 ),
+                "minItems": 0,
                 "maxItems": 3,
             },
             "reasoning_human": {"type": "string",
@@ -199,7 +209,7 @@ RECORD_DECISION_TOOL = {
                                          "description": "What the human should do. Empty when not required."},
         },
         "required": ["adjusted_probability", "veto", "confidence", "rationale",
-                     "summary", "key_points", "quant_flags", "evidence_used",
+                     "summary", "evidence_used",
                      "data_wishlist", "human_action_required",
                      "human_action_description"],
     },
@@ -842,9 +852,11 @@ class AIOrchestrator(ResearchCacheMixin, BoundsMixin):
                 "content": ("Record your decision for this market using the "
                             "record_decision tool. If no adjustment is needed, "
                             "use adjusted_probability null and veto false. "
-                            "Always fill summary (one line), key_points (2-5 "
-                            "bullets), quant_flags (problems with the quant "
-                            "baseline, or empty), evidence_used, and "
+                            "Always fill summary — ONE plain-English sentence a "
+                            "non-expert understands, stating the side you back and "
+                            "the main reason (this is what humans see). key_points "
+                            "and quant_flags are optional detail; leave them empty "
+                            "unless they add something. Also fill evidence_used and "
                             "data_wishlist.\n\n"
                             + (text or "(no analysis text — keep quant probability)")),
             }],

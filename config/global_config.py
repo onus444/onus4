@@ -108,13 +108,13 @@ class GlobalConfig:
         # in code regardless of what the model returns.
         self.ai_max_abs_adjustment = 0.08
         self.ai_allow_veto = True
-        # Max dynamic data-source calls the AI may request per prediction. Sized
-        # for the MLB researcher's documented enrichment path (pitcher advanced
-        # stats for both starters + weather + injuries for both teams) so the
-        # budget isn't exhausted before the high-value signals are fetched. The
-        # schedule/home-away/probables are already resolved by the quant and
-        # handed to the AI, so a call is not spent re-confirming the matchup.
-        self.ai_max_data_requests = 7
+        # Max dynamic data-source calls the AI may request per prediction. In the
+        # quant-first design the deterministic enrichment (pitcher splits, weather,
+        # lineup, matchup) is computed by the quant and handed to the AI, so the AI
+        # acts as a light veto/sanity-check rather than a from-scratch researcher
+        # and needs only a few targeted lookups. Lowered from 7 to bound per-market
+        # cost; raise via config if a niche genuinely needs deeper AI research.
+        self.ai_max_data_requests = 4
         self.ai_max_tokens = 2000
 
         # ------------------------------------------------------------------

@@ -53,21 +53,24 @@ def test_detail_no_series_ticker_omits_link_without_error(tmp_path):
     led_path = str(tmp_path / "ledger.sqlite")
     Ledger(led_path).close()
     m = MarketMemory(mem_path)
+    # A single-token id has no dash to split into series/event, so no confident
+    # Kalshi URL can be built and the link is omitted (real Kalshi tickers always
+    # carry a SERIES-EVENT-... shape, from which the link module derives a link).
     dm = DiscoveredMarket(
-        market_id="NOSERIES-1", event_ticker="", series_ticker="",
+        market_id="NOSERIES", event_ticker="", series_ticker="",
         title="No-ticker market", niche="chess",
         closes_at="2026-06-20T22:00:00Z", yes_bid=0.48, yes_ask=0.52,
         volume=100, metadata={"player_a": "Anon",
                               "market_type": "tournament_winner"})
     m.upsert_market(dm)
-    m.record_prediction("NOSERIES-1", "chess", {
+    m.record_prediction("NOSERIES", "chess", {
         "model_prob": 0.5, "ai_adjusted_prob": 0.5, "implied_prob": 0.5,
         "net_edge": -0.01, "decision": "PASS", "pass_reason": "no edge"})
     m.close()
 
     client = TestClient(create_app(DashboardConfig(memory_path=mem_path,
                                                    ledger_path=led_path)))
-    r = client.get("/predictions/NOSERIES-1")
+    r = client.get("/predictions/NOSERIES")
     assert r.status_code == 200
     assert "No-ticker market" in r.text          # page rendered fine
     assert "Open on Kalshi" not in r.text         # link absent, no crash

@@ -28,11 +28,15 @@ def test_cs2_map_winner_format():
                    "kxcs2map/kxcs2map-26jun140400cluwra-2")
 
 
-def test_missing_series_ticker_returns_none():
+def test_series_ticker_derived_when_missing():
+    # The series is the leading dash-segment, so it can be derived from the
+    # market id when not supplied (the Discord path often has only the ticker).
+    expected = ("https://kalshi.com/markets/"
+                "kxtitledtuesday/kxtitledtuesday-26jun16")
     assert kalshi_market_url("KXTITLEDTUESDAY-26JUN16-WSO",
-                             series_ticker=None) is None
+                             series_ticker=None) == expected
     assert kalshi_market_url("KXTITLEDTUESDAY-26JUN16-WSO",
-                             series_ticker="") is None
+                             series_ticker="") == expected
 
 
 def test_lowercases_inputs():

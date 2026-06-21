@@ -33,6 +33,26 @@ def test_prediction_card_title_has_direction_and_pct(config):
     assert any(f["name"] == "Call" for f in embed["fields"])
 
 
+def test_prediction_card_has_kalshi_link_and_placement(config):
+    """The card carries a clickable Kalshi link and the two human sentences."""
+    pred = _prediction()
+    pred.rationale = "MIL's bats are hot and the CLE starter is shaky."
+    market = Market(
+        market_id="KXMLBGAME-26JUN172005CLEMIL-MIL", venue="paper",
+        title="CLE @ MIL — MIL wins", yes_bid=0.58, yes_ask=0.62,
+        raw={"event_ticker": "KXMLBGAME-26JUN172005CLEMIL",
+             "series_ticker": "KXMLBGAME"})
+    decision = EdgeEngine(config).evaluate(pred, market, bankroll=1000)
+    embed = prediction_card("mlb", pred, market, decision)
+    assert embed.get("url") == ("https://kalshi.com/markets/"
+                                "kxmlbgame/kxmlbgame-26jun172005clemil")
+    desc = embed.get("description", "")
+    assert "kalshi.com/markets" in desc           # clickable link line
+    assert "To place it" in desc                  # baby-terms placement sentence
+    assert "62¢" in desc                          # YES bought at the ask
+    assert "hot" in desc                           # the decision sentence (why)
+
+
 def test_settlement_card_shows_verdict():
     embed = settlement_card(
         "mlb", "KXMLB-1", True, 4.20, 0.68,

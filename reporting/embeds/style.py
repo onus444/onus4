@@ -18,7 +18,8 @@ def _footer_ts(t=None) -> str:
 
 
 def make_embed(title: str, fields: list[tuple[str, str, bool]], color: int,
-               *, footer_niche: str = "system", description: str = "") -> dict:
+               *, footer_niche: str = "system", description: str = "",
+               url: str = "") -> dict:
     embed = {
         "title": str(title)[:256],
         "color": color,
@@ -31,6 +32,10 @@ def make_embed(title: str, fields: list[tuple[str, str, bool]], color: int,
     }
     if description:
         embed["description"] = str(description)[:4000]
+    if url:
+        # A title url makes the card headline a clickable link (e.g. straight to
+        # the Kalshi market). Discord ignores an empty/invalid url.
+        embed["url"] = str(url)
     return embed
 
 

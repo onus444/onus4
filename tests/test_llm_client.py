@@ -106,5 +106,5 @@ def test_no_system_key_when_absent(config):
 
 def test_cost_for_role(config):
     llm, _ = _client(config)
-    assert llm.cost_for("research") == 0.01
-    assert llm.cost_for("discovery") == 0.002
+    assert llm.cost_for("research") == 0.04   # balanced
+    assert llm.cost_for("discovery") == 0.005  # fast
