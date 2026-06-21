@@ -57,7 +57,7 @@ def _pitcher_subject_patch(meta: dict, context: dict) -> dict:
     patch: dict = {}
     opp_team_id = (meta.get("opponent_team_id")
                    or meta.get("opp_team_id"))
-    k_pct = _team_strikeout_rate(context, opp_team_id)
+    k_pct = team_strikeout_rate(context, opp_team_id)
     if k_pct is not None:
         patch["opp_team_k_pct"] = round(k_pct, 4)
     return patch
@@ -80,7 +80,7 @@ def _batter_subject_patch(meta: dict, context: dict) -> dict:
             patch["opp_pitcher_k9"] = k9
         if opp_pitcher_name:
             patch["opposing_pitcher_name"] = opp_pitcher_name
-    pf = _park_factor(context, meta)
+    pf = park_factor(context, meta)
     if pf is not None:
         patch["park_factor"] = pf
     return patch
@@ -95,9 +95,10 @@ def _knowledge(context) -> Optional[MLBPlayerKnowledge]:
     return MLBPlayerKnowledge(repo, context.get("mlb_stats_api"))
 
 
-def _team_strikeout_rate(context, team_id) -> Optional[float]:
+def team_strikeout_rate(context, team_id) -> Optional[float]:
     """The team's batter strikeout rate (K per PA) from the Stats API, or None.
-    Reads via the normalizer-free accessor since it's a single cached call."""
+    Reads via the normalizer-free accessor since it's a single cached call.
+    Public: the game_book resolves both teams' K% once as shared substrate."""
     api = context.get("mlb_stats_api")
     if api is None or not team_id or not hasattr(api, "get_team_season_stats"):
         return None
@@ -137,9 +138,10 @@ def _pitcher_hr9_k9(context, name, mlb_id, team_id):
     return raw.get("HR9"), raw.get("K9")
 
 
-def _park_factor(context, meta) -> Optional[float]:
+def park_factor(context, meta) -> Optional[float]:
     """The ballpark's run/HR factor for the resolved venue (or the home team's
-    park), from pybaseball, normalized to ~1.0. None when unavailable."""
+    park), from pybaseball, normalized to ~1.0. None when unavailable. Public:
+    the game_book resolves the game's park factor once as shared substrate."""
     src = context.get("pybaseball_source")
     if src is None or not hasattr(src, "get_park_factors"):
         return None

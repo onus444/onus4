@@ -137,6 +137,36 @@ class MLBPlayerKnowledge:
             ip_per_start = None
         return k9, ip_per_start, resolved_id
 
+    def pitcher_form(self, name, mlb_id=None, team_id=None, season=None) -> dict:
+        """A starter's full season form in ONE id-keyed fetch:
+        ``{player_id, k9, hr9, ip_per_start, fip, era}`` (any value None when the
+        line doesn't carry it). This is the per-game substrate the game_book and
+        thesis generator consume — resolving every starter once, up front, rather
+        than each prop re-fetching the same line. Degrades to all-None (with the
+        resolved id when known) rather than raising."""
+        resolved_id = self.resolve_id(name, mlb_id, team_id)
+        form = {"player_id": resolved_id, "k9": None, "hr9": None,
+                "ip_per_start": None, "fip": None, "era": None}
+        if resolved_id is None or self._api is None:
+            return form
+        try:
+            raw = self._api.get_pitcher_season_stats(resolved_id, season)
+        except Exception as exc:  # noqa: BLE001 — degrade to no form
+            log.info("mlb_player_knowledge: pitcher form id=%s failed: %s",
+                     resolved_id, exc)
+            return form
+        if not isinstance(raw, dict) or not raw:
+            return form
+        ip, gs = raw.get("IP"), raw.get("games_started")
+        try:
+            if ip is not None and gs:
+                form["ip_per_start"] = float(ip) / float(gs)
+        except (TypeError, ValueError, ZeroDivisionError):
+            pass
+        form.update(k9=raw.get("K9"), hr9=raw.get("HR9"),
+                    fip=raw.get("FIP"), era=raw.get("ERA"))
+        return form
+
     def batter_rates(self, name, mlb_id=None, team_id=None, season=None):
         """``(hr_rate, hit_rate, resolved_id)`` for a hitter, where the rates are
         per plate appearance (HR/PA and H/PA). Reads the cached batting line
