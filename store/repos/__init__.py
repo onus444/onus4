@@ -20,6 +20,7 @@ from store.repos.maintenance import MemoryMaintenanceRepo
 from store.repos.markets import MarketsRepo
 from store.repos.mlb_matchup import MLBMatchupRepo
 from store.repos.mlb_players import MLBPlayerRepo
+from store.repos.mlb_thesis import MLBThesisRepo
 from store.repos.mlb_ticker_patterns import MLBTickerPatternRepo
 from store.repos.players import PlayerHandleRepo
 from store.repos.series import SeriesRepo
@@ -33,7 +34,7 @@ __all__ = [
     "AIResearchCacheRepo", "ApiCreditRepo", "AuditRepo", "CalibrationRepo",
     "CapabilitiesRepo", "DataRequestsRepo", "DecisionsRepo", "LearningsRepo",
     "MemoryMaintenanceRepo", "MarketsRepo", "MLBMatchupRepo", "MLBPlayerRepo",
-    "MLBTickerPatternRepo",
+    "MLBThesisRepo", "MLBTickerPatternRepo",
     "PlayerHandleRepo", "SeriesRepo", "StartupRepo",
     "SuggestionsRepo", "SystemRepo", "TitledTuesdayRepo", "WebSearchRepo",
 ]

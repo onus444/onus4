@@ -108,6 +108,35 @@ def test_theses_ranked_by_conviction_desc():
     assert len(theses) >= 4
 
 
+def test_reliability_fn_tilts_conviction_by_proven_winrate():
+    mem = MarketMemory(":memory:")
+    ctx = {"memory": mem, "mlb_stats_api": _FakeAPI(), "pybaseball_source": None}
+    game = {"game_id": 99, "away_id": 10, "home_id": 20, "venue": "Park",
+            "probable_pitcher_away": "Ace Kelvin",
+            "probable_pitcher_home": "Soft Tosser"}
+    from niches.mlb.game_book import build_game_book
+    from niches.mlb.thesis import generate_theses
+    try:
+        gb = build_game_book(game, ctx)
+        base = {t.market_type + t.player: t.conviction
+                for t in generate_theses(gb, _models(), ctx)}
+        # A strong, well-sampled win-rate for HR theses lifts their conviction;
+        # everything else stays put.
+        def rel(mt, side):
+            if mt == "player_home_run":
+                return {"games": 50, "win_rate": 0.9}
+            return {"games": 0, "win_rate": None}
+        tilted = generate_theses(gb, _models(), ctx, reliability_fn=rel)
+        for t in tilted:
+            key = t.market_type + t.player
+            if t.market_type == "player_home_run":
+                assert t.conviction > base[key]      # proven winner lifted
+            else:
+                assert t.conviction == base[key]     # unproven unchanged
+    finally:
+        mem.close()
+
+
 def test_no_thesis_when_models_missing():
     # An empty model registry yields no theses (nothing to drive), no crash.
     mem = MarketMemory(":memory:")

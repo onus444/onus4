@@ -305,23 +305,65 @@ class MLBNiche(Niche):
 
     def _make_thesis_card(self, game: dict, ctx: dict):
         """Build one game's thesis card at the ~60-min mark: resolve the cast
-        (game_book), generate venue-agnostic prop theses, and fold in the Kalshi
-        markets this game already lists (reusing the board's resolved props as
-        venue refs). Best-effort — a failure just means no card for this game."""
+        (game_book), generate venue-agnostic prop theses (tilted by each type's
+        proven win-rate), record them to the thesis ledger for later settlement,
+        and fold in the Kalshi markets this game already lists (reusing the
+        board's resolved props as venue refs). Best-effort — a failure just means
+        no card for this game."""
         from reporting.embeds.thesis_card import thesis_card_embed
         try:
             book = build_game_book(game, ctx)
-            theses = generate_theses(book, self.models, ctx)
+            theses = generate_theses(book, self.models, ctx,
+                                     reliability_fn=self._thesis_reliability)
             refs = [{"market_id": p.get("market_id"), "player": p.get("player"),
                      "market_type": p.get("market_type"), "line": p.get("line"),
                      "kalshi_url": p.get("kalshi_url")}
                     for p in (game.get("props") or [])]
             cards = [m.to_dict() for m in match_markets(theses, refs)]
+            self._record_theses(cards)
             return thesis_card_embed(game, cards)
         except Exception:  # noqa: BLE001 — delivery is best-effort
             log.exception("mlb: thesis card build failed for game %s",
                           game.get("game_pk"))
             return None
+
+    def _thesis_reliability(self, market_type: str, side: str):
+        """A thesis type's settled win-rate for the generator's conviction tilt,
+        or None when the store isn't wired."""
+        repo = getattr(self.memory, "mlb_thesis", None)
+        return repo.type_reliability(market_type, side) if repo else None
+
+    def _record_theses(self, cards: list[dict]) -> None:
+        """Persist each delivered thesis to the ledger (pending outcome), stamped
+        with the CT date. Idempotent per game+player+type — re-delivery is a
+        no-op. Best-effort; recording never blocks the card."""
+        repo = getattr(self.memory, "mlb_thesis", None)
+        if repo is None:
+            return
+        from core.timefmt import now_utc, to_central
+        date_ct = to_central(now_utc()).date().isoformat()
+        for card in cards:
+            try:
+                repo.record({**card, "date_ct": date_ct})
+            except Exception:  # noqa: BLE001 — one bad row ≠ skip the rest
+                log.exception("mlb: thesis ledger record failed")
+
+    def settle_due_theses(self, now: float) -> int:
+        """Per-scan housekeeping: settle delivered theses whose game has finaled,
+        reading each subject's actual box-score line. Returns the count settled.
+        Best-effort — never raises (the orchestrator treats a throw as 0)."""
+        if self.memory is None:
+            return 0
+        try:
+            from niches.mlb.thesis_settlement import settle_due_theses
+            ctx = self._build_context()
+            slate = ctx.get("mlb_slate")
+            if slate is None:
+                return 0
+            return settle_due_theses(self.memory, slate, ctx)
+        except Exception:  # noqa: BLE001 — settlement is best-effort
+            log.exception("mlb: settle_due_theses failed")
+            return 0
 
     # ---------------------------------------------------- data richness
     def _subject_covered(self, subject) -> bool:

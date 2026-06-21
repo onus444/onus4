@@ -48,8 +48,8 @@ from store.repos import (
     AIResearchCacheRepo, ApiCreditRepo, AuditRepo, CalibrationRepo,
     CapabilitiesRepo, DataRequestsRepo, DecisionsRepo, LearningsRepo,
     MarketsRepo, MemoryMaintenanceRepo, MLBMatchupRepo, MLBPlayerRepo,
-    MLBTickerPatternRepo, PlayerHandleRepo, SeriesRepo, StartupRepo,
-    SuggestionsRepo, SystemRepo, TitledTuesdayRepo, WebSearchRepo,
+    MLBThesisRepo, MLBTickerPatternRepo, PlayerHandleRepo, SeriesRepo,
+    StartupRepo, SuggestionsRepo, SystemRepo, TitledTuesdayRepo, WebSearchRepo,
 )
 from store.subject_ratings import SubjectRatingStore
 
@@ -77,6 +77,7 @@ class MarketMemory:
         self.mlb_players = MLBPlayerRepo(self._db)
         self.mlb_ticker_patterns = MLBTickerPatternRepo(self._db)
         self.mlb_matchup = MLBMatchupRepo(self._db)
+        self.mlb_thesis = MLBThesisRepo(self._db)
         self.api_credits = ApiCreditRepo(self._db)
         self.titled_tuesday = TitledTuesdayRepo(self._db)
         self.ai_cache = AIResearchCacheRepo(self._db)

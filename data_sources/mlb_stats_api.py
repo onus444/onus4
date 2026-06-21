@@ -175,6 +175,45 @@ def _team_lineup_side(side: dict) -> dict:
     return {"batting_order": order, "pitcher_id": pitcher_id}
 
 
+def _parse_player_box(raw: dict, player_id: int) -> Optional[dict]:
+    """One player's batting + pitching line from a box score, found on either
+    side. Computes total bases from the hit breakdown when the feed omits it.
+    None when the player isn't in the box score."""
+    if not isinstance(raw, dict) or not player_id:
+        return None
+    # livefeed nests under liveData.boxscore; boxscore_data is flat home/away.
+    box = (raw.get("liveData") or {}).get("boxscore") or raw \
+        if "liveData" in raw else raw
+    key = f"ID{int(player_id)}"
+    for side_name in ("home", "away"):
+        side = box.get(side_name) or box.get("teams", {}).get(side_name) or {}
+        player = (side.get("players") or {}).get(key)
+        if not player:
+            continue
+        stats = player.get("stats") or {}
+        bat = stats.get("batting") or {}
+        pit = stats.get("pitching") or {}
+        return {"batting": _batting_line(bat),
+                "pitching": {"strikeOuts": _to_int(pit.get("strikeOuts"))}}
+    return None
+
+
+def _batting_line(bat: dict) -> dict:
+    """The settled batting stats, with total bases computed from the hit
+    breakdown (1B+2·2B+3·3B+4·HR) when the feed doesn't report it directly."""
+    hr = _to_int(bat.get("homeRuns"))
+    hits = _to_int(bat.get("hits"))
+    tb = _to_int(bat.get("totalBases"))
+    if tb is None and hits is not None:
+        doubles = _to_int(bat.get("doubles")) or 0
+        triples = _to_int(bat.get("triples")) or 0
+        # hits already counts each XBH once; add the extra bases beyond the first.
+        tb = hits + doubles + 2 * triples + 3 * (hr or 0)
+    return {"homeRuns": hr, "hits": hits, "totalBases": tb,
+            "rbi": _to_int(bat.get("rbi")), "runs": _to_int(bat.get("runs")),
+            "strikeOuts": _to_int(bat.get("strikeOuts"))}
+
+
 def _parse_live_state(raw: dict, game_pk: int) -> Optional[dict]:
     """Extract live in-game state from a full game-feed payload, or None.
 
@@ -727,6 +766,28 @@ class MLBStatsAPISource(DataSource):
             return parsed
 
         return self._cached(("lineup", int(game_pk)), _produce, ttl)
+
+    def get_player_game_stats(self, game_pk: int, player_id: int
+                              ) -> Optional[dict]:
+        """One player's ACTUAL line in a (final) game: ``{"batting": {homeRuns,
+        hits, totalBases, rbi, runs, strikeOuts}, "pitching": {strikeOuts}}``.
+        None when the game/player isn't in the box score. This is what settles a
+        delivered thesis against reality. Cached long — a final box score is
+        immutable."""
+        if not game_pk or not player_id or statsapi is None:
+            return None
+        ttl = cfg_get(self.config, "mlb_boxscore_cache_seconds", 1800)
+
+        def _produce() -> Optional[dict]:
+            try:
+                raw = statsapi.boxscore_data(int(game_pk))
+            except Exception as exc:  # noqa: BLE001
+                log.info("mlb: boxscore_data(%s) failed: %s", game_pk, exc)
+                return None
+            return _parse_player_box(raw, int(player_id))
+
+        return self._cached(("player_box", int(game_pk), int(player_id)),
+                            _produce, ttl)
 
     def get_game_live_state(self, game_pk: int) -> Optional[dict]:
         """Live in-game state for a game, or None when it isn't live / available.

@@ -84,12 +84,24 @@ class Thesis:
                 f"{self.baseline:.0%} (edge {self.edge:+.0%})")
 
 
+# Shrinkage for the learned reliability tilt: with K=10, a thesis type needs ~10
+# settled games before its win-rate meaningfully moves conviction (mirrors the
+# matchup-history philosophy — never overreact to a tiny sample).
+_RELIABILITY_K = 10.0
+
+
 # ---------------------------------------------------------------------- public
 def generate_theses(game_book: GameBook, models: dict, context: dict,
-                    specs: tuple[ThesisSpec, ...] = DEFAULT_SPECS) -> list[Thesis]:
+                    specs: tuple[ThesisSpec, ...] = DEFAULT_SPECS,
+                    reliability_fn=None) -> list[Thesis]:
     """Ranked theses (strongest conviction first) for one game. ``models`` maps
-    market_type -> model instance (the niche's ``self.models``). Best-effort: a
-    model that abstains or raises simply yields no thesis for that candidate."""
+    market_type -> model instance (the niche's ``self.models``).
+
+    ``reliability_fn(market_type, side) -> {games, win_rate}`` is optional: when
+    given, each thesis's conviction is tilted toward the proven win-rate of its
+    type (shrunk by sample size), so types that actually win rank higher and
+    types that don't fade — v1 baselines self-correcting from real outcomes.
+    Best-effort: a model that abstains or raises yields no thesis."""
     out: list[Thesis] = []
     for spec in specs:
         model = models.get(spec.market_type)
@@ -99,8 +111,28 @@ def generate_theses(game_book: GameBook, models: dict, context: dict,
             out.extend(_pitcher_theses(spec, model, game_book, context))
         else:
             out.extend(_batter_theses(spec, model, game_book, context))
+    if reliability_fn is not None:
+        for t in out:
+            t.conviction = round(t.conviction
+                                 * _reliability_mult(reliability_fn, t), 4)
     out.sort(key=lambda t: t.conviction, reverse=True)
     return out
+
+
+def _reliability_mult(reliability_fn, thesis: Thesis) -> float:
+    """A conviction multiplier in [0.5, 1.5] from a thesis type's settled
+    win-rate, shrunk toward 1.0 (neutral) until the sample is meaningful. A 70%
+    type lifts conviction, a 30% type shrinks it, an unproven type is unchanged."""
+    try:
+        rel = reliability_fn(thesis.market_type, thesis.side) or {}
+    except Exception:  # noqa: BLE001 — learning tilt is best-effort
+        return 1.0
+    games = rel.get("games") or 0
+    win_rate = rel.get("win_rate")
+    if not games or win_rate is None:
+        return 1.0
+    weight = games / (games + _RELIABILITY_K)
+    return max(0.5, min(1.5, 1.0 + weight * (float(win_rate) - 0.5)))
 
 
 # ------------------------------------------------------------------ pitchers

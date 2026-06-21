@@ -1,0 +1,100 @@
+"""Delivered MLB prop theses + their settled outcomes — the durable store behind
+thesis-type self-learning.
+
+One bounded context: every venue-agnostic thesis the system delivers is recorded
+once (``record``); after its game finals a settlement pass stamps the real
+outcome (``settle``); and the generator reads back how a thesis TYPE has fared
+(``type_reliability`` / ``type_winrates``) to temper its conviction.
+
+The repo holds NO baseball logic and NO win/loss evaluation (that's
+``niches/mlb/thesis_outcomes.py``) — just SQL. Callers pass already-decided
+values so the store stays niche-agnostic.
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from store.db import now_iso
+
+
+class MLBThesisRepo:
+    def __init__(self, db) -> None:
+        self._db = db
+
+    # -------------------------------------------------------------- writes
+    def record(self, thesis: dict) -> None:
+        """Persist one delivered thesis (pending outcome). Idempotent per
+        (game_pk, player, market_type) — re-delivering the same game's thesis
+        never double-counts. Requires ``player``, ``market_type``, ``side``."""
+        if not (thesis.get("player") and thesis.get("market_type")
+                and thesis.get("side")):
+            return
+        self._db.execute(
+            "INSERT OR IGNORE INTO mlb_thesis_ledger "
+            "(game_pk, player, player_id, market_type, line, threshold_mode, "
+            "side, model_prob, baseline, conviction, date_ct, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (thesis.get("game_pk"), thesis.get("player"), thesis.get("player_id"),
+             thesis.get("market_type"), thesis.get("line"),
+             thesis.get("threshold_mode"), thesis.get("side"),
+             thesis.get("model_prob"), thesis.get("baseline"),
+             thesis.get("conviction"), thesis.get("date_ct"), now_iso()))
+
+    def settle(self, thesis_id: int, outcome_won: bool,
+               actual_value: Optional[float]) -> None:
+        """Stamp a thesis's real outcome (1 = the lean was right). No-op if already
+        settled (only rows with NULL outcome are touched)."""
+        self._db.execute(
+            "UPDATE mlb_thesis_ledger SET outcome=?, actual_value=?, settled_at=? "
+            "WHERE id=? AND outcome IS NULL",
+            (1 if outcome_won else 0, actual_value, now_iso(), int(thesis_id)))
+
+    # --------------------------------------------------------------- reads
+    def pending_game_pks(self, limit: int = 200) -> list[int]:
+        """Distinct game_pks that still have unsettled theses — the caller decides
+        which of those games are final before settling them."""
+        rows = self._db.query(
+            "SELECT DISTINCT game_pk FROM mlb_thesis_ledger "
+            "WHERE outcome IS NULL AND game_pk IS NOT NULL LIMIT ?",
+            (int(max(1, limit)),))
+        return [int(r["game_pk"]) for r in rows]
+
+    def pending_for_game(self, game_pk: int) -> list[dict]:
+        """Unsettled theses for one game (ready to settle once it's final)."""
+        if game_pk is None:
+            return []
+        rows = self._db.query(
+            "SELECT * FROM mlb_thesis_ledger WHERE game_pk=? AND outcome IS NULL",
+            (int(game_pk),))
+        return [dict(r) for r in rows]
+
+    def type_reliability(self, market_type: str, side: str) -> dict:
+        """``{games, wins, win_rate}`` for a (market_type, side) bucket over
+        settled theses. ``win_rate`` is None until the bucket has any games — the
+        generator treats an unproven type as neutral."""
+        rows = self._db.query(
+            "SELECT COUNT(*) AS games, COALESCE(SUM(outcome),0) AS wins "
+            "FROM mlb_thesis_ledger WHERE market_type=? AND side=? "
+            "AND outcome IS NOT NULL", (market_type, side))
+        games = int(rows[0]["games"]) if rows else 0
+        wins = int(rows[0]["wins"]) if rows else 0
+        return {"games": games, "wins": wins,
+                "win_rate": (wins / games) if games else None}
+
+    def type_winrates(self, min_games: int = 1) -> list[dict]:
+        """Per-(market_type, side) settled win-rates, most-played first — for the
+        auditor and the dashboard 'which angles actually win' panel."""
+        rows = self._db.query(
+            "SELECT market_type, side, COUNT(*) AS games, "
+            "COALESCE(SUM(outcome),0) AS wins FROM mlb_thesis_ledger "
+            "WHERE outcome IS NOT NULL GROUP BY market_type, side "
+            "HAVING games >= ? ORDER BY games DESC", (int(max(1, min_games)),))
+        out = []
+        for r in rows:
+            games = int(r["games"])
+            wins = int(r["wins"])
+            out.append({"market_type": r["market_type"], "side": r["side"],
+                        "games": games, "wins": wins,
+                        "win_rate": wins / games if games else None})
+        return out

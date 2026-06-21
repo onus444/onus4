@@ -945,6 +945,8 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
         self._emit_niche_notifications()
         # Game-time re-prices (e.g. MLB lineup/weather/umpire signal changes).
         self._emit_niche_repredictions()
+        # Settle delivered theses whose game has finaled (self-learning feedback).
+        self._settle_niche_theses()
         # Back to rest between cycles — the activity dashboard reads this as
         # "idle" with the interval so it can show "next scan in Xm".
         self._set_phase("idle", {"interval_seconds": cfg_get(
@@ -994,6 +996,20 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
                     self._repredict_market(market_id)
                 except Exception:  # noqa: BLE001
                     log.exception("repredict: failed for %s", market_id)
+
+    def _settle_niche_theses(self) -> None:
+        """Pump each niche's thesis-outcome settlement (optional hook). The
+        orchestrator is a dumb pump; a niche without ``settle_due_theses`` is
+        skipped. Best-effort per niche — never blocks the scan."""
+        now = time.time()
+        for name, niche in self.niches.items():
+            settle = getattr(niche, "settle_due_theses", None)
+            if settle is None:
+                continue
+            try:
+                settle(now)
+            except Exception:  # noqa: BLE001 — settlement is best-effort
+                log.exception("thesis settle: failed for %s", name)
 
     # ------------------------------------------------------------- loop
     def run_forever(self) -> None:

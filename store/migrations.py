@@ -941,11 +941,51 @@ def _mem_028_mlb_matchup_history(conn: sqlite3.Connection) -> None:
     """)
 
 
+@MEMORY.register(29, "mlb_thesis_ledger")
+def _mem_029_mlb_thesis_ledger(conn: sqlite3.Connection) -> None:
+    """Delivered venue-agnostic prop theses + their settled outcomes — the durable
+    'which thesis TYPES actually win' store that lets the thesis generator learn.
+
+    Every thesis the system delivers (a data-backed BACK/FADE lean on a standard
+    prop) is recorded once here. After its game finals, a settlement pass reads the
+    player's actual game stat and stamps ``outcome`` (1 = the thesis was right,
+    0 = wrong). The generator reads the per-(market_type, side) win-rate back and
+    shrinks each thesis's conviction toward its type's proven reliability — so v1
+    baselines self-correct from real results rather than misleading forever.
+
+    One row per (game_pk, player, market_type) — a thesis is delivered once per
+    game. MLB-only by design (no niche column)."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS mlb_thesis_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            game_pk INTEGER,
+            player TEXT NOT NULL,
+            player_id INTEGER,
+            market_type TEXT NOT NULL,
+            line REAL,
+            threshold_mode TEXT,
+            side TEXT NOT NULL,
+            model_prob REAL,
+            baseline REAL,
+            conviction REAL,
+            date_ct TEXT,
+            created_at TEXT,
+            outcome INTEGER,
+            actual_value REAL,
+            settled_at TEXT,
+            UNIQUE (game_pk, player, market_type)
+        );
+        CREATE INDEX IF NOT EXISTS idx_mlb_thesis_pending
+            ON mlb_thesis_ledger (outcome, game_pk);
+        CREATE INDEX IF NOT EXISTS idx_mlb_thesis_type
+            ON mlb_thesis_ledger (market_type, side, outcome);
+    """)
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================
 LEDGER = Migrations("ledger")
-
 
 @LEDGER.register(1, "initial_schema")
 def _led_001_initial(conn: sqlite3.Connection) -> None:
