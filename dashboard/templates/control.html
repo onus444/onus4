@@ -30,6 +30,11 @@
     </div>
     {{ cmd_button('Pause orchestrator', 'pause_orchestrator', 'btn btn-danger') }}
     {{ cmd_button('Resume', 'resume_orchestrator', 'btn btn-good') }}
+    <div class="muted-note" style="margin:.8rem 0 .4rem;">
+      The self-improvement audit runs automatically once nightly. Run it now to
+      audit after the last game, then shut down without waiting.
+    </div>
+    {{ cmd_button('Run audit now', 'run_audit_now', 'btn') }}
   </div>
 
   {# ---- LLM budget ---- #}

@@ -462,7 +462,13 @@ class GlobalConfig:
         # frequency tunes the system fast and clears upgrades; once the system is
         # good it "objectively won't have much to say" and the cadence can drop.
         self.audit_enabled = True
-        self.audit_interval_seconds = 14400   # every 4 hours (AI-driven; was 1h)
+        # The auditor uses AI, so it runs ONCE per day, late at night CT — after
+        # the day's games have settled, when there are real outcomes to learn
+        # from (an audit at 1 AM before any game has nothing to chew on). It never
+        # runs at startup. An operator can also trigger it on demand from the
+        # dashboard ("Run audit now") to audit after the last game and shut down
+        # without waiting for the nightly run.
+        self.audit_daily_run_hour_ct = 23     # 11 PM Central
         self.audit_per_niche_n = 5
         # The auditor has its OWN LLM budget (a separate LLMBudget instance) so it
         # can't starve the prediction loop and vice-versa.
@@ -508,8 +514,13 @@ class GlobalConfig:
         # the dashboard. Any step can be disabled independently.
         self.startup_ritual_enabled = True
         self.startup_data_source_health_check_enabled = True
-        self.startup_force_decisions = True
-        self.startup_audit_prime = True
+        # Startup is a cheap wake-up: census + data-source health + settlement
+        # reconciliation only. It does NOT force a decision (predict + AI) on
+        # every followed prop, and it does NOT prime the auditor — both spent AI
+        # at boot (1 AM) on games hours away. Decisions are made per game in its
+        # ~60-min window; the audit runs nightly / on demand.
+        self.startup_force_decisions = False
+        self.startup_audit_prime = False
         self.startup_max_duration_seconds = 180   # cap; partial result if hit
         # Reconcile resolved markets before committing startup decisions so we
         # never price a market that settled while the bot was offline.

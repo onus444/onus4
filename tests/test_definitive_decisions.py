@@ -21,6 +21,9 @@ def memory(tmp_path):
 def config():
     cfg = GlobalConfig()
     cfg.ai_enabled = False
+    # Step 4 is OFF by default in production now (startup is a cheap wake-up);
+    # this suite unit-tests the step's mechanics, so enable it here.
+    cfg.startup_force_decisions = True
     return cfg
 
 

@@ -241,6 +241,9 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
         # establishes the baseline (so the first summary fires at the next
         # midnight-CT rollover, not immediately on startup).
         self._last_daily_summary_date: str | None = None
+        # CT date the auditor last ran (nightly or on-demand) — so the nightly
+        # check fires at most once per day and a manual run suppresses that night.
+        self._last_audit_date: str | None = None
         # Sprint 8: soft pause + per-niche disable, both driven by dashboard
         # commands. Graceful — the scheduler keeps running; scans just no-op.
         self._paused = False
@@ -1026,11 +1029,12 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
         # Daily following-status digest (system channel).
         scheduler.every(24 * 3600, self._emit_following_status,
                         name="following_status", run_immediately=False)
-        # Sprint 9: the self-improvement audit cycle, once per hour by default.
-        # Read-only relative to the prediction pipeline; surfaces suggestions to
-        # the dashboard's /improvements queue.
-        scheduler.every(cfg_get(self.config, "audit_interval_seconds", 3600),
-                        self._run_audit, name="audit", run_immediately=False)
+        # Sprint 9: the self-improvement audit cycle. AI-driven, so it runs ONCE
+        # per day, late at night CT (after games settle) — never at startup. The
+        # check is cheap and frequent; it only fires on the nightly CT-hour
+        # rollover. An operator can also trigger it on demand from the dashboard.
+        scheduler.every(300, self._maybe_run_daily_audit,
+                        name="audit", run_immediately=False)
         mode = "LIVE" if self.venue.is_live() else "PAPER"
         log.info("onus4 starting: venue=%s mode=%s niches=%s interval=%ss",
                  self.venue.name, mode, list(self.niches), interval)
@@ -1144,6 +1148,37 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
             log.exception("audit cycle failed")
         finally:
             self._set_phase("idle")
+
+    def _maybe_run_daily_audit(self) -> None:
+        """Fire the audit once per CT day, at/after the configured night hour.
+        Checked frequently and cheaply; the CT-date guard means it runs at most
+        once per day and a manual ('Run audit now') run that stamps today's date
+        suppresses that night's automatic run. Mirrors the daily-summary trigger
+        so the boundary tracks CST/CDT automatically."""
+        if self._paused or not cfg_get(self.config, "audit_enabled", True):
+            return
+        from core.timefmt import now_utc, to_central
+        local = to_central(now_utc())
+        today = local.date().isoformat()
+        if today == self._last_audit_date:
+            return
+        run_hour = int(cfg_get(self.config, "audit_daily_run_hour_ct", 23))
+        if local.hour < run_hour:
+            return
+        self._last_audit_date = today
+        self._run_audit()
+
+    def trigger_audit_now(self) -> None:
+        """Run the audit immediately, off the scheduler thread, so a long
+        AI-driven cycle never blocks the command poller. Stamps today's CT date
+        so the nightly run won't fire again the same day. Used by the dashboard
+        'Run audit now' button (so the operator can audit after the last game and
+        shut down without waiting for the nightly run)."""
+        import threading
+        from core.timefmt import now_utc, to_central
+        self._last_audit_date = to_central(now_utc()).date().isoformat()
+        threading.Thread(target=self._run_audit, name="audit-on-demand",
+                         daemon=True).start()
 
     # ============================================ startup ritual (Sprint 11)
     # The deliberate, observable five-step wake-up sequence. The orchestrator is

@@ -29,6 +29,10 @@ def config():
     cfg.ai_enabled = False
     cfg.enabled_niches = ["chess", "cs2", "mlb"]
     cfg.enable_chess = True
+    # These steps are OFF by default in production (startup is a cheap wake-up),
+    # but this suite exercises their mechanics, so enable them here.
+    cfg.startup_force_decisions = True
+    cfg.startup_audit_prime = True
     return cfg
 
 

@@ -43,6 +43,26 @@ def test_pause_resume_and_breaker(orch):
     apply_dashboard_command(orch, "reset_circuit_breaker", {})  # no raise
 
 
+def test_run_audit_now_triggers_and_suppresses_nightly(orch, monkeypatch):
+    import threading
+
+    ran = threading.Event()
+    monkeypatch.setattr(orch, "_run_audit", ran.set)
+    orch._last_audit_date = None
+
+    msg = apply_dashboard_command(orch, "run_audit_now", {})
+    assert "audit" in msg.lower()
+    # The date is stamped synchronously so tonight's automatic run is suppressed.
+    assert orch._last_audit_date is not None
+    # The audit itself runs off-thread.
+    assert ran.wait(timeout=2.0)
+
+
+def test_run_audit_now_is_a_known_command(orch):
+    from core.dashboard_commands import COMMAND_HANDLERS
+    assert "run_audit_now" in COMMAND_HANDLERS
+
+
 def test_reevaluate_unknown_market_raises(orch):
     with pytest.raises(DashboardCommandError):
         apply_dashboard_command(orch, "reevaluate_market",

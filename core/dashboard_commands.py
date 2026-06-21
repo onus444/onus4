@@ -128,6 +128,14 @@ def _resume_orchestrator(orch, params: dict) -> str:
     return "orchestrator resumed"
 
 
+def _run_audit_now(orch, params: dict) -> str:
+    """Trigger the self-improvement audit immediately (off the scheduler thread).
+    Lets the operator audit after the last game and shut down without waiting for
+    the nightly run."""
+    orch.trigger_audit_now()
+    return "audit started (runs in the background; suppresses tonight's auto-run)"
+
+
 def _rerun_bootstrap(orch, params: dict) -> str:
     niche = _known_niche(orch, params)
     capability = str(_require(params, "capability"))
@@ -257,6 +265,7 @@ COMMAND_HANDLERS = {
     "reevaluate_followed": _reevaluate_followed,
     "pause_orchestrator": _pause_orchestrator,
     "resume_orchestrator": _resume_orchestrator,
+    "run_audit_now": _run_audit_now,
     "rerun_bootstrap": _rerun_bootstrap,
     "reset_circuit_breaker": _reset_circuit_breaker,
     "reset_niche_memory": _reset_niche_memory,

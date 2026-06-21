@@ -128,14 +128,15 @@ class MLBNiche(Niche):
         return mid.startswith("KXMLB") or any(k in text for k in keywords)
 
     def should_standalone_price(self, market: Market) -> bool:
-        """Refuse a from-scratch AI price when the market type didn't parse to a
-        registered model. An MLB game the ticker parser couldn't classify has no
-        subject/market_type to attach a probability to; pricing it anyway is
-        exactly the unattributable ``final_prob`` the auditor flags. A parseable
-        head-to-head/over-under with merely-missing data is still eligible."""
-        meta = self._market_metadata(market)
-        market_type = meta.get("market_type") or "unknown"
-        return _TYPE_TO_MODEL.get(market_type) is not None
+        """MLB never prices a market from scratch with the AI. Every MLB price
+        must be a data-backed quant baseline (season rates, lineup, matchup); the
+        AI's job is to sanity-check and explain that baseline, never to invent a
+        probability. So when the quant abstains — no resolved player, a game not
+        yet in its pregame window, or missing data — the right move is to SKIP,
+        not to burn a from-scratch AI research pass. Returning False here is what
+        stops the overnight/standalone call burn on the day's not-yet-actionable
+        props: an abstention means 'nothing to do here yet', not 'ask the AI'."""
+        return False
 
     def coherence_group(self, market: Market) -> Optional[str]:
         """Player props are independent single-player markets, not complementary

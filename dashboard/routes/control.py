@@ -28,6 +28,7 @@ _PARAM_KEYS = {
     "reevaluate_followed": ("niche",),
     "pause_orchestrator": (),
     "resume_orchestrator": (),
+    "run_audit_now": (),
     "rerun_bootstrap": ("niche", "capability", "weeks"),
     "reset_circuit_breaker": (),
     "reset_niche_memory": ("niche", "scope"),
