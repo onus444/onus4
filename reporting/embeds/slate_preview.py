@@ -12,16 +12,21 @@ the niche). No data access, no niche imports.
 from __future__ import annotations
 
 from core.timefmt import iso_to_epoch
-from reporting.embeds.style import INFO, make_embed, rel_time
+from reporting.embeds.style import INFO, clock_time, make_embed
 
 
 def _game_line(game: dict) -> str:
-    """One scheduled game as a single line: matchup and first-pitch (relative)."""
+    """One scheduled game: matchup, first-pitch in Central wall-clock time, and
+    the probable-pitcher matchup when known — so the morning brief is enough to
+    plan the day around."""
     away = game.get("away_team") or "Away"
     home = game.get("home_team") or "Home"
     epoch = iso_to_epoch(game.get("game_datetime"))
-    when = rel_time(epoch) if epoch else "TBD"
-    return f"• **{away} @ {home}** — first pitch {when}"
+    line = f"• **{away} @ {home}** — first pitch {clock_time(epoch)}"
+    ap, hp = game.get("away_pitcher"), game.get("home_pitcher")
+    if ap or hp:
+        line += f"\n  SP: {ap or 'TBD'} vs {hp or 'TBD'}"
+    return line
 
 
 def slate_preview_embed(games: list[dict]) -> dict:

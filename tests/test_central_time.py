@@ -2,8 +2,19 @@
 
 from datetime import datetime, timezone
 
-from core.timefmt import (fmt_central, fmt_footer, fmt_relative, from_epoch,
-                          now_utc, to_central)
+from core.timefmt import (fmt_central, fmt_clock_central, fmt_footer,
+                          fmt_relative, from_epoch, now_utc, to_central)
+
+
+def test_fmt_clock_central_summer():
+    # 19:05 UTC on Jul 1 → 2:05 PM CDT (no leading zero on the hour).
+    s = fmt_clock_central(datetime(2026, 7, 1, 19, 5, 0, tzinfo=timezone.utc))
+    assert s == "2:05 PM CDT"
+
+
+def test_fmt_clock_central_winter():
+    s = fmt_clock_central(datetime(2026, 1, 1, 1, 5, 0, tzinfo=timezone.utc))
+    assert s == "7:05 PM CST"  # 01:05 UTC − 6h = prior day 19:05
 
 
 def test_summer_is_cdt():

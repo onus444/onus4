@@ -67,6 +67,11 @@ def build_live_board(slate, followed_markets, context,
             "away_id": g.get("away_id"),
             "venue": g.get("venue"),
             "game_datetime": g.get("game_datetime"),
+            # Probable starters for the day's brief (the morning slate card shows
+            # the pitching matchup so the operator can plan around it). Either may
+            # be missing before lineups firm up.
+            "home_pitcher": g.get("probable_pitcher_home"),
+            "away_pitcher": g.get("probable_pitcher_away"),
             "state": state,
             "props": [],
         }

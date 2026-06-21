@@ -21,6 +21,18 @@ def test_slate_preview_lists_games():
     assert "Today's slate — 2 game(s)" in embed["title"]
     assert "Cubs @ Pirates" in embed["description"]
     assert "Mets @ Phillies" in embed["description"]
+    # First-pitch times are shown in Central wall-clock time (the operator's zone).
+    desc = embed["description"]
+    assert "first pitch" in desc
+    assert ("CDT" in desc or "CST" in desc)
+
+
+def test_slate_preview_shows_pitching_matchup_when_known():
+    games = [{"away_team": "Yankees", "home_team": "Red Sox",
+              "game_datetime": _iso(2_000_000_000),
+              "away_pitcher": "Gerrit Cole", "home_pitcher": "Brayan Bello"}]
+    desc = slate_preview_embed(games)["description"]
+    assert "SP: Gerrit Cole vs Brayan Bello" in desc
 
 
 def test_slate_preview_handles_empty():

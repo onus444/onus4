@@ -60,6 +60,14 @@ def fmt_footer(dt: datetime) -> str:
     return local.strftime("%b %d %I:%M:%S %p %Z").replace(" 0", " ", 1)
 
 
+def fmt_clock_central(dt: datetime) -> str:
+    """Just the wall-clock time in Central: '7:05 PM CDT'. For today-only cards
+    (the daily slate brief) where the date is implied and only the first-pitch
+    time matters."""
+    local = to_central(dt)
+    return local.strftime("%I:%M %p %Z").lstrip("0")
+
+
 def fmt_relative(dt: datetime) -> str:
     """Central time plus a relative offset:
     'Jun 16 5:00 PM CDT (in 2d 18h)' / 'Jun 13 1:00 AM CDT (3h ago)'."""

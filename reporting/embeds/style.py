@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from core.timefmt import fmt_footer, fmt_relative, from_epoch, now_utc
+from core.timefmt import (fmt_clock_central, fmt_footer, fmt_relative,
+                          from_epoch, now_utc)
 
 # Embed colors (decimal RGB) — match discord_reporter.py.
 GOOD = 0x2ECC71
@@ -43,6 +44,13 @@ def rel_time(epoch) -> str:
     if not epoch:
         return "unknown"
     return fmt_relative(from_epoch(epoch))
+
+
+def clock_time(epoch) -> str:
+    """Central wall-clock time for a today-only card: '7:05 PM CDT'."""
+    if not epoch:
+        return "time TBD"
+    return fmt_clock_central(from_epoch(epoch))
 
 
 def pct(prob: float) -> str:
