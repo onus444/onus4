@@ -45,6 +45,26 @@
   </div>
   {% endif %}
 
+  {% if board.thesis_winrates %}
+  <div class="card" style="margin-bottom:1rem;">
+    <div class="section-title">📊 Which angles actually win
+      <span class="muted-note" style="font-weight:400;">— settled thesis win-rates by type</span></div>
+    <table class="data" style="width:100%; margin-top:.4rem;">
+      <thead><tr><th>Prop type</th><th>Lean</th><th data-num>Games</th><th data-num>Win rate</th></tr></thead>
+      <tbody>
+        {% for w in board.thesis_winrates %}
+        <tr>
+          <td>{{ w.market_type }}</td>
+          <td>{{ "BACK" if w.side == "YES" else "FADE" }}</td>
+          <td data-num>{{ w.games }}</td>
+          <td data-num>{% if w.win_rate is not none %}{{ (w.win_rate * 100) | round | int }}%{% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
   {% for g in board.games %}
   <div class="card mlb-game-card"
        style="margin-bottom:1rem;
@@ -70,6 +90,32 @@
       <ul class="mlb-bullet-list">
         {% for line in g.intel %}<li>{{ line }}</li>{% endfor %}
       </ul>
+    </div>
+    {% endif %}
+
+    {% if g.theses %}
+    <div class="mlb-thesis-block" style="margin-top:.75rem;">
+      <div class="kv-label" style="color:var(--edge, #9B59B6); margin-bottom:.35rem;">
+        Today's angles — data-backed, good on any book
+      </div>
+      {% for t in g.theses %}
+      <div class="mlb-prop-card" style="margin-bottom:.5rem; padding:.5rem .65rem;
+           border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+        <div style="font-weight:600;">{{ t.headline }}</div>
+        {% if t.summary_line %}<div class="muted-note" style="margin-top:.2rem; font-size:.85rem;">{{ t.summary_line }}</div>{% endif %}
+        {% if t.reasons %}
+        <ul class="mlb-bullet-list muted-note" style="margin-top:.25rem; font-size:.82rem;">
+          {% for r in t.reasons[:3] %}<li>{{ r }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+        {% if t.kalshi_url %}
+        <div style="margin-top:.3rem;">
+          <a class="link" href="{{ t.kalshi_url }}" target="_blank" rel="noopener noreferrer">Bet {{ t.side }} on Kalshi ↗</a>
+          {% if t.get('kalshi_same_line', True) is false %}<span class="muted-note"> (their line {{ t.kalshi_line }})</span>{% endif %}
+        </div>
+        {% endif %}
+      </div>
+      {% endfor %}
     </div>
     {% endif %}
 

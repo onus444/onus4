@@ -71,6 +71,40 @@ def test_live_page_renders_games_and_props(tmp_path):
     assert "Paul Skenes" in frag.text
 
 
+def test_live_page_renders_theses_and_winrates(tmp_path):
+    mem_path = str(tmp_path / "memory.sqlite")
+    mem = MarketMemory(mem_path)
+    try:
+        mem.system.set_system_state("mlb_live_board", {
+            "as_of": 1_000_000.0, "unmatched_props": [],
+            "games": [{
+                "game_pk": 1, "home_team": "Pirates", "away_team": "Cubs",
+                "state": "pregame", "game_datetime": "2026-06-20T23:05:00Z",
+                "theses": [{
+                    "headline": "FADE — Punchless Pete is very unlikely to homer",
+                    "side": "NO", "summary_line": "model 3% vs typical 11% (edge -8%)",
+                    "reasons": ["Pete: 0.2% HR/PA"], "market_type": "player_home_run",
+                    "kalshi_url": "http://k/hr", "kalshi_same_line": True},
+                ],
+            }],
+        })
+        mem.system.set_system_state("mlb_thesis_winrates", [
+            {"market_type": "player_home_run", "side": "NO", "games": 12,
+             "wins": 8, "win_rate": 8 / 12}])
+    finally:
+        mem.close()
+    cfg = DashboardConfig(memory_path=mem_path,
+                          ledger_path=str(tmp_path / "ledger.sqlite"))
+    r = TestClient(create_app(cfg)).get("/mlb/live")
+    assert r.status_code == 200
+    assert "Today's angles" in r.text
+    assert "FADE — Punchless Pete is very unlikely to homer" in r.text
+    assert "Bet NO on Kalshi" in r.text
+    # The "which angles win" panel shows the settled win-rate (67%).
+    assert "Which angles actually win" in r.text
+    assert "67%" in r.text
+
+
 def test_live_page_renders_best_bets_with_link_and_placement(tmp_path):
     board = {
         "as_of": 1_000_000.0,

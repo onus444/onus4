@@ -43,7 +43,7 @@ def improvements_index(request: Request,
         "suggestions": suggestions,
         "counts": imp.get_counts(c.memory_path),
         "last_audit": imp.get_last_audit(c.memory_path),
-        "audit_interval": _audit_interval(request),
+        "audit_schedule": _audit_schedule(request),
         "filters": {"status": status, "niche": niche, "category": category,
                     "severity": severity},
         "niches": ctx.niche_names(c),
@@ -135,12 +135,17 @@ async def bulk_update_improvements(request: Request):
                       {"result": result})
 
 
-def _audit_interval(request) -> int:
-    """The configured audit cadence (seconds), read from the orchestrator's
-    liveness snapshot when present, else the 1h default — for the countdown."""
+def _audit_schedule(request) -> dict:
+    """How the audit is scheduled, for the hero panel. The auditor now runs ONCE
+    nightly (after games settle) plus on demand — not on an interval — so the
+    page shows the nightly hour instead of a cadence countdown."""
     from dashboard.data import memory_reader as mem
     snap = mem.get_system_state(ctx.cfg(request).memory_path) or {}
     try:
-        return int(snap.get("audit_interval_seconds") or 3600)
+        hour = int(snap.get("audit_daily_run_hour_ct") or 23)
     except (TypeError, ValueError):
-        return 3600
+        hour = 23
+    label_h = hour - 12 if hour > 12 else (hour or 12)
+    suffix = "AM" if hour < 12 else "PM"
+    return {"label": f"nightly (~{label_h} {suffix} CT)",
+            "last_date": snap.get("last_audit_date")}

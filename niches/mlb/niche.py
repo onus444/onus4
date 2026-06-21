@@ -227,6 +227,8 @@ class MLBNiche(Niche):
     # and the persisted set of games already alerted (survives restarts).
     _LIVE_BOARD_KEY = "mlb_live_board"
     _ALERT_STATE_KEY = "mlb_game_alerts"
+    _GAME_THESES_KEY = "mlb_game_theses"        # delivered theses, keyed by pk
+    _THESIS_WINRATES_KEY = "mlb_thesis_winrates"  # settled per-type win-rates
 
     def due_notifications(self, now: float) -> list[dict]:
         """Once per scan: (1) publish today's live board (games + identified
@@ -321,6 +323,8 @@ class MLBNiche(Niche):
                     for p in (game.get("props") or [])]
             cards = [m.to_dict() for m in match_markets(theses, refs)]
             self._record_theses(cards)
+            self._cache_game_theses(game.get("game_pk") or game.get("game_id"),
+                                    cards)
             return thesis_card_embed(game, cards)
         except Exception:  # noqa: BLE001 — delivery is best-effort
             log.exception("mlb: thesis card build failed for game %s",
@@ -348,10 +352,27 @@ class MLBNiche(Niche):
             except Exception:  # noqa: BLE001 — one bad row ≠ skip the rest
                 log.exception("mlb: thesis ledger record failed")
 
+    def _cache_game_theses(self, game_pk, cards: list[dict]) -> None:
+        """Publish a game's delivered theses to system_state (keyed by pk) so the
+        dashboard live board can show them. Bounded to the most recent games."""
+        if game_pk is None:
+            return
+        try:
+            raw = self.memory.system.get_system_state(self._GAME_THESES_KEY)
+            store = dict(raw) if isinstance(raw, dict) else {}
+            store[str(int(game_pk))] = cards
+            if len(store) > 30:                       # keep it bounded
+                for stale in list(store.keys())[:-30]:
+                    store.pop(stale, None)
+            self.memory.system.set_system_state(self._GAME_THESES_KEY, store)
+        except Exception:  # noqa: BLE001 — dashboard cache is best-effort
+            log.exception("mlb: cache_game_theses failed")
+
     def settle_due_theses(self, now: float) -> int:
         """Per-scan housekeeping: settle delivered theses whose game has finaled,
-        reading each subject's actual box-score line. Returns the count settled.
-        Best-effort — never raises (the orchestrator treats a throw as 0)."""
+        reading each subject's actual box-score line, then republish the per-type
+        win-rates for the dashboard. Returns the count settled. Best-effort —
+        never raises (the orchestrator treats a throw as 0)."""
         if self.memory is None:
             return 0
         try:
@@ -360,10 +381,24 @@ class MLBNiche(Niche):
             slate = ctx.get("mlb_slate")
             if slate is None:
                 return 0
-            return settle_due_theses(self.memory, slate, ctx)
+            n = settle_due_theses(self.memory, slate, ctx)
+            self._publish_thesis_winrates()
+            return n
         except Exception:  # noqa: BLE001 — settlement is best-effort
             log.exception("mlb: settle_due_theses failed")
             return 0
+
+    def _publish_thesis_winrates(self) -> None:
+        """Snapshot the settled per-(type, side) win-rates to system_state for the
+        dashboard 'which angles actually win' panel."""
+        repo = getattr(self.memory, "mlb_thesis", None)
+        if repo is None:
+            return
+        try:
+            self.memory.system.set_system_state(
+                self._THESIS_WINRATES_KEY, repo.type_winrates())
+        except Exception:  # noqa: BLE001 — best-effort
+            log.exception("mlb: publish_thesis_winrates failed")
 
     # ---------------------------------------------------- data richness
     def _subject_covered(self, subject) -> bool:

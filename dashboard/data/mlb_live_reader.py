@@ -31,6 +31,10 @@ def get_live_board(memory_path: str, ledger_path: str | None = None) -> dict:
         _attach_prop_intel(games, unmatched, ledger_path)
     scan = _scan_status(memory_path)
     n_action = sum(len(g.get("actionable_props") or []) for g in games)
+    # Venue-agnostic theses (the product) ride on each game entry; the settled
+    # per-type win-rates ('which angles actually win') are published separately
+    # by the niche's settlement pass.
+    winrates = mem.get_system_state(memory_path, key="mlb_thesis_winrates") or []
     return {
         "as_of": board.get("as_of"),
         "games": games,
@@ -41,6 +45,8 @@ def get_live_board(memory_path: str, ledger_path: str | None = None) -> dict:
         "has_board": bool(board),
         "n_props": sum(len(g.get("props") or []) for g in games),
         "n_actionable": n_action,
+        "n_theses": sum(len(g.get("theses") or []) for g in games),
+        "thesis_winrates": winrates if isinstance(winrates, list) else [],
         "scan": scan,
     }
 

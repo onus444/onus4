@@ -105,10 +105,12 @@ class DashboardBridgeMixin:
             payload["paused"] = self._paused
             payload["disabled_niches"] = sorted(self._disabled_niches)
             payload["llm_budget"] = self.llm_budget.status()
-            # Sprint 9: surface the audit cadence + the auditor's own budget so
-            # the /improvements page can show a "next audit in Xm" countdown.
-            payload["audit_interval_seconds"] = cfg_get(
-                self.config, "audit_interval_seconds", 3600)
+            # Surface the audit schedule (now once-nightly, not an interval) +
+            # the auditor's own budget so /improvements shows when it next runs.
+            payload["audit_schedule"] = "nightly"
+            payload["audit_daily_run_hour_ct"] = cfg_get(
+                self.config, "audit_daily_run_hour_ct", 23)
+            payload["last_audit_date"] = getattr(self, "_last_audit_date", None)
             payload["audit_budget"] = self.audit_budget.status()
             payload["pulse_at"] = time.time()
             self.memory.set_system_state("dashboard_pulse", payload)

@@ -30,14 +30,11 @@
       {% else %}<span class="muted-note">no audit run yet</span>{% endif %}
     </span>
   </div>
-  {% if last_audit and last_audit.started_at %}
   <div class="hero-item">
-    <span class="kv-label">Next audit</span>
-    <span class="v" id="next-audit"
-          data-last="{{ last_audit.completed_at or last_audit.started_at }}"
-          data-interval="{{ audit_interval }}">~{{ (audit_interval // 60) }}m cadence</span>
+    <span class="kv-label">Schedule</span>
+    <span class="v">{{ audit_schedule.label }}{% if audit_schedule.last_date %}
+      <span class="muted-note">· last ran {{ audit_schedule.last_date }}</span>{% endif %}</span>
   </div>
-  {% endif %}
 </div>
 
 {# ---- Filters ---- #}
@@ -164,21 +161,5 @@
   document.addEventListener("change", function (e) {
     if (e.target && e.target.classList.contains("bulk-check")) onusBulkUpdate();
   });
-
-  // "Next audit in Xm" countdown from the last audit + cadence.
-  (function () {
-    var el = document.getElementById("next-audit");
-    if (!el) return;
-    function tick() {
-      var last = Date.parse(el.dataset.last);
-      var interval = parseInt(el.dataset.interval || "3600", 10) * 1000;
-      if (isNaN(last)) return;
-      var remaining = (last + interval) - Date.now();
-      if (remaining <= 0) { el.textContent = "due now"; return; }
-      var m = Math.floor(remaining / 60000), s = Math.floor((remaining % 60000) / 1000);
-      el.textContent = "in " + m + "m " + s + "s";
-    }
-    tick(); setInterval(tick, 1000);
-  })();
 </script>
 {% endblock %}

@@ -39,9 +39,9 @@ def test_existing_decisions_default_to_scheduled():
     # 13 niche_status, 19 — data sources consulted, 20 — bullet reasoning,
     # 21 — startup settlement step, 22 — subject_ratings, 23 — mlb_players,
     # 24 — mlb_players external ids, 25 — api_credit_usage, 26 — mlb batting,
-    # 27 — mlb_ticker_patterns, 28 — mlb_matchup_history).
+    # 27 — mlb_ticker_patterns, 28 — mlb_matchup_history, 29 — mlb_thesis_ledger).
     applied = MEMORY.ensure_schema(conn)
-    assert applied == 13
+    assert applied == 14
 
     cols = {r[1] for r in conn.execute("PRAGMA table_info(market_decisions)")}
     assert "origin" in cols

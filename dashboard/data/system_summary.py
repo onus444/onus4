@@ -315,10 +315,11 @@ def _configuration(snapshot: dict, startup: dict) -> list[str]:
     values the orchestrator publishes (audit cadence, web-search flag) rather
     than re-importing the config module."""
     census = _census_current(startup)
-    audit_interval = snapshot.get("audit_interval_seconds")
+    audit_hour = snapshot.get("audit_daily_run_hour_ct")
     web_on = census.get("web_search_enabled")
     body = [
-        f"audit_interval_seconds:     {audit_interval if audit_interval else '—'}",
+        f"audit_schedule:             nightly (hour {audit_hour} CT)"
+        if audit_hour is not None else "audit_schedule:             nightly",
         f"web_search_enabled:         {web_on}",
         f"mode:                       {snapshot.get('mode', 'PAPER')}",
         f"venue:                      {snapshot.get('venue', 'paper')}",

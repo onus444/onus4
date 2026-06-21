@@ -79,6 +79,7 @@ def build_live_board(slate, followed_markets, context,
 
     memory = context.get("memory") if context else None
     signals = _stored_signals(memory)
+    theses_by_pk = _stored_theses(memory)
     unmatched: list = []
     for m in followed_markets or []:
         meta = m.get("metadata") or {}
@@ -95,6 +96,8 @@ def build_live_board(slate, followed_markets, context,
     for pk in order:
         entry = games_by_pk[pk]
         entry["intel"] = game_intel_bullets(entry, context, signals)
+        # Venue-agnostic theses delivered for this game (the product), if any.
+        entry["theses"] = theses_by_pk.get(str(pk)) or []
         # Rank each game's props by soft-spot strength (model edge × conviction ×
         # confidence) so the strongest opportunities lead. ``actionable_props``
         # stays the actionable subset, now ordered best-first.
@@ -129,6 +132,18 @@ def _stored_signals(memory) -> dict:
         return {}
     try:
         raw = memory.system.get_system_state("mlb_game_signals") or {}
+    except Exception:  # noqa: BLE001
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _stored_theses(memory) -> dict:
+    """The delivered-theses cache (keyed by game_pk) the niche publishes, so the
+    board can show each game's venue-agnostic angles. Empty when none/unavailable."""
+    if memory is None:
+        return {}
+    try:
+        raw = memory.system.get_system_state("mlb_game_theses") or {}
     except Exception:  # noqa: BLE001
         return {}
     return raw if isinstance(raw, dict) else {}
