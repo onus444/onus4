@@ -41,10 +41,20 @@ def decision_summary(prediction) -> Optional[str]:
 def placement_instruction(direction: str, final_prob: Optional[float], market,
                           labels=None) -> Optional[str]:
     """Baby-terms: exactly how to place this bet on Kalshi, with the side and the
-    current price. None when the book has no quote to anchor the price on (we
-    never tell someone to buy at an unknown price)."""
-    price = _side_price(direction, market)
-    if price is None:
+    current price, read from the live market book. None when the book has no
+    quote to anchor the price on (we never tell someone to buy at an unknown
+    price)."""
+    return placement_sentence(direction, _side_price(direction, market), labels)
+
+
+def placement_sentence(direction: str, cost_prob: Optional[float],
+                       labels=None) -> Optional[str]:
+    """The placement wording from the cost (in [0,1]) of buying the chosen side.
+    The single home for how the instruction reads, so the Discord card (which has
+    the live book) and the dashboard (which has the market-implied price) phrase
+    it identically. None when there is no usable cost."""
+    cost = _num(cost_prob)
+    if cost is None:
         return None
     meaning = None
     if labels is not None:
@@ -53,7 +63,7 @@ def placement_instruction(direction: str, final_prob: Optional[float], market,
         except Exception:  # noqa: BLE001 — labels are best-effort
             meaning = None
     side = (f"{direction} (“{meaning}”)" if meaning else direction)
-    cents = max(1, min(99, round(price * 100)))
+    cents = max(1, min(99, round(cost * 100)))
     return (f"To place it: open this market on Kalshi, choose the {side} side, "
             f"and buy at about {cents}¢ per contract — each winning "
             f"contract pays out $1.")
@@ -69,6 +79,15 @@ def _side_price(direction: str, market) -> Optional[float]:
     if isinstance(yes_bid, (int, float)):
         return 1.0 - yes_bid
     return None
+
+
+def _num(value) -> Optional[float]:
+    """A finite float in [0,1] for a probability/cost input, else None."""
+    try:
+        p = float(value)
+    except (TypeError, ValueError):
+        return None
+    return p if 0.0 <= p <= 1.0 else None
 
 
 def _one_sentence(text: str) -> str:

@@ -69,3 +69,39 @@ def test_live_page_renders_games_and_props(tmp_path):
     frag = client.get("/mlb/live/board")
     assert frag.status_code == 200
     assert "Paul Skenes" in frag.text
+
+
+def test_live_page_renders_best_bets_with_link_and_placement(tmp_path):
+    board = {
+        "as_of": 1_000_000.0,
+        "games": [{
+            "game_pk": 1, "home_team": "Pirates", "away_team": "Cubs",
+            "venue": "PNC Park", "game_datetime": "2026-06-20T23:05:00Z",
+            "state": "pregame", "intel": [],
+            "actionable_props": [{
+                "market_id": "KXMLBSO-1", "player": "Paul Skenes",
+                "label": "Pitcher Strikeouts O/U", "line": 6.5, "direction": "YES",
+                "model_prob": 0.63, "net_edge": 0.21, "confidence": 0.7,
+                "actionable": True,
+                "summary": "Elite K arm vs a whiff-prone lineup.",
+                "placement": "To place it: open this market on Kalshi, choose the YES side, and buy at about 42¢ per contract — each winning contract pays out $1.",
+                "kalshi_url": "https://kalshi.com/markets/kxmlbks/e1"}],
+            "props": [],
+        }],
+        "unmatched_props": [],
+        "top_candidates": [{
+            "market_id": "KXMLBSO-1", "player": "Paul Skenes",
+            "label": "Pitcher Strikeouts O/U", "line": 6.5, "direction": "YES",
+            "model_prob": 0.63, "net_edge": 0.21, "confidence": 0.7,
+            "matched_game_pk": 1,
+            "summary": "Elite K arm vs a whiff-prone lineup.",
+            "placement": "To place it: open this market on Kalshi, choose the YES side, and buy at about 42¢ per contract — each winning contract pays out $1.",
+            "kalshi_url": "https://kalshi.com/markets/kxmlbks/e1"}],
+    }
+    client = _client(tmp_path, board=board)
+    r = client.get("/mlb/live")
+    assert r.status_code == 200
+    assert "Today's best bets" in r.text
+    assert "Bet on Kalshi" in r.text
+    assert "kalshi.com/markets/kxmlbks/e1" in r.text
+    assert "To place it:" in r.text

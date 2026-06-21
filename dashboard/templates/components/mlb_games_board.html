@@ -18,6 +18,33 @@
     {% if board.as_of %} · board updated {{ board.as_of | relative }}{% endif %}
   </div>
 
+  {% if board.top_candidates %}
+  <div class="card" style="margin-bottom:1rem; border-left:3px solid var(--edge, #9B59B6);">
+    <div class="section-title">🎯 Today's best bets <span class="muted-note" style="font-weight:400;">— ranked soft spots across the slate</span></div>
+    {% for p in board.top_candidates %}
+    <div class="mlb-prop-card" style="margin-top:.55rem; padding:.55rem .65rem;
+         border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+      <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:.4rem;">
+        <div style="font-weight:600;">
+          <span style="color:var(--good);">{{ p.direction or "?" }}</span>
+          · {{ p.player or "?" }} — {{ p.label }}{% if p.line is not none %} {{ p.line }}{% endif %}
+        </div>
+        <div class="muted-note">
+          {% if p.get('model_prob') is not none %}model {{ p.model_prob | pct }}{% endif %}
+          {% if p.get('net_edge') is not none %} · <span style="font-weight:600; color:{{ 'var(--good)' if p.net_edge > 0 else 'var(--warn)' }};">edge {{ "%+.1f"|format(p.net_edge * 100) }}%</span>{% endif %}
+        </div>
+      </div>
+      {% if p.summary %}<div class="reasoning-summary" style="margin-top:.35rem; font-size:.9rem;">{{ p.summary }}</div>{% endif %}
+      {% if p.placement %}<div class="muted-note" style="margin-top:.3rem; font-size:.85rem;">{{ p.placement }}</div>{% endif %}
+      <div style="margin-top:.4rem; display:flex; gap:.75rem; align-items:center;">
+        {% if p.kalshi_url %}<a class="link" href="{{ p.kalshi_url }}" target="_blank" rel="noopener noreferrer">Bet on Kalshi ↗</a>{% endif %}
+        <a class="link" href="/predictions/{{ p.market_id }}">full analysis →</a>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
   {% for g in board.games %}
   <div class="card mlb-game-card"
        style="margin-bottom:1rem;
@@ -75,17 +102,16 @@
         {% if p.summary %}
           <div class="reasoning-summary" style="margin-top:.35rem; font-size:.9rem;">{{ p.summary }}</div>
         {% endif %}
-        {% if p.key_points %}
-          <ul class="mlb-bullet-list" style="margin-top:.35rem; font-size:.88rem;">
-            {% for pt in p.key_points %}<li>{{ pt }}</li>{% endfor %}
-          </ul>
+        {% if p.placement %}
+          <div class="muted-note" style="margin-top:.3rem; font-size:.85rem;">{{ p.placement }}</div>
         {% endif %}
         {% if p.intel %}
           <ul class="mlb-bullet-list muted-note" style="margin-top:.3rem; font-size:.82rem;">
             {% for line in p.intel %}<li>{{ line }}</li>{% endfor %}
           </ul>
         {% endif %}
-        <div style="margin-top:.35rem;">
+        <div style="margin-top:.4rem; display:flex; gap:.75rem; align-items:center;">
+          {% if p.kalshi_url %}<a class="link" href="{{ p.kalshi_url }}" target="_blank" rel="noopener noreferrer">Bet on Kalshi ↗</a>{% endif %}
           <a class="link" href="/predictions/{{ p.market_id }}">full analysis →</a>
         </div>
       </div>

@@ -25,6 +25,7 @@ from niches.mlb.edge_display import compute_edge
 from niches.mlb.labels import PLAYER_PROP_TYPES, bet_type_label
 from niches.mlb.prop_game import resolve_prop_game
 from niches.mlb.slate import FINAL, LIVE, PREGAME, SCHEDULED
+from reporting.bet_instructions import placement_sentence
 from venues.kalshi_links import kalshi_market_url
 
 log = logging.getLogger(__name__)
@@ -187,4 +188,9 @@ def _prop_view(market: dict, meta: dict, memory) -> dict:
         view["edge_bps"] = int(round(float(prices["net_edge"]) * 10000))
     if actionable:
         view["opportunity"] = prop_opportunity_line(view)
+        # Baby-terms placement sentence from the market-implied price: YES costs
+        # ~implied, NO costs ~(1-implied). Same wording the Discord card uses.
+        if implied is not None:
+            cost = implied if dir_up == "YES" else (1.0 - float(implied))
+            view["placement"] = placement_sentence(direction, cost)
     return view

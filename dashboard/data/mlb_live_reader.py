@@ -26,6 +26,7 @@ def get_live_board(memory_path: str, ledger_path: str | None = None) -> dict:
     board = mem.get_system_state(memory_path, key=_BOARD_KEY) or {}
     games = board.get("games") or []
     unmatched = board.get("unmatched_props") or []
+    top = board.get("top_candidates") or []
     if ledger_path:
         _attach_prop_intel(games, unmatched, ledger_path)
     scan = _scan_status(memory_path)
@@ -34,6 +35,9 @@ def get_live_board(memory_path: str, ledger_path: str | None = None) -> dict:
         "as_of": board.get("as_of"),
         "games": games,
         "unmatched_props": unmatched,
+        # The ranked slate-wide shortlist — today's best soft spots. Same dict
+        # objects as the per-game props, so the intel attached above is shared.
+        "top_candidates": top,
         "has_board": bool(board),
         "n_props": sum(len(g.get("props") or []) for g in games),
         "n_actionable": n_action,
