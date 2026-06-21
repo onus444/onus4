@@ -1,0 +1,122 @@
+"""The venue-agnostic thesis generator: drive the existing prop models over
+standard lines for a game's resolved cast, and frame strong leans as theses.
+Players are deliberately extreme so the leans are deterministic (we assert
+direction + framing, never exact probabilities)."""
+
+from niches.mlb.game_book import build_game_book
+from niches.mlb.models.player_hits import MLBPlayerHitsModel
+from niches.mlb.models.player_home_run import MLBPlayerHomeRunModel
+from niches.mlb.models.player_total_bases import MLBPlayerTotalBasesModel
+from niches.mlb.models.pitcher_strikeouts import MLBPitcherStrikeoutsModel
+from niches.mlb.thesis import generate_theses
+from store.market_memory import MarketMemory
+
+
+class _FakeAPI:
+    def __init__(self):
+        self._ids = {"Ace Kelvin": 1, "Soft Tosser": 2,
+                     "Big Slugger": 3, "Punchless Pete": 4}
+        self._pitchers = {
+            1: {"K9": 14.0, "HR9": 0.8, "IP": 140, "games_started": 20},
+            2: {"K9": 5.0, "HR9": 1.5, "IP": 100, "games_started": 20},
+        }
+        self._batters = {
+            3: {"HR": 50, "H": 90, "PA": 300},   # huge power
+            4: {"HR": 1, "H": 80, "PA": 400},    # never homers
+        }
+        self._teams = {10: {"bat_k_pct": 0.225}, 20: {"bat_k_pct": 0.225}}
+        self._lineup = {
+            "confirmed": True,
+            "away": {"pitcher_id": 1, "batting_order": [
+                {"player_id": 3, "name": "Big Slugger", "order": 3}]},
+            "home": {"pitcher_id": 2, "batting_order": [
+                {"player_id": 4, "name": "Punchless Pete", "order": 6}]},
+        }
+
+    def get_player_id(self, name):
+        return self._ids.get(name)
+
+    def get_pitcher_season_stats(self, pid, season=None):
+        return self._pitchers.get(pid)
+
+    def get_batter_season_stats(self, pid, season=None):
+        return self._batters.get(pid)
+
+    def get_team_season_stats(self, tid, season=None):
+        return self._teams.get(tid)
+
+    def get_game_lineup(self, pk):
+        return self._lineup
+
+
+def _models():
+    return {"player_strikeouts": MLBPitcherStrikeoutsModel(),
+            "player_home_run": MLBPlayerHomeRunModel(),
+            "player_hits": MLBPlayerHitsModel(),
+            "player_total_bases": MLBPlayerTotalBasesModel()}
+
+
+def _theses():
+    mem = MarketMemory(":memory:")
+    ctx = {"memory": mem, "mlb_stats_api": _FakeAPI(), "pybaseball_source": None}
+    game = {"game_id": 99, "away_team": "Aways", "home_team": "Homes",
+            "away_id": 10, "home_id": 20, "venue": "Park",
+            "game_datetime": "2026-06-21T23:05:00Z",
+            "probable_pitcher_away": "Ace Kelvin",
+            "probable_pitcher_home": "Soft Tosser"}
+    try:
+        gb = build_game_book(game, ctx)
+        return generate_theses(gb, _models(), ctx)
+    finally:
+        mem.close()
+
+
+def _find(theses, market_type, player):
+    return next((t for t in theses if t.market_type == market_type
+                 and t.player == player), None)
+
+
+def test_dominant_pitcher_gets_a_back_strikeout_thesis():
+    t = _find(_theses(), "player_strikeouts", "Ace Kelvin")
+    assert t is not None
+    assert t.side == "YES"
+    assert t.headline.startswith("BACK")
+    assert t.model_prob > t.baseline
+    assert t.reasons                      # carries the model's data rationale
+
+
+def test_finesse_pitcher_gets_a_fade_strikeout_thesis():
+    t = _find(_theses(), "player_strikeouts", "Soft Tosser")
+    assert t is not None and t.side == "NO"
+    assert t.headline.startswith("FADE")
+
+
+def test_slugger_backed_and_punchless_faded_on_home_runs():
+    theses = _theses()
+    slugger = _find(theses, "player_home_run", "Big Slugger")
+    pete = _find(theses, "player_home_run", "Punchless Pete")
+    assert slugger is not None and slugger.side == "YES"
+    assert pete is not None and pete.side == "NO"
+    # The HR thesis names the opposing starter it was framed against.
+    assert slugger.opposing_pitcher == "Soft Tosser"
+
+
+def test_theses_ranked_by_conviction_desc():
+    theses = _theses()
+    convictions = [t.conviction for t in theses]
+    assert convictions == sorted(convictions, reverse=True)
+    assert len(theses) >= 4
+
+
+def test_no_thesis_when_models_missing():
+    # An empty model registry yields no theses (nothing to drive), no crash.
+    mem = MarketMemory(":memory:")
+    ctx = {"memory": mem, "mlb_stats_api": _FakeAPI(), "pybaseball_source": None}
+    try:
+        gb = build_game_book(
+            {"game_id": 1, "away_id": 10, "home_id": 20,
+             "probable_pitcher_away": "Ace Kelvin",
+             "probable_pitcher_home": "Soft Tosser"}, ctx)
+        assert generate_theses(gb, {}, ctx) == []
+    finally:
+        mem.close()

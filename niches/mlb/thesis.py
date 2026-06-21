@@ -1,0 +1,212 @@
+"""Venue-agnostic prop theses from a game's resolved substrate.
+
+Single responsibility: given a GameBook (the game's resolved cast + season form),
+drive the EXISTING prop models over a small set of standard prop lines for every
+key player, and frame each strong lean as a data-backed, typed ``Thesis`` —
+independent of whether any sportsbook lists that exact prop. The thesis is the
+product: a plain case for how a player's prop is likely to land, with the numbers
+behind it, usable on any book.
+
+It owns no prop math (the models own that, and the generator reuses them with
+zero duplication) and no Kalshi/market concepts (the market matcher attaches a
+venue as a bonus). It only enumerates candidates from the substrate, drives the
+models, measures each result against the typical line for that prop type, and
+ranks the convincing ones.
+
+The per-type ``baseline`` (the typical YES/over probability for a standard prop)
+and ``min_edge`` gate are deliberate v1 references; the thesis-type outcome ledger
+calibrates which thesis types actually win over time, so imperfect baselines
+self-correct rather than mislead.
+"""
+
+from __future__ import annotations
+
+import logging
+import types
+from dataclasses import asdict, dataclass, field
+
+from niches.mlb.game_book import GameBook
+from niches.mlb.player_names import normalize_player_name
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ThesisSpec:
+    market_type: str
+    threshold: float
+    threshold_mode: str       # "over" or "at_least"
+    baseline: float           # typical YES/over prob — the edge reference
+    min_edge: float           # |model - baseline| below this isn't a thesis
+    subject: str              # "pitcher" or "batter"
+    more_label: str           # framing when the player does MORE than typical
+    less_label: str           # framing when LESS
+
+
+# The standard prop lines a thesis is framed around. Lines mirror common prop
+# markets; baselines are league-ish references for "the typical line".
+DEFAULT_SPECS: tuple[ThesisSpec, ...] = (
+    ThesisSpec("player_strikeouts", 5.5, "over", 0.45, 0.13, "pitcher",
+               "racks up strikeouts (over 5.5)", "gets few strikeouts (under 5.5)"),
+    ThesisSpec("player_home_run", 1, "at_least", 0.11, 0.05, "batter",
+               "is a real threat to homer", "is very unlikely to homer"),
+    ThesisSpec("player_hits", 0.5, "over", 0.65, 0.10, "batter",
+               "should record a hit", "is in danger of going hitless"),
+    ThesisSpec("player_total_bases", 1.5, "at_least", 0.40, 0.10, "batter",
+               "should pile up total bases (2+)", "is capped at a single base"),
+)
+
+
+@dataclass
+class Thesis:
+    """One data-backed, venue-agnostic lean on a standard prop."""
+    game_pk: int | None
+    player: str
+    player_id: int | None
+    market_type: str
+    line: float
+    threshold_mode: str
+    side: str                 # "YES" (lean MORE) or "NO" (lean LESS)
+    headline: str
+    model_prob: float
+    baseline: float
+    edge: float               # signed: model_prob - baseline
+    conviction: float         # |edge| * confidence — the ranking key
+    confidence: float
+    opposing_pitcher: str | None
+    reasons: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    def summary_line(self) -> str:
+        return (f"{self.headline} — model {self.model_prob:.0%} vs typical "
+                f"{self.baseline:.0%} (edge {self.edge:+.0%})")
+
+
+# ---------------------------------------------------------------------- public
+def generate_theses(game_book: GameBook, models: dict, context: dict,
+                    specs: tuple[ThesisSpec, ...] = DEFAULT_SPECS) -> list[Thesis]:
+    """Ranked theses (strongest conviction first) for one game. ``models`` maps
+    market_type -> model instance (the niche's ``self.models``). Best-effort: a
+    model that abstains or raises simply yields no thesis for that candidate."""
+    out: list[Thesis] = []
+    for spec in specs:
+        model = models.get(spec.market_type)
+        if model is None:
+            continue
+        if spec.subject == "pitcher":
+            out.extend(_pitcher_theses(spec, model, game_book, context))
+        else:
+            out.extend(_batter_theses(spec, model, game_book, context))
+    out.sort(key=lambda t: t.conviction, reverse=True)
+    return out
+
+
+# ------------------------------------------------------------------ pitchers
+def _pitcher_theses(spec, model, gb: GameBook, context) -> list[Thesis]:
+    out: list[Thesis] = []
+    # away starter faces the home lineup; home starter faces the away lineup.
+    for starter, team_id, opp_k_pct, opp_team_id, opp_name in (
+            (gb.away_starter, gb.away_id, gb.home_team_k_pct, gb.home_id,
+             gb.home_team),
+            (gb.home_starter, gb.home_id, gb.away_team_k_pct, gb.away_id,
+             gb.away_team)):
+        if not starter.name:
+            continue
+        meta = {
+            "market_type": spec.market_type,
+            "subject_player_name": starter.name,
+            "subject_player_id": starter.player_id,
+            "subject_player_team_id": team_id,
+            "threshold": spec.threshold, "threshold_mode": spec.threshold_mode,
+            "opp_team_k_pct": opp_k_pct, "opponent_team_id": opp_team_id,
+            "expected_ip": starter.ip_per_start,
+            "matched_game_pk": gb.game_pk,
+        }
+        extra = []
+        if opp_k_pct is not None and opp_name:
+            extra.append(f"opposing lineup ({opp_name}) strikes out in "
+                         f"{opp_k_pct:.0%} of plate appearances")
+        t = _build(spec, model, gb, starter.name, starter.player_id, meta,
+                   context, extra, opposing_pitcher=None)
+        if t:
+            out.append(t)
+    return out
+
+
+# ------------------------------------------------------------------- batters
+def _batter_theses(spec, model, gb: GameBook, context) -> list[Thesis]:
+    out: list[Thesis] = []
+    for is_home, batters in ((False, gb.away_batters), (True, gb.home_batters)):
+        opp = gb.opposing_starter(batter_is_home=is_home)
+        team_id = gb.home_id if is_home else gb.away_id
+        for b in batters:
+            if not b.name:
+                continue
+            meta = {
+                "market_type": spec.market_type,
+                "subject_player_name": b.name,
+                "subject_player_id": b.player_id,
+                "subject_player_team_id": team_id,
+                "threshold": spec.threshold, "threshold_mode": spec.threshold_mode,
+                "opp_pitcher_hr9": opp.hr9, "opp_pitcher_k9": opp.k9,
+                "opposing_pitcher_name": opp.name,
+                "probable_pitcher_opponent": opp.name,
+                "probable_pitcher_opponent_id": opp.player_id,
+                "park_factor": gb.park_factor,
+                "matched_game_pk": gb.game_pk,
+            }
+            extra = _batter_matchup_reasons(spec, opp, gb)
+            t = _build(spec, model, gb, b.name, b.player_id, meta, context,
+                       extra, opposing_pitcher=opp.name)
+            if t:
+                out.append(t)
+    return out
+
+
+def _batter_matchup_reasons(spec, opp, gb: GameBook) -> list[str]:
+    reasons: list[str] = []
+    if opp.name and opp.hr9 is not None and spec.market_type == "player_home_run":
+        reasons.append(f"faces {opp.name}, who allows {opp.hr9} HR/9")
+    if gb.park_factor is not None and gb.park_factor != 1.0:
+        tilt = "hitter-friendly" if gb.park_factor > 1.0 else "pitcher-friendly"
+        reasons.append(f"{tilt} park (factor {gb.park_factor:.2f})")
+    return reasons
+
+
+# -------------------------------------------------------------------- shared
+def _build(spec, model, gb, player, player_id, meta, context, extra_reasons,
+           opposing_pitcher) -> Thesis | None:
+    """Drive the model over the standard line, gate on edge, frame the thesis."""
+    market = types.SimpleNamespace(
+        market_id=f"THESIS-{gb.game_pk}-{spec.market_type}-"
+                  f"{normalize_player_name(player).replace(' ', '_')}",
+        venue="thesis", metadata=meta)
+    try:
+        pred = model.predict(market, meta, context)
+    except Exception as exc:  # noqa: BLE001 — one model failure ≠ no theses
+        log.info("mlb thesis: model %s failed on %s: %s",
+                 spec.market_type, player, exc)
+        return None
+    if pred is None or pred.quant_prob is None:
+        return None
+
+    prob = float(pred.quant_prob)
+    edge = prob - spec.baseline
+    if abs(edge) < spec.min_edge:
+        return None
+    side = "YES" if edge > 0 else "NO"
+    confidence = float(pred.confidence if pred.confidence is not None else 0.5)
+    label = spec.more_label if side == "YES" else spec.less_label
+    verb = "BACK" if side == "YES" else "FADE"
+    reasons = [r for r in [pred.rationale, *extra_reasons] if r]
+    return Thesis(
+        game_pk=gb.game_pk, player=player, player_id=player_id,
+        market_type=spec.market_type, line=spec.threshold,
+        threshold_mode=spec.threshold_mode, side=side,
+        headline=f"{verb} — {player} {label}",
+        model_prob=round(prob, 4), baseline=spec.baseline,
+        edge=round(edge, 4), conviction=round(abs(edge) * confidence, 4),
+        confidence=round(confidence, 3), opposing_pitcher=opposing_pitcher,
+        reasons=reasons)
