@@ -17,3 +17,6 @@ python cli.py run
 
 python -m dashboard
 http://127.0.0.1:8080/
+
+
+python cli.py wipe-niche --niche mlb --yes
