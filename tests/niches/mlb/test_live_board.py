@@ -94,6 +94,11 @@ def test_board_attaches_edge_vs_market(config):
         assert prop["implied_prob"] == 0.42
         assert abs(prop["net_edge"] - 0.21) < 1e-6   # 0.63 - 0.42 on the YES side
         assert prop["edge_bps"] == 2100
+        # The ranker stamped a soft-spot score and the slate shortlist picked it
+        # up (a confident YES with a 21c edge is a strong soft spot).
+        assert prop["soft_spot_score"] > 0.5
+        assert any(c["market_id"] == "KXMLBSO-1"
+                   for c in board["top_candidates"])
     finally:
         mem.close()
 

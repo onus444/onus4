@@ -20,6 +20,7 @@ import logging
 import time
 
 from niches.mlb.board_intel import game_intel_bullets, prop_opportunity_line
+from niches.mlb.candidate_ranker import rank_candidates, select_candidates
 from niches.mlb.edge_display import compute_edge
 from niches.mlb.labels import PLAYER_PROP_TYPES, bet_type_label
 from niches.mlb.prop_game import resolve_prop_game
@@ -83,16 +84,27 @@ def build_live_board(slate, followed_markets, context,
         else:
             unmatched.append(prop)
 
+    all_props: list = []
     for pk in order:
         entry = games_by_pk[pk]
         entry["intel"] = game_intel_bullets(entry, context, signals)
-        entry["actionable_props"] = [
-            p for p in (entry.get("props") or []) if p.get("actionable")]
+        # Rank each game's props by soft-spot strength (model edge × conviction ×
+        # confidence) so the strongest opportunities lead. ``actionable_props``
+        # stays the actionable subset, now ordered best-first.
+        ranked = rank_candidates(entry.get("props") or [])
+        entry["props"] = ranked
+        entry["actionable_props"] = [p for p in ranked if p.get("actionable")]
+        all_props.extend(ranked)
 
     games = sorted((games_by_pk[pk] for pk in order),
                    key=lambda e: (_STATE_ORDER.get(e["state"], 9),
                                   str(e.get("game_datetime") or "")))
-    return {"as_of": now_fn(), "games": games, "unmatched_props": unmatched}
+    # The slate-wide shortlist: the few highest-conviction soft spots across all
+    # of today's games, capped per game and overall. This is what the 60-minute
+    # delivery and the dashboard surface as "today's best bets".
+    top_candidates = select_candidates(all_props)
+    return {"as_of": now_fn(), "games": games,
+            "unmatched_props": unmatched, "top_candidates": top_candidates}
 
 
 def _match_game_pk(meta: dict, slate, context):
