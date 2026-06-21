@@ -1,6 +1,7 @@
-"""MLB game-start notifications: the niche's once-per-scan hook publishes the
-live board to system_state and emits a 'first pitch soon' alert inside the lead
-window (then 'now live'), deduped persistently so each game alerts once.
+"""MLB game-driven deliveries: the niche's once-per-scan hook publishes the live
+board to system_state, posts a daily slate preview once per day, delivers each
+game's props-ready card inside the lead window (~1h out), and a 'now live' card on
+the transition — all deduped persistently so each fires once.
 """
 
 import types
@@ -48,16 +49,19 @@ def _game(now, **kw):
     return g
 
 
-def test_pregame_alert_fires_once_within_lead_window():
+def test_props_card_fires_once_within_lead_window():
     now = 1_000_000.0
     mem = MarketMemory(":memory:")
     try:
-        slate = _Slate(_game(now))   # 30 min out, default 45-min lead
+        slate = _Slate(_game(now))   # 30 min out, default 60-min lead
         niche = _niche_with(slate, mem)
 
         first = niche.due_notifications(now)
-        assert len(first) == 1
-        assert "First pitch soon" in first[0]["embed"]["title"]
+        titles = [s["embed"]["title"] for s in first]
+        # Both the once-a-day slate preview and the game's props-ready card fire
+        # on the first scan of the day.
+        assert any("Today's slate" in t for t in titles)
+        assert any("bet these" in t for t in titles)
         # The board was published for the dashboard.
         board = mem.system.get_system_state("mlb_live_board")
         assert board and board["games"][0]["game_pk"] == 1
@@ -67,17 +71,21 @@ def test_pregame_alert_fires_once_within_lead_window():
         mem.close()
 
 
-def test_no_alert_outside_lead_window_then_live_alert():
+def test_no_props_card_outside_lead_window_then_live_card():
     now = 1_000_000.0
     mem = MarketMemory(":memory:")
     try:
-        # 3 hours out → outside the 45-min lead window, no pregame alert.
+        # 3 hours out → outside the 60-min lead window: only the slate preview.
         far = _game(now, game_datetime=_iso(now + 3 * 3600))
         slate = _Slate(far)
         niche = _niche_with(slate, mem)
-        assert niche.due_notifications(now) == []
+        first = niche.due_notifications(now)
+        titles = [s["embed"]["title"] for s in first]
+        assert any("Today's slate" in t for t in titles)
+        assert not any("bet these" in t for t in titles)
 
-        # Now the same game is live → one 'now live' alert, once.
+        # Now the same game is live → one 'now live' card, once (the preview was
+        # already sent for today).
         far["status_state"] = "live"
         live_specs = niche.due_notifications(now + 3 * 3600)
         assert len(live_specs) == 1

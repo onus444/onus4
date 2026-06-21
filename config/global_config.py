@@ -278,9 +278,13 @@ class GlobalConfig:
         # disables blending entirely (quant stands alone).
         self.mlb_consensus_blend_weight = 0.40
         # Player-prop day-of focus: only price props inside this many hours of
-        # first pitch (and while live). Game-start alerts use a separate lead.
+        # first pitch (and while live), so the full pipeline runs near game time.
+        # Kept wide enough that props are priced and ranked before the delivery.
         self.mlb_pregame_window_hours = 3.0
-        self.mlb_game_alert_lead_minutes = 45
+        # When the props-ready card (the full shortlist + betting instructions)
+        # is delivered, in minutes before first pitch. One game at a time, as each
+        # approaches. Lineups are reliably posted by ~1h out.
+        self.mlb_game_alert_lead_minutes = 60
         self.mlb_require_slate_game = True
         self.mlb_only_actionable_games = True
         # Confirmed lineups / officials cache (short — moves near first pitch).

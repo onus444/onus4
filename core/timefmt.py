@@ -30,6 +30,22 @@ def from_epoch(epoch: float) -> datetime:
     return datetime.fromtimestamp(epoch, tz=timezone.utc)
 
 
+def iso_to_epoch(text) -> float | None:
+    """A UTC unix timestamp for an ISO-8601 string (e.g. '2026-06-20T16:05:00Z'),
+    or None when missing/unparsable. Naive inputs are assumed UTC. Pure utility —
+    lets presentation layers turn a stored ISO time into a relative stamp without
+    reaching into a niche."""
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(text).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
 def fmt_central(dt: datetime, with_tz: bool = True) -> str:
     """Format for human display: '2026-06-13 02:14:32 AM CDT'."""
     local = to_central(dt)

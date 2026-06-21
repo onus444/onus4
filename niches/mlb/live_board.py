@@ -25,6 +25,7 @@ from niches.mlb.edge_display import compute_edge
 from niches.mlb.labels import PLAYER_PROP_TYPES, bet_type_label
 from niches.mlb.prop_game import resolve_prop_game
 from niches.mlb.slate import FINAL, LIVE, PREGAME, SCHEDULED
+from venues.kalshi_links import kalshi_market_url
 
 log = logging.getLogger(__name__)
 
@@ -150,6 +151,10 @@ def _prop_view(market: dict, meta: dict, memory) -> dict:
     quant_flags = dec.get("quant_flags") or []
     view = {
         "market_id": market.get("market_id"),
+        "kalshi_url": kalshi_market_url(
+            market.get("market_id") or "",
+            series_ticker=market.get("series_ticker"),
+            event_ticker=market.get("event_ticker")),
         "player": (meta.get("subject_player_name")
                    or meta.get("subject_player")),
         "market_type": meta.get("market_type"),

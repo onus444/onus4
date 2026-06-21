@@ -30,6 +30,7 @@ from niches.mlb.reprice import check_and_queue_repredicts
 from niches.mlb.audit_checks import mlb_audit_heuristics
 from niches.mlb.calibration import blend_weight_overrides as mlb_blend_weight_overrides
 from niches.mlb.discovery import MLBDiscovery
+from niches.mlb.game_schedule import due_deliveries
 from niches.mlb.live_board import build_live_board
 from niches.mlb.models.pitcher_strikeouts import MLBPitcherStrikeoutsModel
 from niches.mlb.models.player_hits import MLBPlayerHitsModel
@@ -39,10 +40,9 @@ from niches.mlb.models.player_total_bases import MLBPlayerTotalBasesModel
 from niches.mlb.research_tools import MLBResearchTools
 from niches.mlb.researcher_prompt import MLB_RESEARCHER_SYSTEM_PROMPT
 from niches.mlb.settlement_audit import run_settlement_audit
-from niches.mlb.slate import LIVE, MLBSlate, game_start_epoch
+from niches.mlb.slate import MLBSlate
 from niches.mlb.team_resolver import MLBTeamResolver
 from niches.mlb.validation import build_validation_patch
-from reporting.embeds.game_start import game_start_embed
 from venues.base import Market
 
 log = logging.getLogger(__name__)
@@ -284,35 +284,18 @@ class MLBNiche(Niche):
         return None
 
     def _game_start_alerts(self, board: dict, now: float) -> list[dict]:
-        """Derive the unsent game-start / now-live alert specs from the board and
-        persist the dedup marks. Pregame fires inside the configured lead window
-        (default 45 min before first pitch); live fires on the transition."""
+        """Delegate delivery timing to ``game_schedule`` (daily slate preview +
+        per-game props-ready card ~1h out + now-live card) and persist the
+        de-dup state it returns. The WHEN/WHAT logic lives in game_schedule; the
+        niche only sources the persisted state and writes it back."""
+        from core.timefmt import now_utc, to_central
+        today_ct = to_central(now_utc()).date().isoformat()
         raw = self.memory.system.get_system_state(self._ALERT_STATE_KEY)
-        alerted = dict(raw) if isinstance(raw, dict) else {}
-        lead_min = cfg_get(self.config, "mlb_game_alert_lead_minutes", 45)
-        specs: list[dict] = []
-        new_marks: dict = {}
-        for g in board.get("games", []):
-            pk = g.get("game_pk")
-            if pk is None:
-                continue
-            epoch = game_start_epoch(g.get("game_datetime"))
-            pre_key = f"pregame:{pk}"
-            if (epoch is not None and pre_key not in alerted
-                    and 0 < (epoch - now) / 60.0 <= lead_min):
-                specs.append({"embed": game_start_embed(g, "pregame"),
-                              "priority": None})
-                new_marks[pre_key] = now
-            live_key = f"live:{pk}"
-            if g.get("state") == LIVE and live_key not in alerted:
-                specs.append({"embed": game_start_embed(g, "live"),
-                              "priority": None})
-                new_marks[live_key] = now
-        if new_marks:
-            cutoff = now - 48 * 3600  # keep the dedup map bounded (~2 days)
-            merged = {k: v for k, v in {**alerted, **new_marks}.items()
-                      if isinstance(v, (int, float)) and v >= cutoff}
-            self.memory.system.set_system_state(self._ALERT_STATE_KEY, merged)
+        prev_state = dict(raw) if isinstance(raw, dict) else {}
+        specs, new_state = due_deliveries(board, now, self.config, prev_state,
+                                          today_ct)
+        if new_state != prev_state:
+            self.memory.system.set_system_state(self._ALERT_STATE_KEY, new_state)
         return specs
 
     # ---------------------------------------------------- data richness
