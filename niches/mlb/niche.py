@@ -30,8 +30,11 @@ from niches.mlb.reprice import check_and_queue_repredicts
 from niches.mlb.audit_checks import mlb_audit_heuristics
 from niches.mlb.calibration import blend_weight_overrides as mlb_blend_weight_overrides
 from niches.mlb.discovery import MLBDiscovery
+from niches.mlb.game_book import build_game_book
 from niches.mlb.game_schedule import due_deliveries
 from niches.mlb.live_board import build_live_board
+from niches.mlb.market_matcher import match_markets
+from niches.mlb.thesis import generate_theses
 from niches.mlb.models.pitcher_strikeouts import MLBPitcherStrikeoutsModel
 from niches.mlb.models.player_hits import MLBPlayerHitsModel
 from niches.mlb.models.player_hits_runs_rbis import MLBPlayerHitsRunsRBIsModel
@@ -245,7 +248,7 @@ class MLBNiche(Niche):
                 self.memory.system.set_system_state(self._LIVE_BOARD_KEY, board)
             except Exception:  # noqa: BLE001 — board publish is best-effort
                 log.exception("mlb: failed to publish live board")
-            return self._game_start_alerts(board, now)
+            return self._game_start_alerts(board, now, ctx)
         except Exception:  # noqa: BLE001 — notifications are best-effort
             log.exception("mlb: due_notifications failed")
             return []
@@ -284,20 +287,41 @@ class MLBNiche(Niche):
             log.exception("mlb: post_settlement_audit failed for %s", market_id)
         return None
 
-    def _game_start_alerts(self, board: dict, now: float) -> list[dict]:
+    def _game_start_alerts(self, board: dict, now: float, ctx: dict) -> list[dict]:
         """Delegate delivery timing to ``game_schedule`` (daily slate preview +
-        per-game props-ready card ~1h out + now-live card) and persist the
-        de-dup state it returns. The WHEN/WHAT logic lives in game_schedule; the
-        niche only sources the persisted state and writes it back."""
+        per-game thesis card + props-ready card ~1h out + now-live card) and
+        persist the de-dup state it returns. The WHEN logic lives in
+        game_schedule; the thesis CONTENT is built here via ``thesis_fn``."""
         from core.timefmt import now_utc, to_central
         today_ct = to_central(now_utc()).date().isoformat()
         raw = self.memory.system.get_system_state(self._ALERT_STATE_KEY)
         prev_state = dict(raw) if isinstance(raw, dict) else {}
-        specs, new_state = due_deliveries(board, now, self.config, prev_state,
-                                          today_ct)
+        specs, new_state = due_deliveries(
+            board, now, self.config, prev_state, today_ct,
+            thesis_fn=lambda game: self._make_thesis_card(game, ctx))
         if new_state != prev_state:
             self.memory.system.set_system_state(self._ALERT_STATE_KEY, new_state)
         return specs
+
+    def _make_thesis_card(self, game: dict, ctx: dict):
+        """Build one game's thesis card at the ~60-min mark: resolve the cast
+        (game_book), generate venue-agnostic prop theses, and fold in the Kalshi
+        markets this game already lists (reusing the board's resolved props as
+        venue refs). Best-effort — a failure just means no card for this game."""
+        from reporting.embeds.thesis_card import thesis_card_embed
+        try:
+            book = build_game_book(game, ctx)
+            theses = generate_theses(book, self.models, ctx)
+            refs = [{"market_id": p.get("market_id"), "player": p.get("player"),
+                     "market_type": p.get("market_type"), "line": p.get("line"),
+                     "kalshi_url": p.get("kalshi_url")}
+                    for p in (game.get("props") or [])]
+            cards = [m.to_dict() for m in match_markets(theses, refs)]
+            return thesis_card_embed(game, cards)
+        except Exception:  # noqa: BLE001 — delivery is best-effort
+            log.exception("mlb: thesis card build failed for game %s",
+                          game.get("game_pk"))
+            return None
 
     # ---------------------------------------------------- data richness
     def _subject_covered(self, subject) -> bool:

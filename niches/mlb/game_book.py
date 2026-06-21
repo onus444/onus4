@@ -118,10 +118,12 @@ def build_game_book(game: dict, context: dict) -> GameBook:
     pk = game.get("game_id") or game.get("game_pk")
     know = _knowledge(context)
 
-    away_starter = _pitcher_form(know, game.get("probable_pitcher_away"),
-                                 game.get("away_id"))
-    home_starter = _pitcher_form(know, game.get("probable_pitcher_home"),
-                                 game.get("home_id"))
+    # Accept both the slate game shape (probable_pitcher_*) and the live-board
+    # game shape (*_pitcher), so the book builds from whichever the caller holds.
+    away_name = game.get("probable_pitcher_away") or game.get("away_pitcher")
+    home_name = game.get("probable_pitcher_home") or game.get("home_pitcher")
+    away_starter = _pitcher_form(know, away_name, game.get("away_id"))
+    home_starter = _pitcher_form(know, home_name, game.get("home_id"))
 
     meta = {"venue": game.get("venue"), "home_team": game.get("home_team")}
     pf = _safe(lambda: park_factor(context, meta))

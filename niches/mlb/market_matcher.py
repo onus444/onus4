@@ -44,6 +44,18 @@ class MatchedThesis:
     def has_market(self) -> bool:
         return self.market is not None
 
+    def to_dict(self) -> dict:
+        """A flat, JSON-able card for the board + Discord embed (the thesis with
+        its venue bonus folded in)."""
+        d = self.thesis.to_dict()
+        d["summary_line"] = self.thesis.summary_line()
+        if self.market is not None:
+            d["kalshi_url"] = self.market.kalshi_url
+            d["kalshi_market_id"] = self.market.market_id
+            d["kalshi_line"] = self.market.line
+            d["kalshi_same_line"] = self.market.same_line
+        return d
+
 
 def match_markets(theses: list[Thesis],
                   market_refs: list[dict]) -> list[MatchedThesis]:

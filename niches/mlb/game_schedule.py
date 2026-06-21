@@ -34,13 +34,15 @@ _DEFAULT_LEAD_MINUTES = 60
 
 
 def due_deliveries(board: dict, now: float, config, prev_state: dict,
-                   today_ct: str) -> tuple[list[dict], dict]:
+                   today_ct: str, thesis_fn=None) -> tuple[list[dict], dict]:
     """Return ``(specs, new_state)``.
 
     ``specs`` is a list of ``{"embed", "priority"}`` ready for the reporter.
-    ``new_state`` is the merged + pruned dedup dict the caller persists. Pure and
-    never raises on well-formed inputs — the niche wraps the whole notification
-    path in its own best-effort guard."""
+    ``new_state`` is the merged + pruned dedup dict the caller persists.
+    ``thesis_fn(game) -> embed | None`` is an optional niche callback invoked once
+    per game at the ~60-min mark to build that game's thesis card (the product);
+    timing/dedup stay here, content generation stays in the niche. Never raises on
+    well-formed inputs — the niche wraps the whole notification path in a guard."""
     state = dict(prev_state) if isinstance(prev_state, dict) else {}
     specs: list[dict] = []
     new_marks: dict = {}
@@ -68,6 +70,12 @@ def due_deliveries(board: dict, now: float, config, prev_state: dict,
         pre_key = f"pregame:{pk}"
         if (epoch is not None and pre_key not in state
                 and 0 < (epoch - now) / 60.0 <= lead_min):
+            # Lead with the thesis card (the product, good on any book); the
+            # props-ready card follows as the Kalshi-specific bet list.
+            if thesis_fn is not None:
+                t_embed = thesis_fn(g)
+                if t_embed:
+                    specs.append({"embed": t_embed, "priority": None})
             specs.append({"embed": props_ready_embed(g, now), "priority": None})
             new_marks[pre_key] = now
         live_key = f"live:{pk}"

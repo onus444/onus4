@@ -1,0 +1,59 @@
+"""The 60-minute "today's angles on this game" card — the thesis product.
+
+When a game crosses into its delivery window (~1h before first pitch), the system
+has resolved the game's cast and generated data-backed, venue-agnostic prop
+theses (how each key player's prop is likely to land, and why). This card leads
+with those theses — usable on any sportsbook — and, where Kalshi happens to list
+the prop, folds in a tap-to-bet link as a bonus.
+
+Pure presentation: it renders already-built thesis card dicts (see
+``MatchedThesis.to_dict``). No data access, no niche logic, no pricing.
+"""
+
+from __future__ import annotations
+
+from core.timefmt import iso_to_epoch
+from reporting.embeds.style import EDGE, clock_time, make_embed
+
+# How many theses to show on one card (strongest conviction first).
+_MAX_THESES = 6
+
+
+def _thesis_block(t: dict) -> str:
+    """One thesis: headline, the model-vs-typical line, the data reasons, and the
+    Kalshi bet link when the venue lists it."""
+    bits = [f"**{t.get('headline') or 'thesis'}**"]
+    summary = t.get("summary_line")
+    if summary:
+        bits.append(summary)
+    for reason in (t.get("reasons") or [])[:3]:
+        bits.append(f"• {reason}")
+    url = t.get("kalshi_url")
+    if url:
+        side = (t.get("side") or "").upper()
+        kl = t.get("kalshi_line")
+        line_note = "" if t.get("kalshi_same_line", True) else f" (their line {kl})"
+        bits.append(f"👉 [Bet {side} on Kalshi]({url}){line_note}")
+    return "\n".join(bits)
+
+
+def thesis_card_embed(game: dict, theses: list[dict]) -> dict:
+    """Embed for one game's theses (already conviction-ranked). ``game`` carries
+    matchup + first-pitch fields; ``theses`` are card dicts. Returns a 'no strong
+    angles' card when the list is empty."""
+    away = game.get("away_team") or "Away"
+    home = game.get("home_team") or "Home"
+    epoch = iso_to_epoch(game.get("game_datetime"))
+    when = clock_time(epoch)
+    title = f"🎯 MLB · {away} @ {home} — today's angles"
+    theses = theses or []
+    if theses:
+        blocks = [_thesis_block(t) for t in theses[:_MAX_THESES]]
+        body = "\n\n".join(blocks)
+        description = (f"_First pitch {when}. Data-backed prop angles — good on "
+                       f"any book; Kalshi links where listed._\n\n{body}")
+    else:
+        description = (f"_First pitch {when}. No strong prop angles for this "
+                       f"game — the data doesn't favor a side worth betting._")
+    return make_embed(title, [], EDGE, footer_niche="mlb",
+                      description=description)
