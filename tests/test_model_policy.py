@@ -92,9 +92,9 @@ def test_audit_model_backcompat(config):
 
 
 def test_cost_by_tier_defaults(config):
-    assert model_policy.cost_for(config, "research") == 0.01   # balanced
-    assert model_policy.cost_for(config, "discovery") == 0.002  # fast
-    assert model_policy.cost_for(config, "audit") == 0.05       # deep
+    assert model_policy.cost_for(config, "research") == 0.04   # balanced
+    assert model_policy.cost_for(config, "discovery") == 0.005  # fast
+    assert model_policy.cost_for(config, "audit") == 0.04       # balanced now
 
 
 def test_cost_by_tier_config_override(config):
@@ -117,4 +117,5 @@ def test_ai_model_only_affects_deep(config):
 def test_none_config_is_safe():
     # model_for must never raise on a None config (cfg_get defaults apply).
     assert model_policy.model_for(None, "research") == "claude-sonnet-4-6"
-    assert model_policy.model_for(None, "audit") == "claude-opus-4-8"
+    # Audit now rides the balanced tier (Sonnet) rather than deep (Opus).
+    assert model_policy.model_for(None, "audit") == "claude-sonnet-4-6"

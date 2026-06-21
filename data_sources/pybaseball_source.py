@@ -39,6 +39,24 @@ from data_sources.base import DataSource, SourceHealth
 log = logging.getLogger(__name__)
 
 
+def _first_nonempty(*frames):
+    """The first DataFrame that is present and non-empty, else None.
+
+    A DataFrame has no truth value, so ``df_a or df_b`` raises ``ValueError:
+    The truth value of a DataFrame is ambiguous``. Every pybaseball accessor
+    that tries a primary function and falls back to an alternate must pick the
+    first usable frame through this helper, never ``or``.
+    """
+    for df in frames:
+        if df is None:
+            continue
+        empty = getattr(df, "empty", None)
+        if empty is True:
+            continue
+        return df
+    return None
+
+
 class PyBaseballSource(DataSource):
     name = "pybaseball_source"
     description = (
@@ -193,8 +211,8 @@ class PyBaseballSource(DataSource):
         season = season or self._current_season()
 
         def _produce() -> dict:
-            df = self._call("team_pitching", season) \
-                or self._call("pitching_stats", season)
+            df = _first_nonempty(self._call("team_pitching", season),
+                                 self._call("pitching_stats", season))
             row = _find_team_row(self._df_records(df), team_abbr)
             if not row:
                 return {}
@@ -219,8 +237,8 @@ class PyBaseballSource(DataSource):
         season = season or self._current_season()
 
         def _produce() -> dict:
-            df = self._call("team_batting", season) \
-                or self._call("batting_stats", season)
+            df = _first_nonempty(self._call("team_batting", season),
+                                 self._call("batting_stats", season))
             row = _find_team_row(self._df_records(df), team_abbr)
             if not row:
                 return {}
@@ -245,8 +263,9 @@ class PyBaseballSource(DataSource):
         call and resolves the moment matching improves or the pitcher appears —
         and (b) we don't re-download the table for every starter on the slate."""
         def _produce() -> list[dict]:
-            df = self._call("pitching_stats", season, season, qual=0) \
-                or self._call("pitching_stats", season)
+            df = _first_nonempty(self._call("pitching_stats", season, season,
+                                            qual=0),
+                                 self._call("pitching_stats", season))
             return self._df_records(df) or []
 
         return self._disk_cached(f"pitching_table:{season}", self._ttl_player,
@@ -360,8 +379,9 @@ class PyBaseballSource(DataSource):
         cached once (the leaderboard is identical across players). Degrades to []
         when the pybaseball arsenal function is absent in this version."""
         def _produce() -> list[dict]:
-            df = (self._call("statcast_pitcher_arsenal_stats", season)
-                  or self._call("statcast_pitcher_pitch_arsenal", season))
+            df = _first_nonempty(
+                self._call("statcast_pitcher_arsenal_stats", season),
+                self._call("statcast_pitcher_pitch_arsenal", season))
             return self._df_records(df) or []
 
         return self._disk_cached(f"arsenal:{season}", self._ttl_player,
@@ -406,8 +426,9 @@ class PyBaseballSource(DataSource):
         season = season or self._current_season()
 
         def _produce() -> list[dict]:
-            df = (self._call("statcast_batter_pitch_arsenal", season)
-                  or self._call("statcast_batter_arsenal_stats", season))
+            df = _first_nonempty(
+                self._call("statcast_batter_pitch_arsenal", season),
+                self._call("statcast_batter_arsenal_stats", season))
             return self._df_records(df) or []
 
         recs = self._disk_cached(f"batter_arsenal:{season}", self._ttl_player,

@@ -48,11 +48,19 @@ _DEFAULT_ROLE_TIERS = {
     "discovery": "fast",
     "web_search": "fast",
     "credit_probe": "fast",
-    "audit": "deep",
+    # Audit was on the Opus 'deep' tier; the auditor is low-frequency (every 4h)
+    # and Sonnet is sufficient, so it rides the balanced tier to cut cost. Flip
+    # back via config.model_roles['audit'] or ONUS4_MODEL_AUDIT if ever needed.
+    "audit": "balanced",
 }
 
-# Rough per-call dollar estimates by tier for the (approximate) budget guard.
-_DEFAULT_TIER_COST = {"fast": 0.002, "balanced": 0.01, "deep": 0.05}
+# Rough per-call dollar estimates by tier for the budget guard. These are
+# accumulated PER model invocation inside a tool loop (a research pass makes
+# several), so they must reflect a single cached-prompt call, not a whole turn.
+# The old values (balanced 0.01) under-counted a multi-tool research pass by
+# ~10x, so the daily soft cap never tripped during a runaway. Tune precisely via
+# config.llm_est_cost_usd_by_tier once real invoice numbers are known.
+_DEFAULT_TIER_COST = {"fast": 0.005, "balanced": 0.04, "deep": 0.12}
 
 _DEFAULT_BASE_MODEL = "claude-opus-4-8"
 

@@ -41,6 +41,7 @@ from niches.mlb.researcher_prompt import MLB_RESEARCHER_SYSTEM_PROMPT
 from niches.mlb.settlement_audit import run_settlement_audit
 from niches.mlb.slate import LIVE, MLBSlate, game_start_epoch
 from niches.mlb.team_resolver import MLBTeamResolver
+from niches.mlb.validation import build_validation_patch
 from reporting.embeds.game_start import game_start_embed
 from venues.base import Market
 

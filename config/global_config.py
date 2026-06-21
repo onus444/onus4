@@ -96,9 +96,14 @@ class GlobalConfig:
         self.model_tiers: dict = {}            # tier -> explicit slug override
         self.model_roles: dict = {}            # role -> tier override
         self.model_role_overrides: dict = {}   # role -> explicit slug override
-        # Per-tier per-call cost estimate (USD) for the approximate budget guard.
-        self.llm_est_cost_usd_by_tier = {"fast": 0.002, "balanced": 0.01,
-                                         "deep": 0.05}
+        # Per-tier per-call cost estimate (USD) for the budget guard. Accumulated
+        # PER model invocation inside a tool loop (a research pass makes several),
+        # so these reflect a single cached-prompt call. The old balanced=0.01
+        # under-counted a multi-tool research pass ~10x, so the daily soft cap
+        # never tripped during a runaway burn. Raised to honest figures; tune from
+        # real invoice numbers.
+        self.llm_est_cost_usd_by_tier = {"fast": 0.005, "balanced": 0.04,
+                                         "deep": 0.12}
         # The AI may move a quant probability by at most this much, clamped
         # in code regardless of what the model returns.
         self.ai_max_abs_adjustment = 0.08
@@ -453,7 +458,7 @@ class GlobalConfig:
         # frequency tunes the system fast and clears upgrades; once the system is
         # good it "objectively won't have much to say" and the cadence can drop.
         self.audit_enabled = True
-        self.audit_interval_seconds = 3600   # once per hour
+        self.audit_interval_seconds = 14400   # every 4 hours (AI-driven; was 1h)
         self.audit_per_niche_n = 5
         # The auditor has its OWN LLM budget (a separate LLMBudget instance) so it
         # can't starve the prediction loop and vice-versa.
