@@ -227,7 +227,7 @@ class MLBNiche(Niche):
     # and the persisted set of games already alerted (survives restarts).
     _LIVE_BOARD_KEY = "mlb_live_board"
     _ALERT_STATE_KEY = "mlb_game_alerts"
-    _GAME_THESES_KEY = "mlb_game_theses"        # delivered theses, keyed by pk
+    _GAME_THESES_KEY = "mlb_game_theses"        # cached angles per upcoming pk
     _THESIS_WINRATES_KEY = "mlb_thesis_winrates"  # settled per-type win-rates
     _GAME_PREVIEWS_KEY = "mlb_game_previews"    # light early reads, keyed by pk
 
@@ -249,13 +249,19 @@ class MLBNiche(Niche):
             # board is informative hours before first pitch (the thesis supersedes
             # it in the ~60-min window). Built BEFORE the board so it attaches.
             self._refresh_game_previews(slate, ctx)
+            # The product: build + cache each coming-up game's angles the moment it
+            # enters the delivery window, so the dashboard shows them for every
+            # upcoming game regardless of the one-time Discord push — and a fresh
+            # mid-day start immediately backfills the games already in the window.
+            # Built BEFORE the board so it attaches the freshly-cached theses.
+            self._refresh_game_theses(slate, ctx, now)
             followed = self.memory.get_followed_markets("mlb")
             board = build_live_board(slate, followed, ctx, now_fn=lambda: now)
             try:
                 self.memory.system.set_system_state(self._LIVE_BOARD_KEY, board)
             except Exception:  # noqa: BLE001 — board publish is best-effort
                 log.exception("mlb: failed to publish live board")
-            return self._game_start_alerts(board, now, ctx)
+            return self._game_start_alerts(board, now)
         except Exception:  # noqa: BLE001 — notifications are best-effort
             log.exception("mlb: due_notifications failed")
             return []
@@ -294,54 +300,40 @@ class MLBNiche(Niche):
             log.exception("mlb: post_settlement_audit failed for %s", market_id)
         return None
 
-    def _game_start_alerts(self, board: dict, now: float, ctx: dict) -> list[dict]:
-        """Delegate delivery timing to ``game_schedule`` (daily slate preview +
-        per-game thesis card + props-ready card ~1h out + now-live card) and
-        persist the de-dup state it returns. The WHEN logic lives in
-        game_schedule; the thesis CONTENT is built here via ``thesis_fn``."""
+    def _game_start_alerts(self, board: dict, now: float) -> list[dict]:
+        """Delegate Discord delivery timing + dedup to ``game_schedule`` (daily
+        slate preview + per-game angles card ~1h out + props-ready card when
+        Kalshi is on + now-live card) and persist the de-dup state it returns. The
+        angles CONTENT lives on the board (built + cached by ``_refresh_game_
+        theses``); this layer only renders + times the one-time push."""
         from core.timefmt import now_utc, to_central
         today_ct = to_central(now_utc()).date().isoformat()
         raw = self.memory.system.get_system_state(self._ALERT_STATE_KEY)
         prev_state = dict(raw) if isinstance(raw, dict) else {}
         specs, new_state = due_deliveries(
-            board, now, self.config, prev_state, today_ct,
-            thesis_fn=lambda game: self._make_thesis_card(game, ctx))
+            board, now, self.config, prev_state, today_ct)
         if new_state != prev_state:
             self.memory.system.set_system_state(self._ALERT_STATE_KEY, new_state)
         return specs
 
-    def _make_thesis_card(self, game: dict, ctx: dict):
-        """Build one game's thesis card at the ~60-min mark: resolve the cast
-        (game_book), generate venue-agnostic prop theses (tilted by each type's
-        proven win-rate), and record them to the thesis ledger for later
-        settlement. When the Kalshi pipeline is enabled, also fold in the Kalshi
-        markets this game lists (the board's resolved props as venue refs) as a
-        bonus tap-to-bet link; otherwise the card is purely the data-backed
-        leans. Best-effort — a failure just means no card for this game."""
-        from reporting.embeds.thesis_card import thesis_card_embed
-        try:
-            book = build_game_book(game, ctx)
-            theses = generate_theses(book, self.models, ctx,
-                                     reliability_fn=self._thesis_reliability)
-            # Venue refs only matter when the Kalshi pipeline is on; in the
-            # default thesis-only mode there is no venue layer (operators bet
-            # wherever they like), so the matcher gets no refs and every lean
-            # carries market=None.
-            refs = []
-            if cfg_get(self.config, "kalshi_pipeline_enabled", False):
-                refs = [{"market_id": p.get("market_id"), "player": p.get("player"),
-                         "market_type": p.get("market_type"), "line": p.get("line"),
-                         "kalshi_url": p.get("kalshi_url")}
-                        for p in (game.get("props") or [])]
-            cards = [m.to_dict() for m in match_markets(theses, refs)]
-            self._record_theses(cards)
-            self._cache_game_theses(game.get("game_pk") or game.get("game_id"),
-                                    cards)
-            return thesis_card_embed(game, cards)
-        except Exception:  # noqa: BLE001 — delivery is best-effort
-            log.exception("mlb: thesis card build failed for game %s",
-                          game.get("game_pk"))
-            return None
+    def _build_thesis_cards(self, game: dict, ctx: dict) -> list[dict]:
+        """The venue-agnostic angle cards for one game: resolve the cast
+        (game_book), drive the prop models into per-player back/fade leans (tilted
+        by each type's proven win-rate), and flatten to JSON-able cards. Pure
+        content — no caching, no ledger, no Discord. When the Kalshi pipeline is
+        on, folds in the game's listed markets as a bonus venue ref; otherwise the
+        cards are purely the data-backed leans. Returns ``[]`` when the cast can't
+        be resolved yet, so the caller knows to retry."""
+        book = build_game_book(game, ctx)
+        theses = generate_theses(book, self.models, ctx,
+                                 reliability_fn=self._thesis_reliability)
+        refs = []
+        if cfg_get(self.config, "kalshi_pipeline_enabled", False):
+            refs = [{"market_id": p.get("market_id"), "player": p.get("player"),
+                     "market_type": p.get("market_type"), "line": p.get("line"),
+                     "kalshi_url": p.get("kalshi_url")}
+                    for p in (game.get("props") or [])]
+        return [m.to_dict() for m in match_markets(theses, refs)]
 
     def _thesis_reliability(self, market_type: str, side: str):
         """A thesis type's settled win-rate for the generator's conviction tilt,
@@ -397,21 +389,53 @@ class MLBNiche(Niche):
             except Exception:  # noqa: BLE001 — cache write is best-effort
                 log.exception("mlb: cache game previews failed")
 
-    def _cache_game_theses(self, game_pk, cards: list[dict]) -> None:
-        """Publish a game's delivered theses to system_state (keyed by pk) so the
-        dashboard live board can show them. Bounded to the most recent games."""
-        if game_pk is None:
-            return
+    def _refresh_game_theses(self, slate, ctx: dict, now: float) -> None:
+        """Build + cache each coming-up game's angles to system_state (keyed by
+        pk) the moment its first pitch enters the ~60-min delivery window, so the
+        dashboard shows angles for every upcoming game independently of the
+        one-time Discord push — and a fresh mid-day/morning start immediately
+        backfills the games already inside the window.
+
+        Built once per game and recorded to the thesis ledger; an empty build (the
+        cast isn't resolvable yet — e.g. lineups not posted) is left uncached so
+        the next scan retries it. Games already cached, final, or outside the
+        window are skipped, so this is cheap. Best-effort — never raises."""
+        from niches.mlb.game_schedule import in_delivery_window
+        from niches.mlb.slate import FINAL
+        lead_min = cfg_get(self.config, "mlb_game_alert_lead_minutes", 60)
         try:
-            raw = self.memory.system.get_system_state(self._GAME_THESES_KEY)
-            store = dict(raw) if isinstance(raw, dict) else {}
-            store[str(int(game_pk))] = cards
-            if len(store) > 30:                       # keep it bounded
-                for stale in list(store.keys())[:-30]:
-                    store.pop(stale, None)
+            games = slate.games()
+        except Exception:  # noqa: BLE001 — empty slate is valid
+            return
+        raw = self.memory.system.get_system_state(self._GAME_THESES_KEY)
+        store = dict(raw) if isinstance(raw, dict) else {}
+        changed = False
+        for g in games:
+            pk = g.get("game_id") or g.get("game_pk")
+            if pk is None or str(int(pk)) in store:       # built once per game
+                continue
+            try:
+                if slate.game_state(g) == FINAL:
+                    continue
+                if not in_delivery_window(g.get("game_datetime"), now, lead_min):
+                    continue
+                cards = self._build_thesis_cards(g, ctx)
+                if not cards:                 # cast not resolvable yet → retry next scan
+                    continue
+                self._record_theses(cards)
+                store[str(int(pk))] = cards
+                changed = True
+            except Exception:  # noqa: BLE001 — one game ≠ skip the rest
+                log.exception("mlb: thesis refresh failed for %s", pk)
+        if not changed:
+            return
+        if len(store) > 30:                               # keep it bounded
+            for stale in list(store.keys())[:-30]:
+                store.pop(stale, None)
+        try:
             self.memory.system.set_system_state(self._GAME_THESES_KEY, store)
         except Exception:  # noqa: BLE001 — dashboard cache is best-effort
-            log.exception("mlb: cache_game_theses failed")
+            log.exception("mlb: cache game theses failed")
 
     def settle_due_theses(self, now: float) -> int:
         """Per-scan housekeeping: settle delivered theses whose game has finaled,

@@ -39,56 +39,63 @@ def test_card_says_no_angles_when_empty():
     assert "No strong prop angles" in desc
 
 
+def _game(now, minutes_out=30, **kw):
+    g = {"game_pk": 1, "home_team": "Pirates", "away_team": "Cubs",
+         "venue": "PNC", "state": "pregame",
+         "game_datetime": _iso(now + minutes_out * 60), "actionable_props": []}
+    g.update(kw)
+    return g
+
+
 def test_due_deliveries_emits_thesis_card_before_props_card():
-    # With the Kalshi pipeline ON, both cards deliver, thesis first.
+    # With the Kalshi pipeline ON, both cards deliver, the angles card (rendered
+    # from the board's cached theses) first.
     now = 1_000_000.0
-    game = {"game_pk": 1, "home_team": "Pirates", "away_team": "Cubs",
-            "venue": "PNC", "state": "pregame",
-            "game_datetime": _iso(now + 30 * 60), "actionable_props": []}
-    board = {"games": [game], "top_candidates": []}
+    board = {"games": [_game(now, theses=[_card()])], "top_candidates": []}
     cfg = types.SimpleNamespace(mlb_game_alert_lead_minutes=60,
                                 kalshi_pipeline_enabled=True)
-
-    calls = []
-
-    def thesis_fn(g):
-        calls.append(g["game_pk"])
-        return thesis_card_embed(g, [_card()])
-
-    specs, _ = due_deliveries(board, now, cfg, {}, "2026-06-21",
-                              thesis_fn=thesis_fn)
+    specs, state = due_deliveries(board, now, cfg, {}, "2026-06-21")
     titles = [s["embed"]["title"] for s in specs]
-    assert calls == [1]                        # thesis_fn invoked once for the game
-    # Thesis card precedes the props-ready card.
     t_idx = next(i for i, t in enumerate(titles) if "today's angles" in t)
     p_idx = next(i for i, t in enumerate(titles) if "bet these" in t)
     assert t_idx < p_idx
+    assert "pregame:1" in state                # a real delivery → deduped
 
 
 def test_due_deliveries_thesis_only_when_kalshi_disabled():
-    # Default (Kalshi pipeline OFF): the thesis card is the whole deliverable —
+    # Default (Kalshi pipeline OFF): the angles card is the whole deliverable —
     # no Kalshi-specific props-ready card.
     now = 1_000_000.0
-    game = {"game_pk": 1, "home_team": "Pirates", "away_team": "Cubs",
-            "venue": "PNC", "state": "pregame",
-            "game_datetime": _iso(now + 30 * 60), "actionable_props": []}
-    board = {"games": [game], "top_candidates": []}
+    board = {"games": [_game(now, theses=[_card()])], "top_candidates": []}
     cfg = types.SimpleNamespace(mlb_game_alert_lead_minutes=60)  # flag absent → off
-
-    specs, _ = due_deliveries(board, now, cfg, {}, "2026-06-21",
-                              thesis_fn=lambda g: thesis_card_embed(g, [_card()]))
+    specs, _ = due_deliveries(board, now, cfg, {}, "2026-06-21")
     titles = [s["embed"]["title"] for s in specs]
-    assert any("today's angles" in t for t in titles)        # thesis card present
+    assert any("today's angles" in t for t in titles)        # angles card present
     assert not any("bet these" in t for t in titles)         # no props-ready card
 
 
-def test_thesis_fn_not_called_before_lead_window():
+def test_pregame_not_marked_until_angles_ready():
+    # A game in the window whose angles aren't cached yet (empty theses) with
+    # Kalshi off pushes nothing and is left UNMARKED, so the next scan retries —
+    # the core fix for "no angles on a mid-day start".
     now = 1_000_000.0
-    game = {"game_pk": 1, "home_team": "P", "away_team": "C", "state": "pregame",
-            "game_datetime": _iso(now + 180 * 60)}
-    board = {"games": [game], "top_candidates": []}
+    board = {"games": [_game(now, theses=[])], "top_candidates": []}
     cfg = types.SimpleNamespace(mlb_game_alert_lead_minutes=60)
-    calls = []
-    due_deliveries(board, now, cfg, {}, "2026-06-21",
-                   thesis_fn=lambda g: calls.append(g) or None)
-    assert calls == []                         # 3h out, 60-min lead → not yet
+    specs, state = due_deliveries(board, now, cfg, {}, "2026-06-21")
+    assert not any("today's angles" in s["embed"]["title"] for s in specs)
+    assert "pregame:1" not in state            # not deduped → will retry
+    # Once the niche has cached the angles, the next scan delivers and marks it.
+    board["games"][0]["theses"] = [_card()]
+    specs2, state2 = due_deliveries(board, now, cfg, state, "2026-06-21")
+    assert any("today's angles" in s["embed"]["title"] for s in specs2)
+    assert "pregame:1" in state2
+
+
+def test_no_angles_card_before_lead_window():
+    now = 1_000_000.0
+    board = {"games": [_game(now, minutes_out=180, theses=[_card()])],
+             "top_candidates": []}
+    cfg = types.SimpleNamespace(mlb_game_alert_lead_minutes=60)
+    specs, state = due_deliveries(board, now, cfg, {}, "2026-06-21")
+    assert not any("today's angles" in s["embed"]["title"] for s in specs)
+    assert "pregame:1" not in state            # 3h out → not in window yet

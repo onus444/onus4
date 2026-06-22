@@ -100,3 +100,65 @@ def test_no_props_card_outside_lead_window_then_live_card():
         assert niche.due_notifications(now + 3 * 3600 + 60) == []
     finally:
         mem.close()
+
+
+def _fake_cards(player="Ace"):
+    return [{"player": player, "market_type": "player_strikeouts",
+             "side": "YES", "headline": f"BACK — {player}"}]
+
+
+def test_refresh_game_theses_caches_in_window_and_builds_once(monkeypatch):
+    # A fresh start backfills angles for an in-window game into the dashboard
+    # cache (mlb_game_theses), and builds each game exactly once.
+    now = 1_000_000.0
+    mem = MarketMemory(":memory:")
+    try:
+        slate = _Slate(_game(now))            # 30 min out → inside the window
+        niche = _niche_with(slate, mem)
+        calls = []
+        monkeypatch.setattr(niche, "_build_thesis_cards",
+                            lambda g, ctx: calls.append(g.get("game_id"))
+                            or _fake_cards())
+        niche._refresh_game_theses(slate, {"memory": mem}, now)
+        cached = mem.system.get_system_state("mlb_game_theses")
+        assert cached and cached["1"][0]["player"] == "Ace"
+        # Already cached → the second pass skips the build.
+        niche._refresh_game_theses(slate, {"memory": mem}, now)
+        assert calls == [1]
+    finally:
+        mem.close()
+
+
+def test_refresh_game_theses_retries_when_cast_unresolved(monkeypatch):
+    # An empty build (lineup not posted yet) caches nothing, so the next scan
+    # retries — the self-healing behavior behind "angles on a mid-day start".
+    now = 1_000_000.0
+    mem = MarketMemory(":memory:")
+    try:
+        slate = _Slate(_game(now))
+        niche = _niche_with(slate, mem)
+        monkeypatch.setattr(niche, "_build_thesis_cards", lambda g, ctx: [])
+        niche._refresh_game_theses(slate, {"memory": mem}, now)
+        assert not mem.system.get_system_state("mlb_game_theses")
+        # Cast resolves → the retry caches it.
+        monkeypatch.setattr(niche, "_build_thesis_cards",
+                            lambda g, ctx: _fake_cards())
+        niche._refresh_game_theses(slate, {"memory": mem}, now)
+        assert mem.system.get_system_state("mlb_game_theses")["1"]
+    finally:
+        mem.close()
+
+
+def test_refresh_game_theses_skips_out_of_window(monkeypatch):
+    # A game still hours away gets no angles yet (the early read covers it).
+    now = 1_000_000.0
+    mem = MarketMemory(":memory:")
+    try:
+        far = _Slate(_game(now, game_datetime=_iso(now + 3 * 3600)))  # 3h out
+        niche = _niche_with(far, mem)
+        monkeypatch.setattr(niche, "_build_thesis_cards",
+                            lambda g, ctx: _fake_cards())
+        niche._refresh_game_theses(far, {"memory": mem}, now)
+        assert not mem.system.get_system_state("mlb_game_theses")
+    finally:
+        mem.close()
