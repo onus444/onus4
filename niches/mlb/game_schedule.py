@@ -70,13 +70,17 @@ def due_deliveries(board: dict, now: float, config, prev_state: dict,
         pre_key = f"pregame:{pk}"
         if (epoch is not None and pre_key not in state
                 and 0 < (epoch - now) / 60.0 <= lead_min):
-            # Lead with the thesis card (the product, good on any book); the
-            # props-ready card follows as the Kalshi-specific bet list.
+            # Lead with the thesis card (the product, good on any book).
             if thesis_fn is not None:
                 t_embed = thesis_fn(g)
                 if t_embed:
                     specs.append({"embed": t_embed, "priority": None})
-            specs.append({"embed": props_ready_embed(g, now), "priority": None})
+            # The props-ready card is the Kalshi-specific bet list — only useful
+            # when the Kalshi pipeline is on. In thesis-only mode the thesis card
+            # is the whole deliverable (operators bet wherever they want).
+            if cfg_get(config, "kalshi_pipeline_enabled", False):
+                specs.append({"embed": props_ready_embed(g, now),
+                              "priority": None})
             new_marks[pre_key] = now
         live_key = f"live:{pk}"
         if g.get("state") == LIVE and live_key not in state:

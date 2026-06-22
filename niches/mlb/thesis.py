@@ -11,12 +11,16 @@ It owns no prop math (the models own that, and the generator reuses them with
 zero duplication) and no Kalshi/market concepts (the market matcher attaches a
 venue as a bonus). It only enumerates candidates from the substrate, drives the
 models, measures each result against the typical line for that prop type, and
-ranks the convincing ones.
+selects the leans to deliver: every player's strongest lean (so the card covers
+the whole cast — a prop idea for each player), plus any additional lean that
+clears its type's edge bar (the standout multi-angle players).
 
 The per-type ``baseline`` (the typical YES/over probability for a standard prop)
-and ``min_edge`` gate are deliberate v1 references; the thesis-type outcome ledger
-calibrates which thesis types actually win over time, so imperfect baselines
-self-correct rather than mislead.
+and ``min_edge`` bar are deliberate v1 references; the ``min_edge`` no longer
+suppresses a player (their best lean is always delivered), it only flags which
+leans are high-conviction. The thesis-type outcome ledger calibrates which thesis
+types actually win over time, so imperfect baselines self-correct rather than
+mislead.
 """
 
 from __future__ import annotations
@@ -74,6 +78,11 @@ class Thesis:
     conviction: float         # |edge| * confidence — the ranking key
     confidence: float
     opposing_pitcher: str | None
+    # True when |edge| clears the type's min_edge bar — a high-conviction angle.
+    # A player's strongest lean is always delivered (so every player gets a prop
+    # idea); ``convincing`` distinguishes the standout angles from the modest
+    # "best available" lean a quiet player still gets.
+    convincing: bool = False
     reasons: list[str] = field(default_factory=list)
     # The data inputs that produced this lean (the model's own feature stamp:
     # the player's rate, expected value, matchup factors, park, confidence
@@ -102,25 +111,50 @@ def generate_theses(game_book: GameBook, models: dict, context: dict,
     """Ranked theses (strongest conviction first) for one game. ``models`` maps
     market_type -> model instance (the niche's ``self.models``).
 
+    Every projected starter gets a prop idea: each player's single strongest
+    lean is always returned (even a modest one), plus any *additional* leans that
+    clear their type's edge bar — so the card covers the whole cast without
+    flooding it with marginal secondary angles.
+
     ``reliability_fn(market_type, side) -> {games, win_rate}`` is optional: when
     given, each thesis's conviction is tilted toward the proven win-rate of its
     type (shrunk by sample size), so types that actually win rank higher and
     types that don't fade — v1 baselines self-correcting from real outcomes.
-    Best-effort: a model that abstains or raises yields no thesis."""
-    out: list[Thesis] = []
+    Best-effort: a model that abstains or raises yields no thesis for that line."""
+    candidates: list[Thesis] = []
     for spec in specs:
         model = models.get(spec.market_type)
         if model is None:
             continue
         if spec.subject == "pitcher":
-            out.extend(_pitcher_theses(spec, model, game_book, context))
+            candidates.extend(_pitcher_theses(spec, model, game_book, context))
         else:
-            out.extend(_batter_theses(spec, model, game_book, context))
+            candidates.extend(_batter_theses(spec, model, game_book, context))
+    out = _select_leans(candidates)
     if reliability_fn is not None:
         for t in out:
             t.conviction = round(t.conviction
                                  * _reliability_mult(reliability_fn, t), 4)
     out.sort(key=lambda t: t.conviction, reverse=True)
+    return out
+
+
+def _select_leans(candidates: list[Thesis]) -> list[Thesis]:
+    """Keep every player's strongest lean (always), plus any additional lean that
+    cleared its type's edge bar. The strongest-per-player guarantee is what makes
+    the card cover the whole cast; the ``convincing`` extras are the standout
+    multi-angle players (a slugger who's also a total-bases lean)."""
+    best_by_player: dict[tuple, Thesis] = {}
+    for t in candidates:
+        key = (t.player_id, normalize_player_name(t.player))
+        cur = best_by_player.get(key)
+        if cur is None or t.conviction > cur.conviction:
+            best_by_player[key] = t
+    out: list[Thesis] = []
+    for t in candidates:
+        key = (t.player_id, normalize_player_name(t.player))
+        if t is best_by_player[key] or t.convincing:
+            out.append(t)
     return out
 
 
@@ -231,8 +265,9 @@ def _build(spec, model, gb, player, player_id, meta, context, extra_reasons,
 
     prob = float(pred.quant_prob)
     edge = prob - spec.baseline
-    if abs(edge) < spec.min_edge:
-        return None
+    # No edge gate here: every player gets their best lean (selection happens in
+    # _select_leans). ``convincing`` records whether this one cleared the bar.
+    convincing = abs(edge) >= spec.min_edge
     side = "YES" if edge > 0 else "NO"
     confidence = float(pred.confidence if pred.confidence is not None else 0.5)
     label = spec.more_label if side == "YES" else spec.less_label
@@ -250,4 +285,4 @@ def _build(spec, model, gb, player, player_id, meta, context, extra_reasons,
         model_prob=round(prob, 4), baseline=spec.baseline,
         edge=round(edge, 4), conviction=round(abs(edge) * confidence, 4),
         confidence=round(confidence, 3), opposing_pitcher=opposing_pitcher,
-        reasons=reasons, evidence=evidence)
+        convincing=convincing, reasons=reasons, evidence=evidence)

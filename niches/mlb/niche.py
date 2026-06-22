@@ -313,19 +313,26 @@ class MLBNiche(Niche):
     def _make_thesis_card(self, game: dict, ctx: dict):
         """Build one game's thesis card at the ~60-min mark: resolve the cast
         (game_book), generate venue-agnostic prop theses (tilted by each type's
-        proven win-rate), record them to the thesis ledger for later settlement,
-        and fold in the Kalshi markets this game already lists (reusing the
-        board's resolved props as venue refs). Best-effort — a failure just means
-        no card for this game."""
+        proven win-rate), and record them to the thesis ledger for later
+        settlement. When the Kalshi pipeline is enabled, also fold in the Kalshi
+        markets this game lists (the board's resolved props as venue refs) as a
+        bonus tap-to-bet link; otherwise the card is purely the data-backed
+        leans. Best-effort — a failure just means no card for this game."""
         from reporting.embeds.thesis_card import thesis_card_embed
         try:
             book = build_game_book(game, ctx)
             theses = generate_theses(book, self.models, ctx,
                                      reliability_fn=self._thesis_reliability)
-            refs = [{"market_id": p.get("market_id"), "player": p.get("player"),
-                     "market_type": p.get("market_type"), "line": p.get("line"),
-                     "kalshi_url": p.get("kalshi_url")}
-                    for p in (game.get("props") or [])]
+            # Venue refs only matter when the Kalshi pipeline is on; in the
+            # default thesis-only mode there is no venue layer (operators bet
+            # wherever they like), so the matcher gets no refs and every lean
+            # carries market=None.
+            refs = []
+            if cfg_get(self.config, "kalshi_pipeline_enabled", False):
+                refs = [{"market_id": p.get("market_id"), "player": p.get("player"),
+                         "market_type": p.get("market_type"), "line": p.get("line"),
+                         "kalshi_url": p.get("kalshi_url")}
+                        for p in (game.get("props") or [])]
             cards = [m.to_dict() for m in match_markets(theses, refs)]
             self._record_theses(cards)
             self._cache_game_theses(game.get("game_pk") or game.get("game_id"),

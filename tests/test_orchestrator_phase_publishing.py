@@ -104,12 +104,17 @@ def test_poll_dashboard_commands_heartbeats(orch, monkeypatch):
 
 def test_scan_niche_heartbeats_per_market(orch, monkeypatch):
     # Each market in a niche scan re-publishes "scanning" with generic progress
-    # detail, so a long cycle keeps refreshing the liveness signal.
+    # detail, so a long cycle keeps refreshing the liveness signal. This is the
+    # Kalshi prediction loop, so enable the pipeline (off by default).
+    orch.config.kalshi_pipeline_enabled = True
     from venues.base import Market
     markets = [Market(market_id="m1", venue="paper", title="A"),
                Market(market_id="m2", venue="paper", title="B")]
     monkeypatch.setattr(orch, "_prioritized_markets",
                         lambda name, niche: markets)
+    # Keep the maker-fill tick offline (no orderbook fetch) — this test is about
+    # the per-market heartbeat, not the venue.
+    monkeypatch.setattr(orch.venue, "tick", lambda market_id: [])
     # Both quant and the AI standalone abstain → each market is set-phased then
     # skipped, exercising only the per-market heartbeat path.
     monkeypatch.setattr(orch.quant, "predict", lambda niche, market: None)

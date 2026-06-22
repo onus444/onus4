@@ -22,7 +22,10 @@ def _board(now, minutes_out=30, state="pregame", props=None):
 
 
 def _cfg(lead=60):
-    return types.SimpleNamespace(mlb_game_alert_lead_minutes=lead)
+    # These tests exercise the props-ready (Kalshi) card delivery + dedup, so the
+    # Kalshi pipeline is enabled (it is off by default in production).
+    return types.SimpleNamespace(mlb_game_alert_lead_minutes=lead,
+                                 kalshi_pipeline_enabled=True)
 
 
 def test_preview_and_props_card_fire_then_dedup():

@@ -40,12 +40,14 @@ def test_card_says_no_angles_when_empty():
 
 
 def test_due_deliveries_emits_thesis_card_before_props_card():
+    # With the Kalshi pipeline ON, both cards deliver, thesis first.
     now = 1_000_000.0
     game = {"game_pk": 1, "home_team": "Pirates", "away_team": "Cubs",
             "venue": "PNC", "state": "pregame",
             "game_datetime": _iso(now + 30 * 60), "actionable_props": []}
     board = {"games": [game], "top_candidates": []}
-    cfg = types.SimpleNamespace(mlb_game_alert_lead_minutes=60)
+    cfg = types.SimpleNamespace(mlb_game_alert_lead_minutes=60,
+                                kalshi_pipeline_enabled=True)
 
     calls = []
 
@@ -61,6 +63,23 @@ def test_due_deliveries_emits_thesis_card_before_props_card():
     t_idx = next(i for i, t in enumerate(titles) if "today's angles" in t)
     p_idx = next(i for i, t in enumerate(titles) if "bet these" in t)
     assert t_idx < p_idx
+
+
+def test_due_deliveries_thesis_only_when_kalshi_disabled():
+    # Default (Kalshi pipeline OFF): the thesis card is the whole deliverable —
+    # no Kalshi-specific props-ready card.
+    now = 1_000_000.0
+    game = {"game_pk": 1, "home_team": "Pirates", "away_team": "Cubs",
+            "venue": "PNC", "state": "pregame",
+            "game_datetime": _iso(now + 30 * 60), "actionable_props": []}
+    board = {"games": [game], "top_candidates": []}
+    cfg = types.SimpleNamespace(mlb_game_alert_lead_minutes=60)  # flag absent → off
+
+    specs, _ = due_deliveries(board, now, cfg, {}, "2026-06-21",
+                              thesis_fn=lambda g: thesis_card_embed(g, [_card()]))
+    titles = [s["embed"]["title"] for s in specs]
+    assert any("today's angles" in t for t in titles)        # thesis card present
+    assert not any("bet these" in t for t in titles)         # no props-ready card
 
 
 def test_thesis_fn_not_called_before_lead_window():

@@ -15,8 +15,10 @@ from __future__ import annotations
 from core.timefmt import iso_to_epoch
 from reporting.embeds.style import EDGE, clock_time, make_embed
 
-# How many theses to show on one card (strongest conviction first).
-_MAX_THESES = 6
+# How many theses to show on one card (strongest conviction first). Sized to
+# cover a full game's projected cast (both starters + posted lineups) so the
+# card delivers a prop idea for every player; Discord caps the rendered length.
+_MAX_THESES = 24
 
 
 def _thesis_block(t: dict) -> str:
@@ -26,7 +28,7 @@ def _thesis_block(t: dict) -> str:
     summary = t.get("summary_line")
     if summary:
         bits.append(summary)
-    for reason in (t.get("reasons") or [])[:3]:
+    for reason in (t.get("reasons") or [])[:2]:
         bits.append(f"• {reason}")
     url = t.get("kalshi_url")
     if url:
@@ -50,8 +52,9 @@ def thesis_card_embed(game: dict, theses: list[dict]) -> dict:
     if theses:
         blocks = [_thesis_block(t) for t in theses[:_MAX_THESES]]
         body = "\n\n".join(blocks)
-        description = (f"_First pitch {when}. Data-backed prop angles — good on "
-                       f"any book; Kalshi links where listed._\n\n{body}")
+        description = (f"_First pitch {when}. Data-backed prop angles for the "
+                       f"projected cast — good on any book, bet wherever you "
+                       f"like._\n\n{body}")
     else:
         description = (f"_First pitch {when}. No strong prop angles for this "
                        f"game — the data doesn't favor a side worth betting._")

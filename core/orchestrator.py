@@ -632,6 +632,16 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
         return view
 
     # ------------------------------------------------------------- scan
+    def _kalshi_pipeline_enabled(self) -> bool:
+        """Whether the Kalshi market pipeline runs this session: autonomous
+        discovery, the top-N prioritized prediction loop, the per-prediction AI
+        orchestrator, and edge/venue betting. OFF by default — the product is the
+        pure-quant per-game thesis cards, which the niches publish via their
+        notification hook independently of this pipeline. Flip
+        ``kalshi_pipeline_enabled`` True to restore the full discover -> predict
+        -> bet loop. See config/global_config.py."""
+        return bool(cfg_get(self.config, "kalshi_pipeline_enabled", False))
+
     def scan_niche(self, niche_name: str) -> dict:
         """One full pass over one niche. Returns a small stats dict."""
         self._set_phase("scanning", {"niche": niche_name})
@@ -645,6 +655,15 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
                                               {"niche": niche_name})
             self.guardian.notify("kill_switch_active",
                                  {"niche": niche_name, "action": "scan skipped"})
+            return stats
+
+        if not self._kalshi_pipeline_enabled():
+            # Thesis-only mode: no market discovery, no prioritized prediction,
+            # no AI orchestrator, no betting. The per-game thesis cards are
+            # produced by _emit_niche_notifications / _settle_niche_theses, which
+            # run regardless of this guard.
+            log.debug("scan(%s): kalshi pipeline disabled — thesis-only mode",
+                      niche_name)
             return stats
 
         markets = self._prioritized_markets(niche_name, niche)
@@ -925,10 +944,13 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
         self.llm_budget.start_cycle()
         # Reset the per-cycle portfolio-rotation budget (Sprint 11 §C).
         self.rotation.start_cycle()
-        interval = max(1, cfg_get(self.config, "discovery_interval_scans", 6))
-        # Discovery on the first scan and every N scans thereafter.
-        if not self._discovered or (self._scan_count - 1) % interval == 0:
-            self._discovery_pass()
+        # Discovery on the first scan and every N scans thereafter — only when
+        # the Kalshi market pipeline is enabled. In thesis-only mode there are no
+        # markets to discover (the product is the niches' quant thesis cards).
+        if self._kalshi_pipeline_enabled():
+            interval = max(1, cfg_get(self.config, "discovery_interval_scans", 6))
+            if not self._discovered or (self._scan_count - 1) % interval == 0:
+                self._discovery_pass()
         for name in self.niches:
             # A niche toggled off (persistent niche_status table, Sprint 13) or
             # disabled in-session is skipped: still tracked, never scanned, until
@@ -980,7 +1002,12 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
 
     def _emit_niche_repredictions(self) -> None:
         """Re-run the prediction pipeline on markets a niche flagged for re-price
-        this scan (material game-time signal changes). Best-effort per niche."""
+        this scan (material game-time signal changes). Best-effort per niche.
+
+        Part of the Kalshi market pipeline (it re-prices followed markets through
+        the AI orchestrator), so it is skipped in thesis-only mode."""
+        if not self._kalshi_pipeline_enabled():
+            return
         now = time.time()
         for name, niche in self.niches.items():
             status = self.memory.get_niche_status(name)

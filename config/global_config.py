@@ -252,6 +252,25 @@ class GlobalConfig:
         self.discovery_fallback_to_match = True
 
         # ------------------------------------------------------------------
+        # Kalshi market pipeline — the master switch for the venue layer.
+        # ------------------------------------------------------------------
+        # The system's product is the per-game, per-player back/fade thesis
+        # cards: pure-quant predictions produced by each niche's notification
+        # hook (due_notifications -> thesis card) and settled by settle_due_
+        # theses. That path uses NO AI and needs no venue.
+        #
+        # This flag governs the SEPARATE Kalshi pipeline: autonomous market
+        # discovery (the LLM series classifier + prop-ticker learner), the top-N
+        # prioritized prediction loop, the per-prediction AI orchestrator, and
+        # edge/venue (paper) betting — plus the "where to bet it on Kalshi" bonus
+        # link folded onto each thesis card. OFF by default: operators take the
+        # theses and bet wherever they want. No code is removed — flip this True
+        # (or set ONUS4_KALSHI_PIPELINE_ENABLED=true) to restore the full
+        # discover -> predict -> AI -> bet loop and the Kalshi links.
+        self.kalshi_pipeline_enabled = _env_bool(
+            "ONUS4_KALSHI_PIPELINE_ENABLED", False)
+
+        # ------------------------------------------------------------------
         # CS2 data (PandaScore — canonical live feed)
         # ------------------------------------------------------------------
         self.pandascore_api_key = os.environ.get("PANDASCORE_API_KEY", "")
