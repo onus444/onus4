@@ -24,20 +24,75 @@ _PLATOON = {
 }
 
 
+# Shrinkage for the player-specific split: with K=80 PA, a hitter needs a real
+# vs-hand sample before their own platoon split overrides the structural L/R
+# table — early season leans on the table, late season on the player.
+_SPLIT_K = 80.0
+
+
 def platoon_patch(meta: dict, context: dict) -> dict:
-    """``{platoon_factor, batter_bats, pitcher_throws}`` or ``{}``."""
+    """``{platoon_factor, batter_bats, pitcher_throws, ...}`` or ``{}``. Prefers
+    the hitter's OWN vs-hand performance (their season split relative to their
+    overall line), shrunk by sample toward the generic L/R table — so the platoon
+    multiplier is player-specific when the data supports it, structural when it
+    doesn't."""
     if meta.get("market_type") == "player_strikeouts":
         return {}  # platoon is a batter-side contact signal
     batter_hand = _batter_hand(meta, context)
     pitcher_hand = _pitcher_hand(meta, context)
     if not batter_hand or not pitcher_hand:
         return {}
-    factor = platoon_factor(batter_hand, pitcher_hand)
-    return {
+    structural = platoon_factor(batter_hand, pitcher_hand)
+    patch = {
         "batter_bats": batter_hand,
         "pitcher_throws": pitcher_hand,
-        "platoon_factor": round(factor, 3),
     }
+    player_factor, pa, extra = _player_platoon(meta, context, pitcher_hand,
+                                               structural)
+    if player_factor is not None:
+        # Shrink the player split toward the structural table by sample size.
+        w = pa / (pa + _SPLIT_K)
+        factor = max(0.85, min(1.15, (1.0 - w) * structural + w * player_factor))
+        patch.update(extra)
+        patch["platoon_vs_hand_pa"] = pa
+    else:
+        factor = structural
+    patch["platoon_factor"] = round(factor, 3)
+    return patch
+
+
+def _player_platoon(meta: dict, context: dict, pitcher_hand: str,
+                    structural: float):
+    """The hitter's own platoon multiplier from their vs-hand OPS relative to
+    their overall OPS, plus the sample PA and evidence fields. ``(None, 0, {})``
+    when the splits aren't available — the caller falls back to the table."""
+    api = context.get("mlb_stats_api")
+    pid = meta.get("subject_player_id") or meta.get("player_id")
+    if (api is None or not pid
+            or not hasattr(api, "get_batter_split_vs_hand")):
+        return None, 0, {}
+    try:
+        split = api.get_batter_split_vs_hand(int(pid), pitcher_hand) or {}
+        overall = api.get_batter_season_stats(int(pid)) or {}
+    except Exception:  # noqa: BLE001 — optional refinement
+        return None, 0, {}
+    vs_ops = split.get("ops")
+    pa = split.get("pa") or 0
+    overall_ops = _ops(overall)
+    if not vs_ops or not overall_ops or pa <= 0:
+        return None, 0, {}
+    ratio = max(0.80, min(1.25, float(vs_ops) / overall_ops))
+    return ratio, int(pa), {
+        "batter_vs_hand_ops": round(float(vs_ops), 3),
+        "batter_overall_ops": round(overall_ops, 3),
+    }
+
+
+def _ops(season: dict) -> float | None:
+    obp, slg = season.get("OBP"), season.get("SLG")
+    if obp is None or slg is None:
+        return None
+    return float(obp) + float(slg)
 
 
 def platoon_factor(batter_bats: str, pitcher_throws: str) -> float:

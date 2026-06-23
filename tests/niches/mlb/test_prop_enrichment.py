@@ -123,6 +123,39 @@ def test_platoon_factor_same_and_opposite_hands():
     assert patch["platoon_factor"] == pytest.approx(1.06)
 
 
+class _SplitAPI(_LineupAPI):
+    """A hitter who mashes LHP (vs-L OPS 1.000 over a big sample) on an overall
+    .800 OPS — a real reverse-platoon edge the static table can't see."""
+    def __init__(self, pa=320):
+        super().__init__()
+        self._pa = pa
+
+    def get_batter_split_vs_hand(self, pid, hand, season=None):
+        return {"hand": "vl", "pa": self._pa, "ops": 1.000}
+
+    def get_batter_season_stats(self, pid, season=None):
+        return {"OBP": 0.350, "SLG": 0.450}   # overall OPS 0.800
+
+
+def test_platoon_uses_player_specific_split_on_big_sample():
+    patch = platoon_patch(
+        {"market_type": "player_total_bases", "subject_player_id": 592450,
+         "probable_pitcher_opponent_id": 592836}, _ctx(api=_SplitAPI(pa=320)))
+    # vs-L OPS 1.000 / overall .800 = 1.25 (clamped), big sample → well above the
+    # structural R-vs-L 1.06.
+    assert patch["platoon_factor"] > 1.10
+    assert patch["batter_vs_hand_ops"] == 1.0
+    assert patch["platoon_vs_hand_pa"] == 320
+
+
+def test_platoon_small_sample_shrinks_toward_table():
+    patch = platoon_patch(
+        {"market_type": "player_total_bases", "subject_player_id": 592450,
+         "probable_pitcher_opponent_id": 592836}, _ctx(api=_SplitAPI(pa=10)))
+    # 10 PA carries little weight, so the factor stays close to structural 1.06.
+    assert 1.05 < patch["platoon_factor"] < 1.12
+
+
 def test_workload_projects_ip_from_recent_starts():
     patch = workload_patch(
         {"market_type": "player_strikeouts", "subject_player_id": 694973},

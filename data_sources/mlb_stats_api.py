@@ -675,6 +675,46 @@ class MLBStatsAPISource(DataSource):
         return self._cached(("batter_stats", player_id, season), _produce,
                             self._stats_ttl)
 
+    def get_batter_split_vs_hand(self, player_id: int, hand: str,
+                                 season: int | None = None) -> dict:
+        """A hitter's season split vs LHP or RHP: ``{hand, pa, avg, obp, slg,
+        ops}`` or ``{}``. ``hand`` is the PITCHER's throwing hand ('L'/'R'); the
+        platoon model compares this to the hitter's overall line for a player-
+        specific edge instead of a generic L/R table. {} degrades cleanly."""
+        if not player_id or statsapi is None or not hand:
+            return {}
+        code = "vl" if str(hand).strip().upper().startswith("L") else "vr"
+        season = season or self._current_season()
+
+        def _produce() -> dict:
+            try:
+                resp = statsapi.get("people", {
+                    "personIds": int(player_id),
+                    "hydrate": (f"stats(group=[hitting],type=[statSplits],"
+                                f"sitCodes=[{code}],season={season})")})
+            except Exception as exc:  # noqa: BLE001
+                log.info("mlb: batter split %s vs %s failed: %s",
+                         player_id, code, exc)
+                return {}
+            for person in (resp or {}).get("people") or []:
+                for block in person.get("stats") or []:
+                    for sp in block.get("splits") or []:
+                        st = sp.get("stat") or {}
+                        if not st:
+                            continue
+                        return {
+                            "hand": code,
+                            "pa": _to_int(st.get("plateAppearances")),
+                            "avg": _to_float(st.get("avg")),
+                            "obp": _to_float(st.get("obp")),
+                            "slg": _to_float(st.get("slg")),
+                            "ops": _to_float(st.get("ops")),
+                        }
+            return {}
+
+        return self._cached(("batter_split", player_id, code, season),
+                            _produce, self._stats_ttl) or {}
+
     def get_head_to_head(self, team_a_id: int, team_b_id: int,
                          season: int | None = None) -> dict:
         """This season's head-to-head between two teams: ``{games, a_wins,
