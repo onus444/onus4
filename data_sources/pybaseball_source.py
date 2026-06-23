@@ -38,6 +38,11 @@ from data_sources.base import DataSource, SourceHealth
 
 log = logging.getLogger(__name__)
 
+# How long a FAILED season-leaderboard fetch is held before another attempt — the
+# circuit-breaker cooldown that prevents a blocked source (e.g. a 403) from being
+# re-hit once per player. Short enough to recover quickly when the source returns.
+_LEADERBOARD_FAIL_TTL = 300.0
+
 
 def _first_nonempty(*frames):
     """The first DataFrame that is present and non-empty, else None.
@@ -87,6 +92,13 @@ class PyBaseballSource(DataSource):
         # In-process memo on top of the disk cache, so repeat lookups within a
         # scan cycle don't even touch the filesystem.
         self._memo: dict[str, tuple[float, Any]] = {}
+        # Season leaderboards are identical across players, so they're fetched
+        # ONCE and shared. Each entry is (fetched_at, ttl, records); a failed
+        # fetch is held briefly under a short TTL (the circuit breaker) so a
+        # blocked/down source is not re-hit per player. ``_lb_ok`` records the
+        # last outcome per leaderboard for the data-health surface.
+        self._lb_memo: dict[str, tuple[float, float, list]] = {}
+        self._lb_ok: dict[str, bool] = {}
 
     # ------------------------------------------------------- lazy import
     def _pyb(self):
@@ -106,6 +118,43 @@ class PyBaseballSource(DataSource):
     @staticmethod
     def _current_season() -> int:
         return datetime.now().year
+
+    # ------------------------------------------------- shared leaderboards
+    def _leaderboard(self, name: str, fetch: Callable[[], Any]) -> list[dict]:
+        """A season leaderboard fetched ONCE and shared across every player that
+        reads it. Success is cached long (player-stats TTL) on disk + memo; a
+        FAILURE (source blocked/down/empty) is negative-cached in-memory under a
+        short TTL — the circuit breaker that turns a per-player 403 storm into one
+        attempt per cooldown. Returns [] on failure; never raises. Records the
+        outcome in ``_lb_ok`` so the data-health surface can report it."""
+        now = time.time()
+        hit = self._lb_memo.get(name)
+        if hit and now - hit[0] < hit[1]:
+            return hit[2]
+        path = self._cache_path(f"leaderboard:{name}")
+        disk = self._read_disk(path, self._ttl_player, now)
+        if disk:
+            self._lb_memo[name] = (now, self._ttl_player, disk)
+            self._lb_ok[name] = True
+            return disk
+        try:
+            recs = self._df_records(fetch())
+        except Exception as exc:  # noqa: BLE001 — a dead leaderboard ≠ a crash
+            log.info("pybaseball leaderboard %s failed: %s", name, exc)
+            recs = []
+        self._lb_ok[name] = bool(recs)
+        if recs:
+            self._lb_memo[name] = (now, self._ttl_player, recs)
+            self._write_disk(path, recs)
+        else:
+            # Circuit open: hold the empty briefly so we don't re-hit per player.
+            self._lb_memo[name] = (now, _LEADERBOARD_FAIL_TTL, [])
+        return recs
+
+    def leaderboard_ok(self, name: str) -> Optional[bool]:
+        """The last fetch outcome for a named leaderboard (True/False), or None if
+        it hasn't been consulted this run — read by the data-health surface."""
+        return self._lb_ok.get(name)
 
     # ------------------------------------------------------- disk cache
     def _disk_cached(self, key: str, ttl: float, producer: Callable[[], Any]):
@@ -323,62 +372,69 @@ class PyBaseballSource(DataSource):
         return self._disk_cached(f"splits:{team_abbr}:{split_type}:{season}",
                                  self._ttl_splits, _produce)
 
+    # Named Savant leaderboards (origin of the expected stats), shared once each.
+    def _savant_board(self, fn_name: str, season: int) -> list[dict]:
+        pyb = self._pyb()
+        if pyb is None:
+            return []
+        fn = getattr(pyb, fn_name, None)
+        if not callable(fn):
+            return []
+        return self._leaderboard(f"{fn_name}:{season}", lambda: fn(season))
+
     def get_batter_statcast_profile(self, player_name: str,
                                     season: int | None = None) -> dict:
-        """Expected-contact profile for a hitter: ``barrel_pct``, ``xwoba``,
-        ``xba``, ``xslg``, ``iso``, ``hard_hit_pct``, ``avg_exit_velo``. Sourced
-        from FanGraphs/Statcast season tables when columns exist; {} when
-        unavailable. The expected slash line (xBA/xSLG) is the single richest hit
-        and total-base signal — pulled from the same row at no extra cost."""
+        """Expected-contact profile for a hitter: ``xba``, ``xslg``, ``xwoba``,
+        ``iso``, ``barrel_pct``, ``hard_hit_pct``, ``avg_exit_velo``. Sourced from
+        Baseball Savant's expected-stats + exit-velocity leaderboards (the ORIGIN
+        of xBA/xSLG/barrel, and not the FanGraphs endpoint that gets blocked); {}
+        when unavailable. The expected slash line (xBA/xSLG) is the single richest
+        hit and total-base signal."""
         season = season or self._current_season()
-        key = f"statcast_batter:{_norm_name(player_name)}:{season}"
-
-        def _produce() -> dict:
-            df = self._call("batting_stats", season, qual=0)
-            recs = self._df_records(df)
-            row = _find_name_row(recs, player_name)
-            if not row:
-                return {}
-            return {
-                "player": player_name,
-                "season": season,
-                "barrel_pct": _pct(row.get("Barrel%") or row.get("Barrel")),
-                "xwoba": _to_float(row.get("xwOBA") or row.get("xWOBA")),
-                "xba": _to_float(row.get("xBA") or row.get("xAVG")),
-                "xslg": _to_float(row.get("xSLG")),
-                "iso": _to_float(row.get("ISO")),
-                "slg": _to_float(row.get("SLG")),
-                "hard_hit_pct": _pct(row.get("HardHit%") or row.get("Hard%")),
-                "avg_exit_velo": _to_float(row.get("EV") or row.get("Avg EV")),
-                "woba": _to_float(row.get("wOBA")),
-            }
-
-        return self._disk_cached(key, self._ttl_player, _produce) or {}
+        xrow = _find_savant_row(
+            self._savant_board("statcast_batter_expected_stats", season),
+            player_name)
+        brow = _find_savant_row(
+            self._savant_board("statcast_batter_exitvelo_barrels", season),
+            player_name)
+        if not xrow and not brow:
+            return {}
+        xba = _to_float(xrow.get("est_ba"))
+        xslg = _to_float(xrow.get("est_slg"))
+        return {
+            "player": player_name,
+            "season": season,
+            "xba": xba,
+            "xslg": xslg,
+            "xwoba": _to_float(xrow.get("est_woba")),
+            "iso": (xslg - xba) if (xslg is not None and xba is not None)
+            else None,
+            "barrel_pct": _savant_pct(brow.get("brl_percent")),
+            "hard_hit_pct": _savant_pct(brow.get("ev95percent")
+                                        or brow.get("hard_hit_percent")),
+            "avg_exit_velo": _to_float(brow.get("avg_hit_speed")),
+        }
 
     def get_pitcher_statcast_profile(self, player_name: str,
                                      season: int | None = None) -> dict:
-        """Pitcher expected-stuff profile: ``csw_pct``, ``whiff_pct``,
-        ``xera``, ``xfip``. From FanGraphs pitching table / Statcast columns."""
+        """Pitcher expected-contact profile from Baseball Savant's pitcher
+        expected-stats leaderboard: ``xwoba`` (and the slash-against). {} when
+        unavailable. Note: CSW%/whiff% are not on this Savant board, so the K
+        prop's Statcast factor degrades to neutral — its primary signal is the
+        Stats API K/9, which is unaffected."""
         season = season or self._current_season()
-        key = f"statcast_pitcher:{_norm_name(player_name)}:{season}"
-
-        def _produce() -> dict:
-            df = self._call("pitching_stats", season, qual=0)
-            recs = self._df_records(df)
-            row = _find_name_row(recs, player_name)
-            if not row:
-                return {}
-            return {
-                "player": player_name,
-                "season": season,
-                "csw_pct": _pct(row.get("CSW%") or row.get("CSW")),
-                "whiff_pct": _pct(row.get("SwStr%") or row.get("Whiff%")),
-                "xera": _to_float(row.get("xERA") or row.get("xera")),
-                "xfip": _to_float(row.get("xFIP")),
-                "k_pct": _pct(row.get("K%")),
-            }
-
-        return self._disk_cached(key, self._ttl_player, _produce) or {}
+        row = _find_savant_row(
+            self._savant_board("statcast_pitcher_expected_stats", season),
+            player_name)
+        if not row:
+            return {}
+        return {
+            "player": player_name,
+            "season": season,
+            "xwoba": _to_float(row.get("est_woba")),
+            "xba": _to_float(row.get("est_ba")),
+            "xslg": _to_float(row.get("est_slg")),
+        }
 
     def _arsenal_records(self, season: int) -> list[dict]:
         """Every pitcher's per-pitch-type Statcast arsenal row for a season,
@@ -550,6 +606,15 @@ def _pct(value) -> Optional[float]:
     return round(f / 100.0, 4) if f > 1.0 else round(f, 4)
 
 
+def _savant_pct(value) -> Optional[float]:
+    """Baseball Savant reports rate stats as whole-number percents (8.5 = 8.5%);
+    normalize to a 0-1 fraction. Values already < 1.0 are treated as fractions."""
+    f = _to_float(value)
+    if f is None:
+        return None
+    return round(f / 100.0, 4) if f > 1.0 else round(f, 4)
+
+
 def _jsonify_row(row: dict) -> dict:
     """Coerce numpy/pandas scalar types in a DataFrame row to native Python."""
     out = {}
@@ -612,20 +677,39 @@ def _initial_last_key(norm_name: str) -> str:
     return f"{parts[0][0]} {parts[-1]}"
 
 
-def _find_name_row(records: list[dict], player_name: str) -> dict:
-    """Best matching row for a player name. Tries (1) an exact normalized match
-    (accent/punctuation/suffix-folded), then (2) a 'first-initial + last-name'
-    match but ONLY when it identifies exactly one pitcher, so a shortened or
-    slightly-misspelled schedule name still resolves without risking a wrong
-    match when several pitchers share an initial+surname. {} on no confident
-    match."""
+def _fangraphs_row_name(row: dict) -> str:
+    """Folded name from a FanGraphs leaderboard row (a single ``Name`` column)."""
+    return _norm_name(str(row.get("Name") or row.get("name") or ""))
+
+
+def _savant_row_name(row: dict) -> str:
+    """Folded name from a Baseball Savant leaderboard row, which labels players in
+    'Last, First' order — either as the combined ``last_name, first_name`` column
+    or as separate ``first_name`` / ``last_name`` fields — flipped to 'First Last'
+    so it matches the schedule's display-name form."""
+    raw = row.get("last_name, first_name") or row.get("player_name") or ""
+    if not raw and (row.get("first_name") or row.get("last_name")):
+        raw = f"{row.get('first_name') or ''} {row.get('last_name') or ''}"
+    raw = str(raw)
+    if "," in raw:
+        last, _, first = raw.partition(",")
+        raw = f"{first.strip()} {last.strip()}"
+    return _norm_name(raw)
+
+
+def _find_row(records: list[dict], player_name: str, name_of) -> dict:
+    """Best matching row for a player name, given a ``name_of(row)`` extractor.
+    Tries (1) an exact normalized match (accent/punctuation/suffix-folded), then
+    (2) a 'first-initial + last-name' match but ONLY when it identifies exactly
+    one player, so a shortened or slightly-misspelled schedule name still resolves
+    without risking a wrong match when several players share an initial+surname.
+    {} on no confident match."""
     if not player_name:
         return {}
     want = _norm_name(player_name)
     if not want:
         return {}
-    normalized = [(r, _norm_name(str(r.get("Name") or r.get("name") or "")))
-                  for r in records]
+    normalized = [(r, name_of(r)) for r in records]
     for r, name in normalized:
         if name == want:
             return r
@@ -636,6 +720,16 @@ def _find_name_row(records: list[dict], player_name: str) -> dict:
         if len(hits) == 1:
             return hits[0]
     return {}
+
+
+def _find_name_row(records: list[dict], player_name: str) -> dict:
+    """Best matching FanGraphs leaderboard row for a player name."""
+    return _find_row(records, player_name, _fangraphs_row_name)
+
+
+def _find_savant_row(records: list[dict], player_name: str) -> dict:
+    """Best matching Baseball Savant leaderboard row for a player name."""
+    return _find_row(records, player_name, _savant_row_name)
 
 
 def _accepts_split(pyb, fn_name: str) -> bool:

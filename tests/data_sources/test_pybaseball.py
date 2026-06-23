@@ -121,6 +121,70 @@ def test_disk_cache_survives_new_instance(tmp_path):
     assert counter["park"] == 1
 
 
+# ----------------------------------------- Baseball Savant statcast + breaker
+class _SavantPyb:
+    """Fakes the Savant leaderboard functions, counting fetches so we can prove
+    each season board is fetched ONCE and shared across players."""
+
+    def __init__(self, counter, fail=False):
+        self._counter = counter
+        self._fail = fail
+
+    def statcast_batter_expected_stats(self, season):
+        self._counter["xbat"] += 1
+        if self._fail:
+            raise RuntimeError("Received status code 403")
+        return _FakeDF([{"last_name, first_name": "Judge, Aaron",
+                         "est_ba": 0.300, "est_slg": 0.620, "est_woba": 0.420},
+                        {"last_name, first_name": "Betts, Mookie",
+                         "est_ba": 0.280, "est_slg": 0.500, "est_woba": 0.360}])
+
+    def statcast_batter_exitvelo_barrels(self, season):
+        self._counter["barrels"] += 1
+        if self._fail:
+            raise RuntimeError("Received status code 403")
+        return _FakeDF([{"last_name, first_name": "Judge, Aaron",
+                         "brl_percent": 18.5, "ev95percent": 55.0,
+                         "avg_hit_speed": 95.0}])
+
+    def statcast_pitcher_expected_stats(self, season):
+        self._counter["xpit"] += 1
+        return _FakeDF([{"last_name, first_name": "Skenes, Paul",
+                         "est_woba": 0.270, "est_ba": 0.205, "est_slg": 0.330}])
+
+
+def test_batter_statcast_profile_from_savant(tmp_path):
+    src = _source(tmp_path, _SavantPyb({"xbat": 0, "barrels": 0}))
+    prof = src.get_batter_statcast_profile("Aaron Judge")
+    assert prof["xba"] == 0.300 and prof["xslg"] == 0.620
+    assert prof["xwoba"] == 0.420
+    assert prof["barrel_pct"] == 0.185          # 18.5% → 0.185 fraction
+    assert round(prof["iso"], 3) == 0.320        # xSLG − xBA
+
+
+def test_savant_leaderboard_fetched_once_across_players(tmp_path):
+    counter = {"xbat": 0, "barrels": 0}
+    src = _source(tmp_path, _SavantPyb(counter))
+    src.get_batter_statcast_profile("Aaron Judge")
+    src.get_batter_statcast_profile("Mookie Betts")
+    src.get_batter_statcast_profile("Aaron Judge")
+    # One leaderboard fetch each, shared across every player — not per-player.
+    assert counter["xbat"] == 1
+    assert counter["barrels"] == 1
+
+
+def test_blocked_leaderboard_circuit_breaks(tmp_path):
+    counter = {"xbat": 0, "barrels": 0}
+    src = _source(tmp_path, _SavantPyb(counter, fail=True))
+    assert src.get_batter_statcast_profile("Aaron Judge") == {}
+    assert src.get_batter_statcast_profile("Mookie Betts") == {}
+    assert src.get_batter_statcast_profile("Someone Else") == {}
+    # The blocked board is hit ONCE, then negative-cached — no per-player storm.
+    assert counter["xbat"] == 1
+    season = src._current_season()
+    assert src.leaderboard_ok(f"statcast_batter_expected_stats:{season}") is False
+
+
 # --------------------------------------------------- tolerant name matching
 def test_norm_name_folds_accents_punct_and_suffixes():
     assert _norm_name("José Ramírez") == "jose ramirez"
