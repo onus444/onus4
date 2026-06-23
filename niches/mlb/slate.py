@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from niches.mlb.player_names import normalize_player_name
 
@@ -45,22 +45,35 @@ class MLBSlate:
 
     # ------------------------------------------------------------------
     def games(self) -> list[dict]:
-        """The day's games (today through tomorrow UTC, to cover late starts and
-        timezone edges), normalized by the data source. Empty when unavailable."""
+        """The day's games, normalized by the data source — *the day* being the
+        current **Central** calendar date (the operator's day), fetched as a
+        single date.
+
+        Central, not UTC, is the fix that keeps an evening scan on TODAY's games:
+        UTC rolls past midnight at ~7 PM Central, so a UTC "today" would swap the
+        board to tomorrow's (and the next day's) slate mid-evening and drop the
+        games still being played. A single-date fetch (the MLB API keys games to
+        their official local date, so late starts are included) means the command
+        center shows only that day's games, all day. Empty when unavailable."""
         if self._cache is not None:
             return self._cache
         out: list[dict] = []
         if self._api is not None and hasattr(self._api, "get_schedule"):
-            today = datetime.now(timezone.utc).date()
-            start = today.strftime("%Y-%m-%d")
-            end = (today + timedelta(days=1)).strftime("%Y-%m-%d")
+            day = self._central_date()
             try:
-                out = list(self._api.get_schedule(start, end) or [])
+                out = list(self._api.get_schedule(day) or [])
             except Exception as exc:  # noqa: BLE001 — empty slate is valid
                 log.info("mlb slate: schedule fetch failed: %s", exc)
                 out = []
         self._cache = out
         return out
+
+    def _central_date(self) -> str:
+        """The slate's clock as a Central calendar date (``YYYY-MM-DD``). Driven by
+        the slate's own ``now_fn`` so tests stay deterministic and the date rolls
+        over exactly at Central midnight."""
+        from core.timefmt import from_epoch, to_central
+        return to_central(from_epoch(self._now_fn())).date().isoformat()
 
     def game_state(self, game: dict) -> str:
         """LIVE / FINAL / PREGAME / SCHEDULED / UNKNOWN for one game, from its
