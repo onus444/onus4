@@ -156,6 +156,13 @@ class PyBaseballSource(DataSource):
         it hasn't been consulted this run — read by the data-health surface."""
         return self._lb_ok.get(name)
 
+    def statcast_ok(self) -> Optional[bool]:
+        """The headline Statcast-health signal: did the batter expected-stats
+        leaderboard last fetch OK? True (in), False (blocked/down), or None (not
+        consulted yet this run). Read by the per-game data-health line."""
+        return self._lb_ok.get(
+            f"statcast_batter_expected_stats:{self._current_season()}")
+
     # ------------------------------------------------------- disk cache
     def _disk_cached(self, key: str, ttl: float, producer: Callable[[], Any]):
         """Memoize ``producer()`` under ``key`` for ``ttl`` seconds, backed by a

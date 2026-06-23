@@ -177,6 +177,33 @@ def test_angles_split_into_back_and_fade_columns(tmp_path):
     assert html.index("Slugger Sam") < html.index("Cold Carl")
 
 
+def test_board_shows_per_game_data_health(tmp_path):
+    mem_path = str(tmp_path / "memory.sqlite")
+    mem = MarketMemory(mem_path)
+    try:
+        mem.system.set_system_state("mlb_live_board", {
+            "as_of": 1_000_000.0, "unmatched_props": [],
+            "games": [{
+                "game_pk": 1, "home_team": "Pirates", "away_team": "Cubs",
+                "state": "pregame", "game_datetime": "2026-06-20T23:05:00Z",
+                "data_health": {
+                    "summary": "⚠ blocked: Statcast (Savant)",
+                    "all_ok": False, "blocked": ["Statcast (Savant)"],
+                    "rows": [
+                        {"source": "MLB Stats API", "ok": True, "detail": "x"},
+                        {"source": "Statcast (Savant)", "ok": False, "detail": "y"}],
+                },
+            }],
+        })
+    finally:
+        mem.close()
+    cfg = DashboardConfig(memory_path=mem_path,
+                          ledger_path=str(tmp_path / "ledger.sqlite"))
+    html = TestClient(create_app(cfg)).get("/mlb/live").text
+    assert "blocked: Statcast (Savant)" in html
+    assert "⛔" in html and "MLB Stats API" in html
+
+
 def test_live_page_renders_best_bets_with_link_and_placement(tmp_path):
     board = {
         "as_of": 1_000_000.0,

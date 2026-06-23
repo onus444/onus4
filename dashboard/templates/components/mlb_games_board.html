@@ -104,6 +104,17 @@
       </div>
     </div>
 
+    {% if g.data_health %}
+    <div class="mlb-data-health" title="{% for r in g.data_health.rows %}{{ r.source }}: {% if r.ok %}in{% elif r.ok is none %}unconfirmed{% else %}BLOCKED{% endif %} — {{ r.detail }}&#10;{% endfor %}"
+         style="margin-top:.4rem; font-size:.78rem; display:flex; flex-wrap:wrap; gap:.5rem; align-items:center;
+                color:{{ 'var(--warn,#C0392B)' if not g.data_health.all_ok else 'var(--muted)' }};">
+      <span style="font-weight:600;">{{ g.data_health.summary }}</span>
+      {% for r in g.data_health.rows %}
+        <span>{% if r.ok %}✅{% elif r.ok is none %}<span class="muted-note">◌</span>{% else %}⛔{% endif %} {{ r.source }}</span>
+      {% endfor %}
+    </div>
+    {% endif %}
+
     {% if g.intel %}
     <div class="mlb-intel-block" style="margin-top:.65rem;">
       <div class="kv-label" style="margin-bottom:.35rem;">What we know about this game</div>

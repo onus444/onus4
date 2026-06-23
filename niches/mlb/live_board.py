@@ -21,6 +21,7 @@ import time
 
 from niches.mlb.board_intel import game_intel_bullets, prop_opportunity_line
 from niches.mlb.candidate_ranker import rank_candidates, select_candidates
+from niches.mlb.data_health import game_data_health
 from niches.mlb.edge_display import compute_edge
 from niches.mlb.labels import PLAYER_PROP_TYPES, bet_type_label
 from niches.mlb.prop_game import resolve_prop_game
@@ -106,6 +107,9 @@ def build_live_board(slate, followed_markets, context,
         entry["theses"] = env["cards"]
         entry["theses_status"] = env["status"]
         entry["theses_reason"] = env["reason"]
+        # Which data sources came through for this game (Statcast can be blocked)
+        # so the operator can trust the angles at a glance.
+        entry["data_health"] = game_data_health(entry, context)
         # Rank each game's props by soft-spot strength (model edge × conviction ×
         # confidence) so the strongest opportunities lead. ``actionable_props``
         # stays the actionable subset, now ordered best-first.
