@@ -54,3 +54,16 @@ def test_patch_reads_profile_from_source():
 def test_patch_empty_without_source():
     assert regression_patch(
         {"market_type": "player_hits", "subject_player_name": "X"}, {}) == {}
+
+
+def test_hr_factor_blends_barrel_and_hard_hit():
+    from niches.mlb.statcast_enrichment import _batter_hr_factor
+    # Above-average barrel + elite hard-hit → a lift above barrel alone (values
+    # chosen so neither hits the clamp).
+    masher = _batter_hr_factor({"barrel_pct": 0.10, "hard_hit_pct": 0.55})
+    barrel_only = _batter_hr_factor({"barrel_pct": 0.10})
+    assert masher > 1.0 and masher > barrel_only
+    # Weak contact pulls the factor below neutral.
+    assert _batter_hr_factor({"barrel_pct": 0.04, "hard_hit_pct": 0.30}) < 1.0
+    # No barrel profile → neutral via xwOBA fallback.
+    assert _batter_hr_factor({"xwoba": 0.320}) == 1.0

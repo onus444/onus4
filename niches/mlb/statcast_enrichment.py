@@ -17,6 +17,7 @@ _LEAGUE_XWOBA = 0.320
 _LEAGUE_WHIFF = 0.11   # league SwStr% — the K-prop secondary signal
 _LEAGUE_XBA = 0.245    # league expected batting average — the hits anchor
 _LEAGUE_XSLG = 0.400   # league expected slugging — the total-bases anchor
+_LEAGUE_HARD_HIT = 0.40  # league hard-hit% (95+ mph) — the HR power secondary
 
 
 def statcast_patch(meta: dict, context: dict) -> dict:
@@ -52,6 +53,7 @@ def _k_statcast(prof: dict) -> dict:
 def _hr_statcast(prof: dict) -> dict:
     return {
         "statcast_barrel_pct": prof.get("barrel_pct"),
+        "statcast_hard_hit_pct": prof.get("hard_hit_pct"),
         "statcast_xwoba": prof.get("xwoba"),
         "statcast_hr_factor": round(_batter_hr_factor(prof), 3),
     }
@@ -101,13 +103,20 @@ def _pitcher_profile(src, name: str) -> dict:
 
 
 def _batter_hr_factor(prof: dict) -> float:
+    """Barrel rate is the dominant HR signal; hard-hit% sharpens it (a hitter who
+    barrels AND hammers the ball is the truest power threat). Falls back to xwOBA,
+    then neutral, when the barrel profile is unavailable."""
     barrel = prof.get("barrel_pct")
-    if barrel is None:
-        xw = prof.get("xwoba")
-        if xw is None:
-            return 1.0
-        return max(0.75, min(1.35, float(xw) / _LEAGUE_XWOBA))
-    return max(0.75, min(1.35, float(barrel) / _LEAGUE_BARREL))
+    if barrel is not None:
+        factor = float(barrel) / _LEAGUE_BARREL
+        hard = prof.get("hard_hit_pct")
+        if hard is not None:
+            factor = 0.8 * factor + 0.2 * (float(hard) / _LEAGUE_HARD_HIT)
+        return max(0.75, min(1.35, factor))
+    xw = prof.get("xwoba")
+    if xw is None:
+        return 1.0
+    return max(0.75, min(1.35, float(xw) / _LEAGUE_XWOBA))
 
 
 def _batter_hits_factor(prof: dict) -> float:
