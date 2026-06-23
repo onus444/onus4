@@ -20,6 +20,7 @@ from typing import Optional
 
 from niches.mlb.labels import PITCHER_PROP_TYPES
 from niches.mlb.matchup_history import read_pair
+from niches.mlb.park_factors import park_hr_factor
 from niches.mlb.player_knowledge import MLBPlayerKnowledge
 
 log = logging.getLogger(__name__)
@@ -139,16 +140,26 @@ def _pitcher_hr9_k9(context, name, mlb_id, team_id):
 
 
 def park_factor(context, meta) -> Optional[float]:
-    """The ballpark's run/HR factor for the resolved venue (or the home team's
-    park), from pybaseball, normalized to ~1.0. None when unavailable. Public:
-    the game_book resolves the game's park factor once as shared substrate."""
-    src = context.get("pybaseball_source")
-    if src is None or not hasattr(src, "get_park_factors"):
-        return None
+    """The ballpark's HR factor for the resolved venue (or the home team's park),
+    normalized to ~1.0. Tries the live pybaseball feed first, then falls back to
+    the curated static table (which never goes dark) — so the HR / total-base
+    models keep their environment even when the scraped source is blocked. None
+    only when the park can't be resolved at all. Public: the game_book resolves
+    the game's park factor once as shared substrate."""
     venue = meta.get("resolved_venue") or meta.get("venue")
     home = (meta.get("home_team_name") or meta.get("home_team")
             or meta.get("opponent_team_name"))
     if not venue and not home:
+        return None
+    live = _park_factor_from_source(context, venue, home)
+    if live is not None:
+        return live
+    return park_hr_factor(home, venue)
+
+
+def _park_factor_from_source(context, venue, home) -> Optional[float]:
+    src = context.get("pybaseball_source")
+    if src is None or not hasattr(src, "get_park_factors"):
         return None
     try:
         factors = src.get_park_factors()

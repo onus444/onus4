@@ -84,8 +84,12 @@ class MLBPlayerTotalBasesModel(QuantModel):
         statcast = float(metadata.get("statcast_tb_factor")
                          or metadata.get("statcast_hits_factor") or 1.0)
         pitch_mix = float(metadata.get("pitch_mix_hits_factor") or 1.0)
+        # Park + weather move total bases too (extra-base hits especially), but
+        # at roughly half the pull they have on home runs — singles barely care.
+        env = _env_factor(metadata.get("park_factor")) \
+            * _env_factor(metadata.get("weather_hr_factor"))
         lam = max(0.05, pa * tb_rate * pitcher_factor * platoon
-                  * statcast * pitch_mix)
+                  * statcast * pitch_mix * env)
         line_mode = metadata.get("threshold_mode", "at_least")
         prob = prob_for_threshold(lam, float(threshold), line_mode)
 
@@ -146,3 +150,12 @@ class MLBPlayerTotalBasesModel(QuantModel):
             context.get("memory"), self.market_type,
             feats.get("subject_player"), feats, bool(outcome_yes),
             line=feats.get("threshold"), game_pk=feats.get("matched_game_pk"))
+
+
+def _env_factor(value) -> float:
+    """Park/weather as a HALF-strength total-bases multiplier: extra-base hits are
+    park- and air-sensitive, but a single isn't, so a total-bases prop should feel
+    only ~half the environment pull a home-run prop does. Normalizes through the
+    shared park rule first."""
+    from niches.mlb.park_factors import normalize_park_factor
+    return 1.0 + (normalize_park_factor(value) - 1.0) * 0.5

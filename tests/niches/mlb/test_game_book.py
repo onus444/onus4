@@ -75,7 +75,9 @@ def test_build_resolves_starters_batters_and_team_context():
     assert gb.home_starter.hr9 == 1.3
     # Team strikeout rates resolved once for both sides.
     assert gb.away_team_k_pct == 0.22 and gb.home_team_k_pct == 0.19
-    assert gb.park_factor is None                  # no pybaseball source wired
+    # Park factor falls back to the curated static table (Fenway) even with no
+    # pybaseball source wired, so the HR/total-base models keep their environment.
+    assert gb.park_factor == 1.02
     # Batters: per-PA rates from the posted lineup.
     assert gb.lineups_confirmed is True
     assert len(gb.away_batters) == 1

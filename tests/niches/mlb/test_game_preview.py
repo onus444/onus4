@@ -50,7 +50,7 @@ def test_preview_resolves_starters_and_team_form():
     assert p["home_starter"]["hr9"] == 1.3
     assert p["away_form"]["win_pct"] == 0.58 and p["away_form"]["ops"] == 0.760
     assert p["home_form"]["recent_form_last_10"] == "4-6"
-    assert p["park_factor"] is None        # no pybaseball source wired
+    assert p["park_factor"] == 1.02        # static table (Fenway) — never dark
 
 
 def test_preview_degrades_without_sources():

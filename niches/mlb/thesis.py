@@ -323,6 +323,7 @@ def _batter_theses(spec, model, gb: GameBook, context,
                 "probable_pitcher_opponent": opp.name,
                 "probable_pitcher_opponent_id": opp.player_id,
                 "park_factor": gb.park_factor,
+                "weather_hr_factor": gb.weather_hr_factor,
                 "matched_game_pk": gb.game_pk,
             }
             extra = _batter_matchup_reasons(spec, opp, gb)

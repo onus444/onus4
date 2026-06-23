@@ -79,10 +79,11 @@ class MLBPlayerHomeRunModel(QuantModel):
         pitcher_factor = _pitcher_factor(metadata)
         platoon = float(metadata.get("platoon_factor") or 1.0)
         park_factor = _park_factor(metadata)
+        weather = float(metadata.get("weather_hr_factor") or 1.0)
         statcast_hr = float(metadata.get("statcast_hr_factor") or 1.0)
         pitch_mix_hr = float(metadata.get("pitch_mix_hr_factor") or 1.0)
         lam = max(1e-4, pa * hr_rate * pitcher_factor * platoon
-                  * park_factor * statcast_hr * pitch_mix_hr)
+                  * park_factor * weather * statcast_hr * pitch_mix_hr)
         # Kalshi quotes HR props as "N+" (1+, sometimes 2+) — an at-least-N event.
         # Default N=1 (the classic yes/no homer), where P(>=1) == 1 - e^-lambda.
         hr_line = int(metadata.get("threshold") or 1)
@@ -185,18 +186,10 @@ def _pitcher_factor(metadata) -> float:
 
 
 def _park_factor(metadata) -> float:
-    """Ballpark run/HR factor normalized to 1.0 (Kalshi/pybaseball report ~100 =
-    average), or 1.0 when the venue isn't known."""
-    pf = metadata.get("park_factor")
-    try:
-        pf = float(pf)
-    except (TypeError, ValueError):
-        return 1.0
-    if pf <= 0:
-        return 1.0
-    # Accept both ~100-scaled and ~1.0-scaled inputs.
-    factor = pf / 100.0 if pf > 5 else pf
-    return max(0.7, min(1.4, factor))
+    """Ballpark HR factor normalized to ~1.0 — the single rule lives in
+    park_factors.normalize_park_factor (shared with the total-bases model)."""
+    from niches.mlb.park_factors import normalize_park_factor
+    return normalize_park_factor(metadata.get("park_factor"))
 
 
 def _consensus_blend(context, player: str, market_type: str):

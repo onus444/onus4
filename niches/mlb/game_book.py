@@ -28,6 +28,7 @@ from dataclasses import asdict, dataclass, field
 
 from niches.mlb.lineup import fetch_lineup
 from niches.mlb.matchup import park_factor, team_strikeout_rate
+from niches.mlb.weather import weather_hr_factor
 from niches.mlb.player_knowledge import MLBPlayerKnowledge
 from niches.mlb.slate import game_start_epoch
 
@@ -83,6 +84,8 @@ class GameBook:
     away_batters: list[BatterForm] = field(default_factory=list)
     home_batters: list[BatterForm] = field(default_factory=list)
     lineups_confirmed: bool = False
+    # Game-time weather HR multiplier (outdoor parks only; None = neutral).
+    weather_hr_factor: float | None = None
     resolved_at: float = 0.0
 
     # ------------------------------------------------------------------
@@ -127,6 +130,7 @@ def build_game_book(game: dict, context: dict) -> GameBook:
 
     meta = {"venue": game.get("venue"), "home_team": game.get("home_team")}
     pf = _safe(lambda: park_factor(context, meta))
+    wx = _safe(lambda: weather_hr_factor(game, context))
     away_k = _safe(lambda: team_strikeout_rate(context, game.get("away_id")))
     home_k = _safe(lambda: team_strikeout_rate(context, game.get("home_id")))
 
@@ -144,6 +148,7 @@ def build_game_book(game: dict, context: dict) -> GameBook:
         away_team_k_pct=away_k, home_team_k_pct=home_k,
         away_batters=away_batters, home_batters=home_batters,
         lineups_confirmed=bool(lineup.get("confirmed")),
+        weather_hr_factor=wx,
         resolved_at=time.time())
 
 
