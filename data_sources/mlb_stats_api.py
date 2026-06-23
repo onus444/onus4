@@ -169,12 +169,17 @@ def _team_lineup_side(side: dict) -> dict:
         entry = players.get(f"ID{pid}") or players.get(str(pid)) or {}
         person = entry.get("person") or entry
         pos = (entry.get("position") or {}).get("abbreviation")
-        if pos == "P" and len(batters) <= 1:
+        # Pitchers are never batters under the universal DH; a pregame boxscore
+        # 'batters' list can still include the starter and relievers, so drop them
+        # here — otherwise the batter prop models are handed non-hitters and abstain
+        # noisily ('no HR rate for <pitcher>') on players who never come to bat.
+        if pos == "P":
             continue
         order.append({
             "player_id": pid,
             "name": person.get("fullName") or person.get("name"),
             "order": idx + 1,
+            "position": pos,
             "bats": (person.get("batSide") or {}).get("code")
             if isinstance(person.get("batSide"), dict)
             else person.get("batSide"),
