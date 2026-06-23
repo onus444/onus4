@@ -112,7 +112,11 @@ def test_live_page_renders_theses_and_winrates(tmp_path):
                 "state": "pregame", "game_datetime": "2026-06-20T23:05:00Z",
                 "theses": [{
                     "headline": "FADE — Punchless Pete is very unlikely to homer",
-                    "side": "NO", "summary_line": "model 3% vs typical 11% (edge -8%)",
+                    "player": "Punchless Pete", "side": "NO",
+                    "expected_display": "0.2 HR", "expected_stat": "HR",
+                    "line": 1, "threshold_mode": "at_least", "model_prob": 0.03,
+                    "confidence_pct": 40, "strength": "strong",
+                    "summary_line": "model 3% vs typical 11% (edge -8%)",
                     "reasons": ["Pete: 0.2% HR/PA"], "market_type": "player_home_run",
                     "kalshi_url": "http://k/hr", "kalshi_same_line": True},
                 ],
@@ -128,11 +132,49 @@ def test_live_page_renders_theses_and_winrates(tmp_path):
     r = TestClient(create_app(cfg)).get("/mlb/live")
     assert r.status_code == 200
     assert "Today's angles" in r.text
-    assert "FADE — Punchless Pete is very unlikely to homer" in r.text
-    assert "Bet NO on Kalshi" in r.text
+    # The fade lands in the FADE column as a compact card (player + line), and
+    # being the only/strongest fade it gets the ⭐ marker.
+    assert "▼ FADE" in r.text and "▲ BACK" in r.text
+    assert "Punchless Pete" in r.text
+    assert "⭐" in r.text
+    assert "Bet NO ↗" in r.text
     # The "which angles win" panel shows the settled win-rate (67%).
     assert "Which angles actually win" in r.text
     assert "67%" in r.text
+
+
+def test_angles_split_into_back_and_fade_columns(tmp_path):
+    mem_path = str(tmp_path / "memory.sqlite")
+    mem = MarketMemory(mem_path)
+    try:
+        mem.system.set_system_state("mlb_live_board", {
+            "as_of": 1_000_000.0, "unmatched_props": [],
+            "games": [{
+                "game_pk": 1, "home_team": "Pirates", "away_team": "Cubs",
+                "state": "pregame", "game_datetime": "2026-06-20T23:05:00Z",
+                "theses": [
+                    {"player": "Slugger Sam", "side": "YES", "line": 2,
+                     "threshold_mode": "at_least", "expected_display": "2.1 total bases",
+                     "expected_stat": "total bases", "model_prob": 0.61,
+                     "confidence_pct": 64, "strength": "strong",
+                     "market_type": "player_total_bases"},
+                    {"player": "Cold Carl", "side": "NO", "line": 1,
+                     "threshold_mode": "at_least", "expected_display": "0.3 HR",
+                     "expected_stat": "HR", "model_prob": 0.05, "confidence_pct": 52,
+                     "strength": "lean", "market_type": "player_home_run"},
+                ],
+            }],
+        })
+    finally:
+        mem.close()
+    cfg = DashboardConfig(memory_path=mem_path,
+                          ledger_path=str(tmp_path / "ledger.sqlite"))
+    html = TestClient(create_app(cfg)).get("/mlb/live").text
+    # Both columns present, one angle each, and the back appears before the fade
+    # column header in source order (BACK column is rendered first).
+    assert "▲ BACK (1)" in html and "▼ FADE (1)" in html
+    assert "Slugger Sam" in html and "Cold Carl" in html
+    assert html.index("Slugger Sam") < html.index("Cold Carl")
 
 
 def test_live_page_renders_best_bets_with_link_and_placement(tmp_path):
