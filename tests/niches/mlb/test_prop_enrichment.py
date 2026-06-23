@@ -58,7 +58,8 @@ class _LineupAPI:
         ]
 
     def get_batter_recent_games(self, pid, limit=15):
-        return [{"pa": 4, "hr": 1, "h": 2}, {"pa": 5, "hr": 0, "h": 1}]
+        return [{"pa": 4, "hr": 1, "h": 2, "tb": 5},
+                {"pa": 5, "hr": 0, "h": 1, "tb": 1}]
 
 
 class _StatcastSource:
@@ -66,7 +67,8 @@ class _StatcastSource:
         return {"csw_pct": 0.32, "whiff_pct": 0.30}
 
     def get_batter_statcast_profile(self, name):
-        return {"barrel_pct": 0.12, "xwoba": 0.360}
+        return {"barrel_pct": 0.12, "xwoba": 0.360, "xba": 0.300,
+                "xslg": 0.520, "iso": 0.220}
 
 
 class _Meteo:
@@ -138,6 +140,10 @@ def test_rolling_form_pitcher_and_batter():
     b_patch = rolling_form_patch(
         {"market_type": "player_hits", "subject_player_id": 592450}, ctx)
     assert b_patch["rolling_hit_rate"] > 0
+    # Total bases gets recent power: tb (5+1) over pa (4+5) = 6/9.
+    tb_patch = rolling_form_patch(
+        {"market_type": "player_total_bases", "subject_player_id": 592450}, ctx)
+    assert tb_patch["rolling_tb_rate"] == pytest.approx(6 / 9, abs=1e-4)
     assert blend_rate(0.10, 0.20, 0.5) == pytest.approx(0.15)
 
 
@@ -150,6 +156,16 @@ def test_statcast_and_umpire_patches():
         {"market_type": "player_strikeouts", "subject_player_name": "Paul Skenes"},
         _ctx())
     assert k["statcast_k_factor"] > 1.0
+    # Total bases is now backed by expected slugging (xSLG 0.520 > league 0.400).
+    tb = statcast_patch(
+        {"market_type": "player_total_bases",
+         "subject_player_name": "Aaron Judge"}, _ctx())
+    assert tb["statcast_tb_factor"] > 1.0
+    # Hits now leans on xBA (0.300 > league 0.245).
+    hits = statcast_patch(
+        {"market_type": "player_hits", "subject_player_name": "Aaron Judge"},
+        _ctx())
+    assert hits["statcast_hits_factor"] > 1.0
     ump = umpire_patch({"game_id": 1}, _ctx())
     assert ump["umpire_k_factor"] == pytest.approx(1.05)
     assert umpire_k_factor("Dan Bellino") == pytest.approx(1.05)

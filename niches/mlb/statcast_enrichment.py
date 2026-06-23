@@ -15,6 +15,8 @@ _LEAGUE_BARREL = 0.085
 _LEAGUE_CSW = 0.28
 _LEAGUE_XWOBA = 0.320
 _LEAGUE_WHIFF = 0.11   # league SwStr% — the K-prop secondary signal
+_LEAGUE_XBA = 0.245    # league expected batting average — the hits anchor
+_LEAGUE_XSLG = 0.400   # league expected slugging — the total-bases anchor
 
 
 def statcast_patch(meta: dict, context: dict) -> dict:
@@ -50,8 +52,19 @@ def statcast_patch(meta: dict, context: dict) -> dict:
         if not prof:
             return {}
         return {
+            "statcast_xba": prof.get("xba"),
             "statcast_xwoba": prof.get("xwoba"),
             "statcast_hits_factor": round(_batter_hits_factor(prof), 3),
+        }
+    if market_type == "player_total_bases":
+        name = meta.get("subject_player_name") or meta.get("subject_player")
+        prof = _batter_profile(src, name)
+        if not prof:
+            return {}
+        return {
+            "statcast_xslg": prof.get("xslg"),
+            "statcast_iso": prof.get("iso"),
+            "statcast_tb_factor": round(_batter_tb_factor(prof), 3),
         }
     return {}
 
@@ -87,10 +100,32 @@ def _batter_hr_factor(prof: dict) -> float:
 
 
 def _batter_hits_factor(prof: dict) -> float:
+    # xBA is the direct expected-hit signal (expected batting average); fall back
+    # to xwOBA only when the expected slash line isn't published for this hitter.
+    xba = prof.get("xba")
+    if xba is not None:
+        return max(0.80, min(1.25, float(xba) / _LEAGUE_XBA))
     xw = prof.get("xwoba")
     if xw is None:
         return 1.0
     return max(0.80, min(1.25, float(xw) / _LEAGUE_XWOBA))
+
+
+def _batter_tb_factor(prof: dict) -> float:
+    """Expected total bases per AB lift: xSLG IS expected slugging (TB/AB), so it
+    is the natural multiplier for a total-bases prop. Falls back to ISO-implied
+    slugging, then xwOBA, then neutral."""
+    xslg = prof.get("xslg")
+    if xslg is not None:
+        return max(0.75, min(1.35, float(xslg) / _LEAGUE_XSLG))
+    iso = prof.get("iso")
+    if iso is not None:
+        # ISO is extra bases per AB; implied SLG ~ league AVG + ISO.
+        return max(0.75, min(1.35, (_LEAGUE_XBA + float(iso)) / _LEAGUE_XSLG))
+    xw = prof.get("xwoba")
+    if xw is None:
+        return 1.0
+    return max(0.75, min(1.35, float(xw) / _LEAGUE_XWOBA))
 
 
 def _pitcher_k_factor(prof: dict) -> float:

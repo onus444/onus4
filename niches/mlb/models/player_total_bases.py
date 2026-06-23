@@ -79,8 +79,10 @@ class MLBPlayerTotalBasesModel(QuantModel):
         pa = float(metadata.get("expected_pa") or DEFAULT_PA_PER_GAME)
         pitcher_factor = _pitcher_factor(metadata)
         platoon = float(metadata.get("platoon_factor") or 1.0)
-        # Contact-quality proxy: xwOBA-driven hits factor scales expected bases.
-        statcast = float(metadata.get("statcast_hits_factor") or 1.0)
+        # Expected-slugging lift: xSLG is expected total bases per AB — the natural
+        # multiplier for this prop. Fall back to the hits factor, then neutral.
+        statcast = float(metadata.get("statcast_tb_factor")
+                         or metadata.get("statcast_hits_factor") or 1.0)
         pitch_mix = float(metadata.get("pitch_mix_hits_factor") or 1.0)
         lam = max(0.05, pa * tb_rate * pitcher_factor * platoon
                   * statcast * pitch_mix)
@@ -125,7 +127,7 @@ class MLBPlayerTotalBasesModel(QuantModel):
                 "expected_pa": round(pa, 2),
                 "pitcher_factor": round(pitcher_factor, 3),
                 "platoon_factor": round(platoon, 3),
-                "statcast_hits_factor": round(statcast, 3),
+                "statcast_tb_factor": round(statcast, 3),
                 "pitch_mix_hits_factor": round(pitch_mix, 3),
                 "expected_total_bases": round(lam, 4),
                 "opposing_pitcher_name": metadata.get("opposing_pitcher_name"),

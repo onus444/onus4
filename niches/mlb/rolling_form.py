@@ -15,11 +15,12 @@ log = logging.getLogger(__name__)
 
 
 def rolling_form_patch(meta: dict, context: dict) -> dict:
-    """Patch with ``rolling_hr_rate``, ``rolling_hit_rate``, or ``rolling_k9``."""
+    """Patch with ``rolling_hr_rate``, ``rolling_hit_rate``, ``rolling_tb_rate``,
+    or ``rolling_k9`` — the prop's recent-form signal."""
     market_type = meta.get("market_type")
     if market_type == "player_strikeouts":
         return _pitcher_patch(meta, context)
-    if market_type in ("player_home_run", "player_hits"):
+    if market_type in ("player_home_run", "player_hits", "player_total_bases"):
         return _batter_patch(meta, context)
     return {}
 
@@ -65,14 +66,16 @@ def _batter_patch(meta: dict, context: dict) -> dict:
     except Exception as exc:  # noqa: BLE001
         log.info("mlb rolling: batter games failed: %s", exc)
         return {}
-    hr_r, hit_r = _rolling_batter_rates(games)
-    if hr_r is None and hit_r is None:
+    hr_r, hit_r, tb_r = _rolling_batter_rates(games)
+    if hr_r is None and hit_r is None and tb_r is None:
         return {}
     patch: dict = {"rolling_games_sample": len(games)}
     if hr_r is not None:
         patch["rolling_hr_rate"] = round(hr_r, 5)
     if hit_r is not None:
         patch["rolling_hit_rate"] = round(hit_r, 5)
+    if tb_r is not None:
+        patch["rolling_tb_rate"] = round(tb_r, 5)
     return patch
 
 
@@ -90,11 +93,18 @@ def _rolling_k9(starts: list[dict]) -> float | None:
 
 
 def _rolling_batter_rates(games: list[dict]):
-    pa = hr = hits = 0
+    """``(hr_rate, hit_rate, tb_rate)`` per PA over the window — recent power
+    (total bases) alongside recent HR and hit rates. ``tb_rate`` is None when no
+    game in the window carried a total-bases figure (older cached rows)."""
+    pa = hr = hits = tb = 0
+    saw_tb = False
     for g in games:
         pa += int(g.get("pa") or 0)
         hr += int(g.get("hr") or 0)
         hits += int(g.get("h") or 0)
+        if g.get("tb") is not None:
+            tb += int(g.get("tb") or 0)
+            saw_tb = True
     if pa <= 0:
-        return None, None
-    return hr / pa, hits / pa
+        return None, None, None
+    return hr / pa, hits / pa, (tb / pa if saw_tb else None)

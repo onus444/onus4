@@ -326,8 +326,10 @@ class PyBaseballSource(DataSource):
     def get_batter_statcast_profile(self, player_name: str,
                                     season: int | None = None) -> dict:
         """Expected-contact profile for a hitter: ``barrel_pct``, ``xwoba``,
-        ``hard_hit_pct``, ``avg_exit_velo``. Sourced from FanGraphs/Statcast
-        season tables when columns exist; {} when unavailable."""
+        ``xba``, ``xslg``, ``iso``, ``hard_hit_pct``, ``avg_exit_velo``. Sourced
+        from FanGraphs/Statcast season tables when columns exist; {} when
+        unavailable. The expected slash line (xBA/xSLG) is the single richest hit
+        and total-base signal — pulled from the same row at no extra cost."""
         season = season or self._current_season()
         key = f"statcast_batter:{_norm_name(player_name)}:{season}"
 
@@ -342,6 +344,10 @@ class PyBaseballSource(DataSource):
                 "season": season,
                 "barrel_pct": _pct(row.get("Barrel%") or row.get("Barrel")),
                 "xwoba": _to_float(row.get("xwOBA") or row.get("xWOBA")),
+                "xba": _to_float(row.get("xBA") or row.get("xAVG")),
+                "xslg": _to_float(row.get("xSLG")),
+                "iso": _to_float(row.get("ISO")),
+                "slg": _to_float(row.get("SLG")),
                 "hard_hit_pct": _pct(row.get("HardHit%") or row.get("Hard%")),
                 "avg_exit_velo": _to_float(row.get("EV") or row.get("Avg EV")),
                 "woba": _to_float(row.get("wOBA")),

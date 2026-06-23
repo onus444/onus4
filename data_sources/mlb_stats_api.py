@@ -88,6 +88,20 @@ def _to_int(value) -> Optional[int]:
     return int(f) if f is not None else None
 
 
+def _total_bases(row: dict) -> int:
+    """Total bases for a hitting game-log row. Prefer the API's ``totalBases``;
+    otherwise reconstruct from the hit breakdown (1B + 2*2B + 3*3B + 4*HR)."""
+    tb = _to_int(row.get("totalBases"))
+    if tb is not None:
+        return tb
+    h = _to_int(row.get("hits")) or 0
+    doubles = _to_int(row.get("doubles")) or 0
+    triples = _to_int(row.get("triples")) or 0
+    hr = _to_int(row.get("homeRuns")) or 0
+    singles = max(0, h - doubles - triples - hr)
+    return singles + 2 * doubles + 3 * triples + 4 * hr
+
+
 def _innings_to_float(value) -> Optional[float]:
     """MLB reports innings pitched in thirds notation: '123.1' = 123 1/3, '.2' =
     2/3. Convert to true innings (123.333…) for rate math like FIP. None for a
@@ -880,8 +894,11 @@ class MLBStatsAPISource(DataSource):
 
     def get_batter_recent_games(self, player_id: int, limit: int = 15,
                                 season: int | None = None) -> list[dict]:
-        """Recent hitting game-log rows: ``{date, pa, hr, h, ab}`` for rolling
-        form windows."""
+        """Recent hitting game-log rows for rolling-form windows:
+        ``{date, pa, hr, h, ab, tb, bb, so}``. Total bases is taken straight from
+        the API row when present, else reconstructed from the extra-base hits in
+        the same row — so recent power (not just hit rate) is available to the
+        total-bases model at no extra fetch."""
         if not player_id or statsapi is None:
             return []
         season = season or self._current_season()
@@ -906,6 +923,9 @@ class MLBStatsAPISource(DataSource):
                     "hr": _to_int(row.get("homeRuns")) or 0,
                     "h": _to_int(row.get("hits")) or 0,
                     "ab": _to_int(row.get("atBats")) or 0,
+                    "tb": _total_bases(row),
+                    "bb": _to_int(row.get("baseOnBalls")) or 0,
+                    "so": _to_int(row.get("strikeOuts")) or 0,
                 })
                 if len(recent) >= lim:
                     break
