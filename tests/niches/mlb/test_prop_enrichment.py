@@ -64,7 +64,12 @@ class _LineupAPI:
 
 class _StatcastSource:
     def get_pitcher_statcast_profile(self, name):
-        return {"csw_pct": 0.32, "whiff_pct": 0.30}
+        return {"xwoba": 0.300}        # Savant expected stats: no whiff
+
+    def get_pitcher_arsenal(self, name):
+        # Usage-weighted whiff = .6*.35 + .4*.20 = .29 → a K factor above neutral.
+        return {"FF": {"usage": 0.6, "whiff_pct": 0.35},
+                "SL": {"usage": 0.4, "whiff_pct": 0.20}}
 
     def get_batter_statcast_profile(self, name):
         return {"player": name, "barrel_pct": 0.12, "xwoba": 0.360,
@@ -186,10 +191,13 @@ def test_statcast_and_umpire_patches():
         {"market_type": "player_home_run", "subject_player_name": "Aaron Judge"},
         _ctx())
     assert hr["statcast_hr_factor"] > 1.0
+    # The K factor is restored from the arsenal's usage-weighted whiff (.29 vs
+    # league .11) even though Savant's expected board carries no whiff.
     k = statcast_patch(
         {"market_type": "player_strikeouts", "subject_player_name": "Paul Skenes"},
         _ctx())
     assert k["statcast_k_factor"] > 1.0
+    assert k["statcast_whiff_pct"] == 0.29
     # Total bases is now backed by expected slugging (xSLG 0.520 > league 0.400).
     tb = statcast_patch(
         {"market_type": "player_total_bases",

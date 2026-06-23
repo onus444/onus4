@@ -30,7 +30,13 @@ def statcast_patch(meta: dict, context: dict) -> dict:
         return {}
     name = meta.get("subject_player_name") or meta.get("subject_player")
     if market_type == "player_strikeouts":
-        prof = _pitcher_profile(src, name)
+        prof = _pitcher_profile(src, name) or {}
+        # Savant's expected-stats board carries no whiff%, so recover it from the
+        # pitch arsenal (usage-weighted) — this restores the K Statcast factor that
+        # the blocked FanGraphs CSW used to provide.
+        whiff = _arsenal_whiff(src, name)
+        if whiff is not None:
+            prof = {**prof, "whiff_pct": whiff}
         return _k_statcast(prof) if prof else {}
     build = _BATTER_BUILDERS.get(market_type)
     if build is None:
@@ -90,6 +96,26 @@ def _batter_profile(src, name: str) -> dict:
     except Exception as exc:  # noqa: BLE001
         log.info("mlb statcast: batter profile failed: %s", exc)
         return {}
+
+
+def _arsenal_whiff(src, name: str):
+    """A pitcher's overall whiff rate, usage-weighted across his arsenal, from
+    Baseball Savant — or None when unavailable. The K-prop's restored swing-and-
+    miss signal."""
+    if not hasattr(src, "get_pitcher_arsenal"):
+        return None
+    try:
+        arsenal = src.get_pitcher_arsenal(name) or {}
+    except Exception as exc:  # noqa: BLE001
+        log.info("mlb statcast: arsenal whiff failed for %s: %s", name, exc)
+        return None
+    num = den = 0.0
+    for pitch in arsenal.values():
+        usage, whiff = pitch.get("usage"), pitch.get("whiff_pct")
+        if usage and whiff is not None:
+            num += float(usage) * float(whiff)
+            den += float(usage)
+    return round(num / den, 4) if den > 0 else None
 
 
 def _pitcher_profile(src, name: str) -> dict:
