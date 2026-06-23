@@ -107,7 +107,7 @@ _RELIABILITY_K = 10.0
 # ---------------------------------------------------------------------- public
 def generate_theses(game_book: GameBook, models: dict, context: dict,
                     specs: tuple[ThesisSpec, ...] = DEFAULT_SPECS,
-                    reliability_fn=None) -> list[Thesis]:
+                    reliability_fn=None, enrich_fn=None) -> list[Thesis]:
     """Ranked theses (strongest conviction first) for one game. ``models`` maps
     market_type -> model instance (the niche's ``self.models``).
 
@@ -120,16 +120,25 @@ def generate_theses(game_book: GameBook, models: dict, context: dict,
     given, each thesis's conviction is tilted toward the proven win-rate of its
     type (shrunk by sample size), so types that actually win rank higher and
     types that don't fade — v1 baselines self-correcting from real outcomes.
-    Best-effort: a model that abstains or raises yields no thesis for that line."""
+
+    ``enrich_fn(meta) -> meta | None`` is optional: the niche injects the full
+    game-time enrichment stack (lineup PA, platoon, rolling form, Statcast, pitch
+    mix, umpire, validation stamps) so every angle is priced on the same rich data
+    the prediction path uses — not season rate alone. Returning None signals the
+    player is scratched / not in the confirmed lineup, so no angle is made for
+    them. Best-effort: a model that abstains or raises yields no thesis for that
+    line."""
     candidates: list[Thesis] = []
     for spec in specs:
         model = models.get(spec.market_type)
         if model is None:
             continue
         if spec.subject == "pitcher":
-            candidates.extend(_pitcher_theses(spec, model, game_book, context))
+            candidates.extend(
+                _pitcher_theses(spec, model, game_book, context, enrich_fn))
         else:
-            candidates.extend(_batter_theses(spec, model, game_book, context))
+            candidates.extend(
+                _batter_theses(spec, model, game_book, context, enrich_fn))
     out = _select_leans(candidates)
     if reliability_fn is not None:
         for t in out:
@@ -175,7 +184,8 @@ def _reliability_mult(reliability_fn, thesis: Thesis) -> float:
 
 
 # ------------------------------------------------------------------ pitchers
-def _pitcher_theses(spec, model, gb: GameBook, context) -> list[Thesis]:
+def _pitcher_theses(spec, model, gb: GameBook, context,
+                    enrich_fn=None) -> list[Thesis]:
     out: list[Thesis] = []
     # away starter faces the home lineup; home starter faces the away lineup.
     for starter, team_id, opp_k_pct, opp_team_id, opp_name in (
@@ -200,14 +210,15 @@ def _pitcher_theses(spec, model, gb: GameBook, context) -> list[Thesis]:
             extra.append(f"opposing lineup ({opp_name}) strikes out in "
                          f"{opp_k_pct:.0%} of plate appearances")
         t = _build(spec, model, gb, starter.name, starter.player_id, meta,
-                   context, extra, opposing_pitcher=None)
+                   context, extra, opposing_pitcher=None, enrich_fn=enrich_fn)
         if t:
             out.append(t)
     return out
 
 
 # ------------------------------------------------------------------- batters
-def _batter_theses(spec, model, gb: GameBook, context) -> list[Thesis]:
+def _batter_theses(spec, model, gb: GameBook, context,
+                   enrich_fn=None) -> list[Thesis]:
     out: list[Thesis] = []
     for is_home, batters in ((False, gb.away_batters), (True, gb.home_batters)):
         opp = gb.opposing_starter(batter_is_home=is_home)
@@ -230,7 +241,7 @@ def _batter_theses(spec, model, gb: GameBook, context) -> list[Thesis]:
             }
             extra = _batter_matchup_reasons(spec, opp, gb)
             t = _build(spec, model, gb, b.name, b.player_id, meta, context,
-                       extra, opposing_pitcher=opp.name)
+                       extra, opposing_pitcher=opp.name, enrich_fn=enrich_fn)
             if t:
                 out.append(t)
     return out
@@ -248,8 +259,20 @@ def _batter_matchup_reasons(spec, opp, gb: GameBook) -> list[str]:
 
 # -------------------------------------------------------------------- shared
 def _build(spec, model, gb, player, player_id, meta, context, extra_reasons,
-           opposing_pitcher) -> Thesis | None:
-    """Drive the model over the standard line, gate on edge, frame the thesis."""
+           opposing_pitcher, enrich_fn=None) -> Thesis | None:
+    """Drive the model over the standard line, frame the thesis. ``enrich_fn``,
+    when given, folds the full game-time enrichment into ``meta`` before pricing
+    (and returns None to skip a scratched player), so an angle is as data-backed
+    as the prediction path."""
+    if enrich_fn is not None:
+        try:
+            enriched = enrich_fn(meta)
+        except Exception as exc:  # noqa: BLE001 — enrichment is best-effort
+            log.info("mlb thesis: enrich failed on %s: %s", player, exc)
+            enriched = meta
+        if enriched is None:                  # scratched / not in lineup → no angle
+            return None
+        meta = enriched
     market = types.SimpleNamespace(
         market_id=f"THESIS-{gb.game_pk}-{spec.market_type}-"
                   f"{normalize_player_name(player).replace(' ', '_')}",

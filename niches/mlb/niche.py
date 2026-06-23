@@ -327,8 +327,10 @@ class MLBNiche(Niche):
         surfaces as a pending/empty verdict, never an exception."""
         from niches.mlb.thesis_build import classify_build
         book = build_game_book(game, ctx)
-        theses = generate_theses(book, self.models, ctx,
-                                 reliability_fn=self._thesis_reliability)
+        theses = generate_theses(
+            book, self.models, ctx,
+            reliability_fn=self._thesis_reliability,
+            enrich_fn=lambda meta: self._enrich_angle_meta(game, meta, ctx))
         refs = []
         if cfg_get(self.config, "kalshi_pipeline_enabled", False):
             refs = [{"market_id": p.get("market_id"), "player": p.get("player"),
@@ -341,6 +343,29 @@ class MLBNiche(Niche):
             minutes_out=minutes_out,
             final_attempt_minutes=cfg_get(
                 self.config, "mlb_thesis_final_attempt_minutes", 20))
+
+    def _enrich_angle_meta(self, game: dict, meta: dict, ctx: dict):
+        """Fold the full game-time enrichment into an angle's meta so it is priced
+        on the SAME rich data the prediction path uses — the opposing-side matchup,
+        lineup PA, platoon, workload, rolling form, Statcast, pitch mix, umpire —
+        then stamp the validation/enrichment-presence record. Returns None when the
+        player is scratched / not in the confirmed lineup (no angle for them).
+        Best-effort: any enrichment failure degrades to the season-rate meta, never
+        a crash, so an angle is still made."""
+        try:
+            patched = {**meta, **build_matchup_patch(meta, ctx)}
+            patched = {**patched,
+                       **build_prop_enrichment_patch(game, patched, ctx)}
+            if is_scratched(patched):
+                return None
+            patched = {**patched,
+                       **build_validation_patch(game, patched,
+                                                ctx.get("mlb_slate"))}
+            return patched
+        except Exception:  # noqa: BLE001 — enrichment is best-effort
+            log.exception("mlb: angle enrichment failed for %s",
+                          meta.get("subject_player_name"))
+            return meta
 
     def _thesis_reliability(self, market_type: str, side: str):
         """A thesis type's settled win-rate for the generator's conviction tilt,

@@ -137,6 +137,52 @@ def test_reliability_fn_tilts_conviction_by_proven_winrate():
         mem.close()
 
 
+def test_enrich_fn_is_applied_before_pricing():
+    # The niche injects enrichment; the model must see the enriched meta. We tag
+    # each player's meta as it passes through and assert enrichment ran per player.
+    mem = MarketMemory(":memory:")
+    ctx = {"memory": mem, "mlb_stats_api": _FakeAPI(), "pybaseball_source": None}
+    game = {"game_id": 99, "away_id": 10, "home_id": 20, "venue": "Park",
+            "probable_pitcher_away": "Ace Kelvin",
+            "probable_pitcher_home": "Soft Tosser"}
+    seen = []
+
+    def enrich(meta):
+        seen.append(meta.get("subject_player_name"))
+        return {**meta, "rolling_k9": 12.0}        # an enrichment layer
+
+    try:
+        gb = build_game_book(game, ctx)
+        theses = generate_theses(gb, _models(), ctx, enrich_fn=enrich)
+        assert "Ace Kelvin" in seen                # enrichment ran per player
+        assert theses                              # angles still produced
+    finally:
+        mem.close()
+
+
+def test_enrich_fn_none_skips_scratched_player():
+    # enrich_fn returning None (scratched / not in lineup) yields no angle for
+    # that player — the rest of the cast is unaffected.
+    mem = MarketMemory(":memory:")
+    ctx = {"memory": mem, "mlb_stats_api": _FakeAPI(), "pybaseball_source": None}
+    game = {"game_id": 99, "away_id": 10, "home_id": 20, "venue": "Park",
+            "probable_pitcher_away": "Ace Kelvin",
+            "probable_pitcher_home": "Soft Tosser"}
+
+    def enrich(meta):
+        if meta.get("subject_player_name") == "Ace Kelvin":
+            return None                            # scratched
+        return meta
+
+    try:
+        gb = build_game_book(game, ctx)
+        theses = generate_theses(gb, _models(), ctx, enrich_fn=enrich)
+        assert not _find(theses, "player_strikeouts", "Ace Kelvin")
+        assert _find(theses, "player_strikeouts", "Soft Tosser")
+    finally:
+        mem.close()
+
+
 def test_no_thesis_when_models_missing():
     # An empty model registry yields no theses (nothing to drive), no crash.
     mem = MarketMemory(":memory:")
