@@ -162,7 +162,8 @@ _RELIABILITY_K = 10.0
 # ---------------------------------------------------------------------- public
 def generate_theses(game_book: GameBook, models: dict, context: dict,
                     specs: tuple[ThesisSpec, ...] = DEFAULT_SPECS,
-                    reliability_fn=None, enrich_fn=None) -> list[Thesis]:
+                    reliability_fn=None, enrich_fn=None,
+                    prob_adjust_fn=None) -> list[Thesis]:
     """Ranked theses (strongest conviction first) for one game. ``models`` maps
     market_type -> model instance (the niche's ``self.models``).
 
@@ -190,10 +191,12 @@ def generate_theses(game_book: GameBook, models: dict, context: dict,
             continue
         if spec.subject == "pitcher":
             candidates.extend(
-                _pitcher_theses(spec, model, game_book, context, enrich_fn))
+                _pitcher_theses(spec, model, game_book, context, enrich_fn,
+                                prob_adjust_fn))
         else:
             candidates.extend(
-                _batter_theses(spec, model, game_book, context, enrich_fn))
+                _batter_theses(spec, model, game_book, context, enrich_fn,
+                               prob_adjust_fn))
     out = _select_leans(candidates)
     if reliability_fn is not None:
         for t in out:
@@ -240,7 +243,7 @@ def _reliability_mult(reliability_fn, thesis: Thesis) -> float:
 
 # ------------------------------------------------------------------ pitchers
 def _pitcher_theses(spec, model, gb: GameBook, context,
-                    enrich_fn=None) -> list[Thesis]:
+                    enrich_fn=None, prob_adjust_fn=None) -> list[Thesis]:
     out: list[Thesis] = []
     # away starter faces the home lineup; home starter faces the away lineup.
     for starter, team_id, opp_k_pct, opp_team_id, opp_name in (
@@ -265,7 +268,8 @@ def _pitcher_theses(spec, model, gb: GameBook, context,
             extra.append(f"opposing lineup ({opp_name}) strikes out in "
                          f"{opp_k_pct:.0%} of plate appearances")
         t = _build(spec, model, gb, starter.name, starter.player_id, meta,
-                   context, extra, opposing_pitcher=None, enrich_fn=enrich_fn)
+                   context, extra, opposing_pitcher=None, enrich_fn=enrich_fn,
+                   prob_adjust_fn=prob_adjust_fn)
         if t:
             out.append(t)
     return out
@@ -273,7 +277,7 @@ def _pitcher_theses(spec, model, gb: GameBook, context,
 
 # ------------------------------------------------------------------- batters
 def _batter_theses(spec, model, gb: GameBook, context,
-                   enrich_fn=None) -> list[Thesis]:
+                   enrich_fn=None, prob_adjust_fn=None) -> list[Thesis]:
     out: list[Thesis] = []
     for is_home, batters in ((False, gb.away_batters), (True, gb.home_batters)):
         opp = gb.opposing_starter(batter_is_home=is_home)
@@ -296,7 +300,8 @@ def _batter_theses(spec, model, gb: GameBook, context,
             }
             extra = _batter_matchup_reasons(spec, opp, gb)
             t = _build(spec, model, gb, b.name, b.player_id, meta, context,
-                       extra, opposing_pitcher=opp.name, enrich_fn=enrich_fn)
+                       extra, opposing_pitcher=opp.name, enrich_fn=enrich_fn,
+                       prob_adjust_fn=prob_adjust_fn)
             if t:
                 out.append(t)
     return out
@@ -314,7 +319,7 @@ def _batter_matchup_reasons(spec, opp, gb: GameBook) -> list[str]:
 
 # -------------------------------------------------------------------- shared
 def _build(spec, model, gb, player, player_id, meta, context, extra_reasons,
-           opposing_pitcher, enrich_fn=None) -> Thesis | None:
+           opposing_pitcher, enrich_fn=None, prob_adjust_fn=None) -> Thesis | None:
     """Drive the model over the standard line, frame the thesis. ``enrich_fn``,
     when given, folds the full game-time enrichment into ``meta`` before pricing
     (and returns None to skip a scratched player), so an angle is as data-backed
@@ -342,6 +347,14 @@ def _build(spec, model, gb, player, player_id, meta, context, extra_reasons,
         return None
 
     prob = float(pred.quant_prob)
+    # Fold in the learned per-type calibration (a bounded, holdout-proven nudge
+    # toward how often the event actually happens) BEFORE edge/side, so the angle
+    # reflects what settled outcomes have taught the system.
+    if prob_adjust_fn is not None:
+        try:
+            prob = float(prob_adjust_fn(spec.market_type, prob))
+        except Exception:  # noqa: BLE001 — calibration is best-effort
+            pass
     edge = prob - spec.baseline
     # No edge gate here: every player gets their best lean (selection happens in
     # _select_leans). ``convincing`` records whether this one cleared the bar.

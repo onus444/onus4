@@ -328,11 +328,14 @@ class MLBNiche(Niche):
         lives in thesis_build, not here. Best-effort throughout; an unresolved cast
         surfaces as a pending/empty verdict, never an exception."""
         from niches.mlb.thesis_build import classify_build
+        from niches.mlb.thesis_calibration import apply_shift
         book = build_game_book(game, ctx)
+        shifts = ctx.get("mlb_thesis_prob_shifts") or {}
         theses = generate_theses(
             book, self.models, ctx,
             reliability_fn=self._thesis_reliability,
-            enrich_fn=lambda meta: self._enrich_angle_meta(game, meta, ctx))
+            enrich_fn=lambda meta: self._enrich_angle_meta(game, meta, ctx),
+            prob_adjust_fn=lambda mt, p: apply_shift(p, mt, shifts))
         refs = []
         if cfg_get(self.config, "kalshi_pipeline_enabled", False):
             refs = [{"market_id": p.get("market_id"), "player": p.get("player"),
@@ -374,6 +377,20 @@ class MLBNiche(Niche):
         or None when the store isn't wired."""
         repo = getattr(self.memory, "mlb_thesis", None)
         return repo.type_reliability(market_type, side) if repo else None
+
+    def _thesis_prob_shifts(self) -> dict:
+        """Learned per-type probability corrections from settled angles (holdout-
+        gated, bounded). ``{}`` until enough have settled, so early angles are
+        untouched. Best-effort — a failure means no correction, never a crash."""
+        repo = getattr(self.memory, "mlb_thesis", None)
+        if repo is None:
+            return {}
+        try:
+            from niches.mlb.thesis_calibration import learn_shifts
+            return learn_shifts(repo.settled_sample(limit=600))
+        except Exception:  # noqa: BLE001 — calibration is best-effort
+            log.exception("mlb: thesis calibration failed")
+            return {}
 
     def _record_theses(self, cards: list[dict]) -> None:
         """Persist each delivered thesis to the ledger (pending outcome), stamped
@@ -555,6 +572,11 @@ class MLBNiche(Niche):
             # weight via calibration.blend_weight_for. Empty => global default.
             "mlb_blend_weights": mlb_blend_weight_overrides(
                 self.memory, self.config),
+            # Learned per-prop-type probability corrections from settled angle
+            # outcomes (holdout-gated, bounded). Computed once per scan; the angle
+            # generator nudges each model_prob toward what actually happens. Empty
+            # until enough angles have settled — so early angles are unchanged.
+            "mlb_thesis_prob_shifts": self._thesis_prob_shifts(),
             # Sprint 15: models append CanonicalMeta dicts here as they consult
             # normalizers; predict() attaches the list to the Prediction.
             "data_sources_consulted": [],
