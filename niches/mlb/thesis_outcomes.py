@@ -62,6 +62,20 @@ def thesis_won(side: str, line, threshold_mode: str,
     return event if str(side).upper() == "YES" else (not event)
 
 
+def event_occurred(row: dict) -> int | None:
+    """For an ALREADY-settled ledger row, recover whether the prop EVENT happened
+    (the over / at-least came in) from the stored win/loss and side — the inverse
+    of ``thesis_won``. A YES lean's win means the event happened; a NO lean's win
+    means it didn't. ``1`` / ``0`` / ``None`` (unsettled). The single rule the
+    calibration and baseline learners both read, so 'did it happen' is defined
+    once."""
+    outcome = row.get("outcome")
+    if outcome is None:
+        return None
+    return int(outcome) if str(row.get("side")).upper() == "YES" \
+        else 1 - int(outcome)
+
+
 def settle_thesis(thesis_row: dict, stats: dict) -> tuple[bool | None, float | None]:
     """``(won, actual_value)`` for a recorded thesis against a box-score line.
     ``won`` is None when the stat can't be resolved (the caller leaves it pending

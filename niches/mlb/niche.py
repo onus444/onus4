@@ -335,7 +335,8 @@ class MLBNiche(Niche):
             book, self.models, ctx,
             reliability_fn=self._thesis_reliability,
             enrich_fn=lambda meta: self._enrich_angle_meta(game, meta, ctx),
-            prob_adjust_fn=lambda mt, p: apply_shift(p, mt, shifts))
+            prob_adjust_fn=lambda mt, p: apply_shift(p, mt, shifts),
+            baselines=ctx.get("mlb_thesis_baselines"))
         refs = []
         if cfg_get(self.config, "kalshi_pipeline_enabled", False):
             refs = [{"market_id": p.get("market_id"), "player": p.get("player"),
@@ -390,6 +391,21 @@ class MLBNiche(Niche):
             return learn_shifts(repo.settled_sample(limit=600))
         except Exception:  # noqa: BLE001 — calibration is best-effort
             log.exception("mlb: thesis calibration failed")
+            return {}
+
+    def _thesis_baselines(self) -> dict:
+        """Per-type baselines re-grounded in settled event rates (shrunk toward
+        the v1 defaults). ``{}`` until enough have settled. Best-effort."""
+        repo = getattr(self.memory, "mlb_thesis", None)
+        if repo is None:
+            return {}
+        try:
+            from niches.mlb.thesis import DEFAULT_SPECS
+            from niches.mlb.thesis_baselines import learn_baselines
+            defaults = {s.market_type: s.baseline for s in DEFAULT_SPECS}
+            return learn_baselines(repo.settled_sample(limit=600), defaults)
+        except Exception:  # noqa: BLE001 — baseline learning is best-effort
+            log.exception("mlb: thesis baseline learning failed")
             return {}
 
     def _record_theses(self, cards: list[dict]) -> None:
@@ -577,6 +593,10 @@ class MLBNiche(Niche):
             # generator nudges each model_prob toward what actually happens. Empty
             # until enough angles have settled — so early angles are unchanged.
             "mlb_thesis_prob_shifts": self._thesis_prob_shifts(),
+            # Learned per-type baselines (the "typical" rate an edge is measured
+            # against) from settled event rates, shrunk toward the v1 default.
+            # Grounds back/fade direction in reality. Empty until enough settle.
+            "mlb_thesis_baselines": self._thesis_baselines(),
             # Sprint 15: models append CanonicalMeta dicts here as they consult
             # normalizers; predict() attaches the list to the Prediction.
             "data_sources_consulted": [],

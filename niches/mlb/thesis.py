@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import logging
 import types
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 from niches.mlb.game_book import GameBook
 from niches.mlb.labels import prop_line_label
@@ -168,7 +168,7 @@ _RELIABILITY_K = 10.0
 def generate_theses(game_book: GameBook, models: dict, context: dict,
                     specs: tuple[ThesisSpec, ...] = DEFAULT_SPECS,
                     reliability_fn=None, enrich_fn=None,
-                    prob_adjust_fn=None) -> list[Thesis]:
+                    prob_adjust_fn=None, baselines=None) -> list[Thesis]:
     """Ranked theses (strongest conviction first) for one game. ``models`` maps
     market_type -> model instance (the niche's ``self.models``).
 
@@ -188,7 +188,18 @@ def generate_theses(game_book: GameBook, models: dict, context: dict,
     the prediction path uses — not season rate alone. Returning None signals the
     player is scratched / not in the confirmed lineup, so no angle is made for
     them. Best-effort: a model that abstains or raises yields no thesis for that
-    line."""
+    line.
+
+    ``baselines`` is optional ``{market_type: baseline}`` learned from settled
+    outcomes (thesis_baselines): when given, a type's edge reference becomes the
+    rate the event actually happens at instead of the v1 guess — so the back/fade
+    split reflects reality and isn't biased by a mis-set baseline. Applied once
+    here as a spec transformation; everything downstream reads ``spec.baseline``
+    unchanged."""
+    if baselines:
+        specs = tuple(replace(s, baseline=baselines.get(s.market_type,
+                                                         s.baseline))
+                      for s in specs)
     candidates: list[Thesis] = []
     for spec in specs:
         model = models.get(spec.market_type)

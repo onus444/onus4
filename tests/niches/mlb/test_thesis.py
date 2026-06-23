@@ -195,6 +195,32 @@ def test_to_dict_surfaces_expected_confidence_and_strength():
     assert "expects" in t.summary_line()
 
 
+def test_learned_baseline_flips_back_fade_direction():
+    # The recorded baseline is the learned one, and it decides side: with a high
+    # baseline a given model_prob is a FADE; lower the baseline below model_prob
+    # and the same angle becomes a BACK.
+    mem = MarketMemory(":memory:")
+    ctx = {"memory": mem, "mlb_stats_api": _FakeAPI(), "pybaseball_source": None}
+    game = {"game_id": 99, "away_id": 10, "home_id": 20, "venue": "Park",
+            "probable_pitcher_away": "Ace Kelvin",
+            "probable_pitcher_home": "Soft Tosser"}
+    try:
+        gb = build_game_book(game, ctx)
+        hi = generate_theses(gb, _models(), ctx,
+                             baselines={"player_home_run": 0.95})
+        lo = generate_theses(gb, _models(), ctx,
+                             baselines={"player_home_run": 0.01})
+        hi_hr = _find(hi, "player_home_run", "Big Slugger")
+        lo_hr = _find(lo, "player_home_run", "Big Slugger")
+        assert hi_hr is not None and lo_hr is not None
+        assert hi_hr.baseline == 0.95 and lo_hr.baseline == 0.01
+        # Same slugger, same model prob — only the learned baseline differs, and
+        # it decides the lean: FADE under a high typical, BACK under a low one.
+        assert hi_hr.side == "NO" and lo_hr.side == "YES"
+    finally:
+        mem.close()
+
+
 def test_no_thesis_when_models_missing():
     # An empty model registry yields no theses (nothing to drive), no crash.
     mem = MarketMemory(":memory:")

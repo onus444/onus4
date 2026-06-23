@@ -14,22 +14,14 @@ Holds no SQL (the repo's job) and no model math — pure functions over plain ro
 
 from __future__ import annotations
 
+from niches.mlb.thesis_outcomes import event_occurred
+
 # Below this many settled angles for a type, learn nothing (too noisy to trust).
 _MIN_SAMPLE = 40
 # The most a learned correction may move a probability (clamped both here and in
 # apply_shift). A calibration nudge, never a takeover of the model.
 _MAX_SHIFT = 0.10
 _PROB_FLOOR, _PROB_CEIL = 0.03, 0.97
-
-
-def _event(row: dict) -> int | None:
-    """Whether the prop EVENT happened (the over/at-least), recovered from the
-    angle's win/loss and side: a YES lean wins iff the event happened."""
-    outcome = row.get("outcome")
-    if outcome is None:
-        return None
-    return int(outcome) if str(row.get("side")).upper() == "YES" \
-        else 1 - int(outcome)
 
 
 def _clamp(p: float) -> float:
@@ -48,7 +40,7 @@ def learn_shifts(settled: list[dict], *, min_sample: int = _MIN_SAMPLE,
     by_type: dict[str, list[tuple[float, int]]] = {}
     for r in settled:
         mp = r.get("model_prob")
-        event = _event(r)
+        event = event_occurred(r)
         if mp is None or event is None:
             continue
         by_type.setdefault(r.get("market_type") or "?", []).append(
