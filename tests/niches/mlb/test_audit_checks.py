@@ -1,8 +1,8 @@
-"""MLB niche audit heuristics — player/team/game integrity police."""
+"""MLB niche audit heuristics — angle-quality first; legacy Kalshi checks gated."""
 
 import json
+import types
 
-from audit.suggestion import Suggestion
 from niches.mlb.audit_checks import mlb_audit_heuristics
 from store.ledger import Ledger
 from store.market_memory import MarketMemory
@@ -17,6 +17,14 @@ def _led(tmp_path):
     return Ledger(p), p
 
 
+def _kalshi_on():
+    return types.SimpleNamespace(kalshi_pipeline_enabled=True)
+
+
+def _kalshi_off():
+    return types.SimpleNamespace(kalshi_pipeline_enabled=False)
+
+
 class _FakeLedger:
     def __init__(self, rows):
         self._rows = rows
@@ -25,45 +33,72 @@ class _FakeLedger:
         return self._rows
 
 
-def test_flags_props_missing_matched_game():
-    rows = [{
-        "market_id": "KXMLBHR-1",
-        "features_json": json.dumps({
-            "market_type": "player_home_run",
-            "subject_player": "Aaron Judge",
-        }),
-    }, {
-        "market_id": "KXMLBHR-2",
-        "features_json": json.dumps({
-            "market_type": "player_home_run",
-            "subject_player": "Mookie Betts",
-        }),
-    }]
-    findings = mlb_audit_heuristics(None, _FakeLedger(rows))
-    titles = [f.title for f in findings]
-    assert any("without a matched game" in t for t in titles)
+# --------------------------------------------------------- angle-quality
+def _angle(repo, *, name, pid, mtype, side, model_prob, outcome, evidence=None):
+    # Unique player name per call (the ledger is idempotent per game+player+type).
+    repo.record({"game_pk": 1, "player": name, "player_id": pid,
+                 "market_type": mtype, "line": 1, "threshold_mode": "at_least",
+                 "side": side, "model_prob": model_prob, "baseline": 0.3,
+                 "conviction": 0.1, "confidence": 0.6, "edge": 0.1,
+                 "date_ct": "2026-06-22", "evidence": evidence or {}})
+    row = [r for r in repo.pending_for_game(1) if r["player"] == name][-1]
+    if outcome is not None:
+        repo.settle(row["id"], bool(outcome), 1.0)
 
 
-def test_flags_scratched_with_standing_bet(config, tmp_path):
+def test_flags_overconfident_angle_type():
     mem = _mem()
-    led, _ = _led(tmp_path)
     try:
-        mem.decisions.record_decision(
-            "KXMLBHR-1", "mlb", "YES", 0.62, 0.7,
-            summary="Over", key_points=["Test"])
-        rows = [{
-            "market_id": "KXMLBHR-1",
-            "features_json": json.dumps({
-                "market_type": "player_home_run",
-                "player_scratched": True,
-                "matched_game_pk": 1,
-            }),
-        }]
-        findings = mlb_audit_heuristics(mem, _FakeLedger(rows))
-        assert any("scratched" in f.title.lower() for f in findings)
+        repo = mem.mlb_thesis
+        # 25 YES home-run angles priced ~70% that almost never hit → over-confident.
+        for i in range(25):
+            _angle(repo, name=f"P{i}", pid=i, mtype="player_home_run",
+                   side="YES", model_prob=0.70, outcome=(1 if i < 4 else 0))
+        findings = mlb_audit_heuristics(mem, _FakeLedger([]), _kalshi_off())
+        assert any("over-confident" in f.title for f in findings)
     finally:
         mem.close()
-        led.close()
+
+
+def test_flags_angles_made_without_player_id():
+    mem = _mem()
+    try:
+        repo = mem.mlb_thesis
+        for i in range(12):
+            _angle(repo, name=f"N{i}", pid=None, mtype="player_hits",
+                   side="YES", model_prob=0.6, outcome=None)
+        findings = mlb_audit_heuristics(mem, _FakeLedger([]), _kalshi_off())
+        assert any("resolved player id" in f.title for f in findings)
+    finally:
+        mem.close()
+
+
+def test_angle_checks_quiet_on_small_sample():
+    mem = _mem()
+    try:
+        repo = mem.mlb_thesis
+        _angle(repo, name="Solo", pid=1, mtype="player_hits", side="YES",
+               model_prob=0.6, outcome=1)
+        findings = mlb_audit_heuristics(mem, _FakeLedger([]), _kalshi_off())
+        assert not any("over-confident" in f.title for f in findings)
+    finally:
+        mem.close()
+
+
+# ------------------------------------------------- legacy (Kalshi-on only)
+def test_legacy_checks_off_by_default():
+    rows = [{"market_id": "KXMLBHR-1",
+             "features_json": json.dumps({"market_type": "player_home_run",
+                                          "subject_player": "Aaron Judge"})},
+            {"market_id": "KXMLBHR-2",
+             "features_json": json.dumps({"market_type": "player_home_run",
+                                          "subject_player": "Mookie Betts"})}]
+    # Kalshi off → the legacy "without a matched game" check does not fire.
+    off = mlb_audit_heuristics(None, _FakeLedger(rows), _kalshi_off())
+    assert not any("without a matched game" in f.title for f in off)
+    # Kalshi on → it does.
+    on = mlb_audit_heuristics(None, _FakeLedger(rows), _kalshi_on())
+    assert any("without a matched game" in f.title for f in on)
 
 
 def test_niche_audit_hook_delegates(config):

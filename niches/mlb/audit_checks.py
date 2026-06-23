@@ -1,9 +1,15 @@
-"""MLB niche audit heuristics — player / team / game / prop integrity police.
+"""MLB niche audit heuristics — angle-quality police.
 
-Single responsibility: deterministic checks that the bot is pricing the RIGHT
-player on the RIGHT team for TODAY's game and that standing recommendations
-translate to logical prop opportunities. Called from the generic audit sampler
-via ``MLBNiche.audit_heuristics`` — the audit package never imports this module.
+Single responsibility: deterministic checks that the niche is doing its real job
+well — making accurate, data-backed player-performance ANGLES (theses), graded on
+the box score. It reads the angle ledger (``mlb_thesis``) for calibration and
+accuracy, and the angle evidence for data completeness. The legacy Kalshi-
+prediction checks (pricing the right market, market quotes, AI refinement) only
+run when that pipeline is explicitly enabled — in the default angle-only mode they
+are noise, since the niche no longer trades markets.
+
+Called from the generic audit sampler via ``MLBNiche.audit_heuristics``; the audit
+package never imports this module.
 """
 
 from __future__ import annotations
@@ -13,19 +19,52 @@ import logging
 import time
 
 from audit.suggestion import Suggestion
+from config import cfg_get
 from niches.mlb.discovery_audit import discovery_audit_findings
 from niches.mlb.labels import PLAYER_PROP_TYPES
 
 log = logging.getLogger(__name__)
 
 _MODULE = "niches/mlb/validation.py"
+_ANGLE_MODULE = "niches/mlb/thesis.py"
 
 
-def mlb_audit_heuristics(memory, ledger) -> list[Suggestion]:
-    """Return MLB-specific audit findings. Best-effort; never raises."""
+def mlb_audit_heuristics(memory, ledger, config=None) -> list[Suggestion]:
+    """Return MLB-specific audit findings. Angle-quality first; the legacy Kalshi-
+    prediction checks only when that pipeline is on. Best-effort; never raises."""
     findings: list[Suggestion] = []
-    now = time.time()
-    since = now - 7 * 86400
+    repo = getattr(memory, "mlb_thesis", None) if memory else None
+    if repo is not None:
+        try:
+            settled = repo.settled_sample(limit=400)
+        except Exception:  # noqa: BLE001
+            settled = []
+        try:
+            recent = repo.recent_angles(limit=400)
+        except Exception:  # noqa: BLE001
+            recent = []
+        try:
+            winrates = repo.type_winrates(min_games=1)
+        except Exception:  # noqa: BLE001
+            winrates = []
+        findings += _angle_calibration(settled)
+        findings += _low_accuracy_angle_types(winrates)
+        findings += _angles_on_thin_data(recent)
+        findings += _angles_unresolved_player(recent)
+
+    # The Kalshi-prediction pipeline is off by default; its prediction-ledger
+    # checks (right market/player, quotes, AI refinement) are noise for an angle-
+    # only niche. Run them only when that pipeline is explicitly enabled.
+    if config is not None and cfg_get(config, "kalshi_pipeline_enabled", False):
+        findings += _legacy_prediction_checks(memory, ledger)
+    return findings
+
+
+def _legacy_prediction_checks(memory, ledger) -> list[Suggestion]:
+    """The original Kalshi-prediction integrity checks — only relevant when the
+    trading pipeline is on."""
+    findings: list[Suggestion] = []
+    since = time.time() - 7 * 86400
     try:
         recent = ledger.recent_predictions_with_ai("mlb", since=since, limit=500)
     except Exception:  # noqa: BLE001
@@ -34,7 +73,6 @@ def mlb_audit_heuristics(memory, ledger) -> list[Suggestion]:
         followed = memory.get_followed_markets("mlb") if memory else []
     except Exception:  # noqa: BLE001
         followed = []
-
     findings += _orphan_game_predictions(recent)
     findings += _unresolved_player_identity(recent)
     findings += _scratched_with_standing_bet(recent, memory)
@@ -44,6 +82,133 @@ def mlb_audit_heuristics(memory, ledger) -> list[Suggestion]:
     findings += discovery_audit_findings(memory)
     findings += _settlement_misassociation(memory)
     return findings
+
+
+# ----------------------------------------------------------- angle quality
+def _evidence(row: dict) -> dict:
+    raw = row.get("evidence_json")
+    if not raw:
+        return {}
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return {}
+
+
+def _angle_calibration(settled: list[dict]) -> list[Suggestion]:
+    """Per prop type, compare the model's average probability of the event to how
+    often the event actually happened. A large persistent gap means the angles are
+    systematically over- or under-confident — the single most useful signal for
+    'are the predictions any good'. Needs a real sample before it speaks."""
+    by_type: dict[str, list[tuple[float, int]]] = {}
+    for r in settled:
+        mp = r.get("model_prob")
+        outcome = r.get("outcome")
+        if mp is None or outcome is None:
+            continue
+        # model_prob is P(event); a YES lean wins when the event happens, a NO
+        # lean when it doesn't — so recover whether the EVENT occurred.
+        event = int(outcome) if str(r.get("side")).upper() == "YES" \
+            else 1 - int(outcome)
+        by_type.setdefault(r.get("market_type") or "?", []).append(
+            (float(mp), event))
+    out: list[Suggestion] = []
+    for mtype, rows in by_type.items():
+        if len(rows) < 20:
+            continue
+        pred = sum(p for p, _ in rows) / len(rows)
+        real = sum(e for _, e in rows) / len(rows)
+        gap = pred - real
+        if abs(gap) < 0.15:
+            continue
+        lean = "over-confident" if gap > 0 else "under-confident"
+        out.append(Suggestion.create(
+            category="architecture", severity=3,
+            title=f"MLB {mtype} angles are {lean}",
+            description=(
+                f"Over {len(rows)} settled {mtype} angles the model predicted the "
+                f"event at {pred:.0%} on average but it happened {real:.0%} of the "
+                f"time (gap {gap:+.0%}). The angles for this prop are "
+                f"systematically {lean}; recalibrate the model or its baseline."),
+            evidence_summary=(f"{mtype}: predicted {pred:.0%} vs actual {real:.0%} "
+                              f"over {len(rows)} settled angles"),
+            suggested_action=(
+                "Fit a per-type probability correction from settled angles "
+                "(thesis_calibration) or revisit the model's rate inputs."),
+            affected_niche="mlb", affected_module=_ANGLE_MODULE))
+    return out
+
+
+def _low_accuracy_angle_types(winrates: list[dict]) -> list[Suggestion]:
+    """A (type, side) angle bucket that loses clearly more than it wins over a real
+    sample — the leans for it are pointing the wrong way."""
+    bad = [w for w in winrates
+           if (w.get("games") or 0) >= 20 and (w.get("win_rate") or 1.0) < 0.40]
+    if not bad:
+        return []
+    worst = ", ".join(f"{w['market_type']}/{w['side']} "
+                      f"{w['win_rate']:.0%} ({w['games']})" for w in bad[:5])
+    return [Suggestion.create(
+        category="architecture", severity=3,
+        title="MLB angle type(s) winning well under half the time",
+        description=(
+            f"{len(bad)} angle bucket(s) settled below 40% accuracy over 20+ "
+            f"games: {worst}. The lean direction or threshold for these is "
+            "systematically wrong — the conviction tilt fades them, but the "
+            "underlying model/baseline should be revisited."),
+        evidence_summary=worst,
+        suggested_action=(
+            "Revisit the baseline/min_edge for these prop types in thesis.py, or "
+            "the model's rate inputs; the reliability tilt only dampens, never "
+            "fixes, a wrong-way lean."),
+        affected_niche="mlb", affected_module=_ANGLE_MODULE)]
+
+
+def _angles_on_thin_data(recent: list[dict]) -> list[Suggestion]:
+    """Angles delivered on thin enrichment — the lean still ships, but on season
+    rate alone it is a weaker baseball read than the system is capable of."""
+    thin = [r for r in recent
+            if any(str(f).startswith("thin_enrichment")
+                   for f in (_evidence(r).get("validation_flags") or []))]
+    if len(thin) < 10:
+        return []
+    return [Suggestion.create(
+        category="data_source", severity=2,
+        title="MLB angles built on thin enrichment",
+        description=(
+            f"{len(thin)} recent angles were priced with one or more enrichment "
+            "layers absent (lineup PA, platoon, rolling form, Statcast, umpire). "
+            "They still ship, but on weaker data — and confidence has less signal "
+            "to separate strong from marginal leans. Check lineup post timing and "
+            "the pybaseball/Statcast feeds at angle-build time (~1h pregame)."),
+        evidence_summary=f"{len(thin)} angles flagged thin_enrichment",
+        suggested_action=(
+            "Verify enrichment runs in the angle path (_enrich_angle_meta) and "
+            "that pybaseball/lineup feeds are warm by the delivery window."),
+        affected_niche="mlb", affected_module="niches/mlb/prop_enrichment.py")]
+
+
+def _angles_unresolved_player(recent: list[dict]) -> list[Suggestion]:
+    """Angles whose subject never resolved to an MLB player id — lineup, rolling
+    form, and Statcast can't run for them, so the angle is season-rate-only."""
+    bad = [r for r in recent
+           if not (r.get("player_id") or _evidence(r).get("subject_player_id"))]
+    if len(bad) < 10:
+        return []
+    return [Suggestion.create(
+        category="data_source", severity=3,
+        title="MLB angles made without a resolved player id",
+        description=(
+            f"{len(bad)} recent angles have no resolved ``subject_player_id`` — "
+            "name resolution failed, so lineup/rolling/Statcast enrichment was "
+            "skipped and the angle leaned on season rate alone. Warm the "
+            "mlb_players store or fix resolution in player_knowledge."),
+        evidence_summary=f"{len(bad)} angles missing a resolved player id",
+        suggested_action=(
+            "Audit MLBPlayerKnowledge.resolve_id coverage and the mlb_players "
+            "store; consider a name-normalization pass for the misses."),
+        affected_niche="mlb",
+        affected_module="niches/mlb/player_knowledge.py")]
 
 
 def _features(row: dict) -> dict:

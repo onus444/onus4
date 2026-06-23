@@ -342,6 +342,13 @@ def _build(spec, model, gb, player, player_id, meta, context, extra_reasons,
     # value, and matchup factors it priced from. Carry it verbatim (already
     # curated + JSON-safe) so the ledger row records WHY, not just the verdict.
     evidence = dict(pred.features or {})
+    # Also carry the data-completeness stamp from enrichment so a settled row
+    # records how data-backed the angle was — the auditor reads this to judge
+    # angle quality and the dashboard surfaces missing layers as a wishlist.
+    for _k in ("subject_player_id", "enrichment_present", "validation_flags",
+               "lineup_confirmed"):
+        if meta.get(_k) is not None:
+            evidence.setdefault(_k, meta.get(_k))
     return Thesis(
         game_pk=gb.game_pk, player=player, player_id=player_id,
         market_type=spec.market_type, line=spec.threshold,

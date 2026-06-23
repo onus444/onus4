@@ -81,8 +81,12 @@ def test_run_persists_and_audit_surfaces():
         state = mem.system.get_system_state(STATE_KEY)
         assert state["n_checked"] == 2
         assert len(state["findings"]) == 2
-        # The auditor surfaces the accumulated mis-associations.
-        findings = mlb_audit_heuristics(mem, _FakeLedger())
+        # The auditor surfaces the accumulated mis-associations (a Kalshi-pricing
+        # integrity check, so it runs with the trading pipeline enabled).
+        import types
+        findings = mlb_audit_heuristics(
+            mem, _FakeLedger(),
+            types.SimpleNamespace(kalshi_pipeline_enabled=True))
         assert any("mis-associated" in f.title for f in findings)
     finally:
         mem.close()

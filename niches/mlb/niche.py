@@ -283,8 +283,10 @@ class MLBNiche(Niche):
             return []
 
     def audit_heuristics(self, memory, ledger) -> list:
-        """MLB integrity checks for the hourly auditor (player/team/game/prop)."""
-        return mlb_audit_heuristics(memory, ledger)
+        """MLB angle-quality checks for the auditor (calibration, accuracy, data
+        completeness). The legacy Kalshi-prediction checks run only when that
+        pipeline is enabled — passing config lets the heuristics decide."""
+        return mlb_audit_heuristics(memory, ledger, self.config)
 
     def post_settlement_audit(self, market_id: str, outcome_yes: bool,
                               features: dict) -> None:

@@ -107,6 +107,27 @@ class MLBThesisRepo:
                         "win_rate": wins / games if games else None})
         return out
 
+    def settled_sample(self, limit: int = 400) -> list[dict]:
+        """Recently settled angles (newest first) with the fields the auditor needs
+        to judge angle accuracy + calibration: type, side, line, the model's
+        probability, the outcome, and the actual stat. Pure read."""
+        rows = self._db.query(
+            "SELECT market_type, side, line, threshold_mode, model_prob, "
+            "confidence, outcome, actual_value FROM mlb_thesis_ledger "
+            "WHERE outcome IS NOT NULL ORDER BY settled_at DESC, id DESC LIMIT ?",
+            (int(max(1, limit)),))
+        return [dict(r) for r in rows]
+
+    def recent_angles(self, limit: int = 400) -> list[dict]:
+        """Most-recently recorded angles (settled or not) with their evidence — the
+        auditor reads the data-completeness stamp to judge how data-backed the
+        angles are. Pure read."""
+        rows = self._db.query(
+            "SELECT player, player_id, market_type, side, confidence, "
+            "evidence_json, date_ct FROM mlb_thesis_ledger ORDER BY id DESC "
+            "LIMIT ?", (int(max(1, limit)),))
+        return [dict(r) for r in rows]
+
     def purge_all(self) -> int:
         """Delete every recorded thesis — the thesis-ledger half of a full MLB
         wipe (the table is MLB-only, no niche column). Returns rows removed."""
