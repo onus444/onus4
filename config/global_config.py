@@ -396,6 +396,7 @@ class GlobalConfig:
         self.the_odds_api_event_odds_enabled = True
         self.the_odds_api_player_prop_markets = ["batter_home_runs",
                                                  "batter_hits",
+                                                 "batter_total_bases",
                                                  "pitcher_strikeouts"]
         # Cap on how many distinct games per day we'll spend event-odds credits
         # on, so the free 500/month budget comfortably survives a full season.

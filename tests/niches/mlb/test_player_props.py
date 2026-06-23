@@ -358,7 +358,9 @@ class _PropNormalizer:
         self.prop_calls.append(event_id)
         if event_id == "g0":
             return [{"market_key": "batter_home_runs", "player": "Aaron Judge",
-                     "prob": 0.31, "point": None, "books": 5}]
+                     "prob": 0.31, "point": None, "books": 5},
+                    {"market_key": "batter_total_bases", "player": "Aaron Judge",
+                     "prob": 0.46, "point": 1.5, "books": 5}]
         return []
 
 
@@ -371,6 +373,14 @@ def test_prop_consensus_caps_event_fetches():
     assert norm.prop_calls == ["g0", "g1", "g2"]
     # A player not on the board returns None.
     assert con.for_player("Nobody", "player_home_run") is None
+
+
+def test_prop_consensus_resolves_total_bases():
+    # Total bases now maps to the Odds API's batter_total_bases market, so the
+    # TB model gets a real market anchor to blend against.
+    con = MLBPropConsensus(_PropNormalizer(), max_games=3)
+    rec = con.for_player("Aaron Judge", "player_total_bases")
+    assert rec is not None and rec["prob"] == 0.46
 
 
 def test_prop_consensus_disabled_when_no_cap():
