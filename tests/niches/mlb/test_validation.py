@@ -44,6 +44,24 @@ def test_clean_batter_validation_ok():
     assert patch["game_datetime"] == "2026-06-20T17:05:00Z"
 
 
+def test_total_bases_fully_enriched_is_not_thin():
+    # A TB angle with its real layers (lineup, platoon, rolling_tb, statcast_tb)
+    # must not be flagged thin — and must NOT demand umpire/workload (pitcher
+    # signals). This is the wishlist-honesty fix.
+    meta = {
+        "market_type": "player_total_bases",
+        "matched_game_pk": 777, "subject_player_id": 592450,
+        "subject_player_team_id": 147, "home_team_id": 147, "away_team_id": 121,
+        "lineup_confirmed": True, "expected_pa": 4.1,
+        "platoon_factor": 1.06, "rolling_tb_rate": 0.55,
+        "statcast_tb_factor": 1.12,
+        # no umpire, no workload — both irrelevant to a batter.
+    }
+    patch = build_validation_patch({"game_id": 777}, meta, _Slate("pregame"))
+    assert not any(f.startswith("thin_enrichment")
+                   for f in patch["validation_flags"])
+
+
 def test_flags_no_matched_game():
     patch = build_validation_patch(None, {"market_type": "player_hits"},
                                    _Slate())

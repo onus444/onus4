@@ -38,7 +38,10 @@ def build_validation_patch(game: dict | None, meta: dict, slate) -> dict:
         except Exception:  # noqa: BLE001
             pass
     present = _enrichment_layers(meta)
-    critical = {"lineup", "workload", "platoon", "rolling", "statcast", "umpire"}
+    # Only the layers that actually feed THIS subject's model are "critical", so
+    # the wishlist flags real gaps: workload (expected IP) and umpire are pitcher
+    # signals — demanding them of a batter prop is a false alarm.
+    critical = {"lineup", "platoon", "rolling", "statcast"}
     if market_type in PITCHER_PROP_TYPES:
         critical = {"workload", "rolling", "statcast", "umpire"}
     missing = sorted(critical - set(present))
@@ -74,10 +77,10 @@ def _enrichment_layers(meta: dict) -> list[str]:
     if meta.get("platoon_factor") is not None:
         layers.append("platoon")
     if any(meta.get(k) for k in ("rolling_k9", "rolling_hr_rate",
-                                 "rolling_hit_rate")):
+                                 "rolling_hit_rate", "rolling_tb_rate")):
         layers.append("rolling")
     if any(meta.get(k) for k in ("statcast_k_factor", "statcast_hr_factor",
-                                 "statcast_hits_factor")):
+                                 "statcast_hits_factor", "statcast_tb_factor")):
         layers.append("statcast")
     if meta.get("home_plate_umpire"):
         layers.append("umpire")
