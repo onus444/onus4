@@ -20,53 +20,64 @@ _LEAGUE_XSLG = 0.400   # league expected slugging — the total-bases anchor
 
 
 def statcast_patch(meta: dict, context: dict) -> dict:
-    """``statcast_*_factor`` fields for the active prop type, or ``{}``."""
+    """``statcast_*_factor`` fields for the active prop type, or ``{}``. Resolves
+    the right profile once, then delegates the per-prop factor assembly to that
+    prop's own builder — so each market's Statcast translation stays isolated."""
     market_type = meta.get("market_type")
     src = context.get("pybaseball_source")
     if src is None:
         return {}
+    name = meta.get("subject_player_name") or meta.get("subject_player")
     if market_type == "player_strikeouts":
-        name = meta.get("subject_player_name") or meta.get("subject_player")
         prof = _pitcher_profile(src, name)
-        if not prof:
-            return {}
-        factor = _pitcher_k_factor(prof)
-        return {
-            "statcast_csw_pct": prof.get("csw_pct"),
-            "statcast_whiff_pct": prof.get("whiff_pct"),
-            "statcast_k_factor": round(factor, 3),
-        }
-    if market_type == "player_home_run":
-        name = meta.get("subject_player_name") or meta.get("subject_player")
-        prof = _batter_profile(src, name)
-        if not prof:
-            return {}
-        return {
-            "statcast_barrel_pct": prof.get("barrel_pct"),
-            "statcast_xwoba": prof.get("xwoba"),
-            "statcast_hr_factor": round(_batter_hr_factor(prof), 3),
-        }
-    if market_type == "player_hits":
-        name = meta.get("subject_player_name") or meta.get("subject_player")
-        prof = _batter_profile(src, name)
-        if not prof:
-            return {}
-        return {
-            "statcast_xba": prof.get("xba"),
-            "statcast_xwoba": prof.get("xwoba"),
-            "statcast_hits_factor": round(_batter_hits_factor(prof), 3),
-        }
-    if market_type == "player_total_bases":
-        name = meta.get("subject_player_name") or meta.get("subject_player")
-        prof = _batter_profile(src, name)
-        if not prof:
-            return {}
-        return {
-            "statcast_xslg": prof.get("xslg"),
-            "statcast_iso": prof.get("iso"),
-            "statcast_tb_factor": round(_batter_tb_factor(prof), 3),
-        }
-    return {}
+        return _k_statcast(prof) if prof else {}
+    build = _BATTER_BUILDERS.get(market_type)
+    if build is None:
+        return {}
+    prof = _batter_profile(src, name)
+    return build(prof) if prof else {}
+
+
+# Each prop's Statcast translation, one isolated builder per market type. The
+# signal is chosen for what it predicts: barrel% drives HR, xBA drives hits,
+# xSLG (expected total bases per AB) drives total bases.
+def _k_statcast(prof: dict) -> dict:
+    return {
+        "statcast_csw_pct": prof.get("csw_pct"),
+        "statcast_whiff_pct": prof.get("whiff_pct"),
+        "statcast_k_factor": round(_pitcher_k_factor(prof), 3),
+    }
+
+
+def _hr_statcast(prof: dict) -> dict:
+    return {
+        "statcast_barrel_pct": prof.get("barrel_pct"),
+        "statcast_xwoba": prof.get("xwoba"),
+        "statcast_hr_factor": round(_batter_hr_factor(prof), 3),
+    }
+
+
+def _hits_statcast(prof: dict) -> dict:
+    return {
+        "statcast_xba": prof.get("xba"),
+        "statcast_xwoba": prof.get("xwoba"),
+        "statcast_hits_factor": round(_batter_hits_factor(prof), 3),
+    }
+
+
+def _tb_statcast(prof: dict) -> dict:
+    return {
+        "statcast_xslg": prof.get("xslg"),
+        "statcast_iso": prof.get("iso"),
+        "statcast_tb_factor": round(_batter_tb_factor(prof), 3),
+    }
+
+
+_BATTER_BUILDERS = {
+    "player_home_run": _hr_statcast,
+    "player_hits": _hits_statcast,
+    "player_total_bases": _tb_statcast,
+}
 
 
 def _batter_profile(src, name: str) -> dict:
