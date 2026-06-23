@@ -20,6 +20,7 @@
     {% if t.expected_display %}Exp <strong>{{ t.expected_display }}</strong> · {% endif %}line {{ t.line_label or '—' }}
     {% if t.model_prob is not none %}<span class="muted-note"> · model {{ (t.model_prob * 100) | round | int }}%</span>{% endif %}
   </div>
+  {% if t.regression_note %}<div style="font-size:.74rem; margin-top:.12rem; color:{{ '#2E7D32' if t.regression_due == 'up' else '#C0392B' }};">{{ '📈' if t.regression_due == 'up' else '📉' }} {{ t.regression_note }}</div>{% endif %}
   {% if t.missing_layers %}<div class="muted-note" style="font-size:.72rem; color:var(--warn,#C0392B); margin-top:.1rem;">⚠ {{ t.missing_layers | join(', ') }}</div>{% endif %}
   {% if t.kalshi_url %}<div style="margin-top:.2rem;"><a class="link" style="font-size:.8rem;" href="{{ t.kalshi_url }}" target="_blank" rel="noopener noreferrer">Bet {{ t.side }} ↗</a></div>{% endif %}
 </div>

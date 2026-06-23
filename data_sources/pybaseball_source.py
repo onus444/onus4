@@ -411,15 +411,26 @@ class PyBaseballSource(DataSource):
         return {
             "player": player_name,
             "season": season,
+            # Expected (skill) rates — the mean-reversion-correct signal.
             "xba": xba,
             "xslg": xslg,
             "xwoba": _to_float(xrow.get("est_woba")),
+            # Observed (surface) rates — the market often prices THESE; the gap
+            # vs expected is the regression edge (see niches/mlb/regression.py).
+            "obs_ba": _to_float(xrow.get("ba")),
+            "obs_slg": _to_float(xrow.get("slg")),
+            "obs_woba": _to_float(xrow.get("woba")),
+            "pa": _to_float(xrow.get("pa")),
             "iso": (xslg - xba) if (xslg is not None and xba is not None)
             else None,
+            # Power / contact quality (HR + total-base signal).
             "barrel_pct": _savant_pct(brow.get("brl_percent")),
+            "barrel_per_pa": _savant_pct(brow.get("brl_pa")),
             "hard_hit_pct": _savant_pct(brow.get("ev95percent")
                                         or brow.get("hard_hit_percent")),
+            "sweet_spot_pct": _savant_pct(brow.get("anglesweetspotpercent")),
             "avg_exit_velo": _to_float(brow.get("avg_hit_speed")),
+            "avg_hr_distance": _to_float(brow.get("avg_hr_distance")),
         }
 
     def get_pitcher_statcast_profile(self, player_name: str,
@@ -438,9 +449,14 @@ class PyBaseballSource(DataSource):
         return {
             "player": player_name,
             "season": season,
+            # Expected (skill) contact-against — and the observed line + ERA/xERA
+            # so a pitcher's luck (ERA vs xERA) is available to matchup quality.
             "xwoba": _to_float(row.get("est_woba")),
             "xba": _to_float(row.get("est_ba")),
             "xslg": _to_float(row.get("est_slg")),
+            "obs_woba": _to_float(row.get("woba")),
+            "era": _to_float(row.get("era")),
+            "xera": _to_float(row.get("xera")),
         }
 
     def _arsenal_records(self, season: int) -> list[dict]:

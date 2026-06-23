@@ -67,8 +67,9 @@ class _StatcastSource:
         return {"csw_pct": 0.32, "whiff_pct": 0.30}
 
     def get_batter_statcast_profile(self, name):
-        return {"barrel_pct": 0.12, "xwoba": 0.360, "xba": 0.300,
-                "xslg": 0.520, "iso": 0.220}
+        return {"player": name, "barrel_pct": 0.12, "xwoba": 0.360,
+                "xba": 0.300, "xslg": 0.520, "iso": 0.220,
+                "obs_ba": 0.260, "obs_slg": 0.420, "pa": 400}
 
 
 class _Meteo:
@@ -257,6 +258,9 @@ def test_prop_enrichment_composer_merges_layers():
     assert patch["platoon_factor"] > 1.0
     assert patch["statcast_hr_factor"] > 1.0
     assert patch["rolling_hr_rate"] > 0
+    # xStats regression: xSLG .520 well above actual .420 → due to climb.
+    assert patch["regression_due"] == "up"
+    assert "due to climb" in patch["regression_note"]
 
 
 def test_research_tool_get_confirmed_lineup():

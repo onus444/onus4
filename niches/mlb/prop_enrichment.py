@@ -16,6 +16,7 @@ from niches.mlb.pitch_mix import pitch_mix_patch
 from niches.mlb.player_knowledge import MLBPlayerKnowledge
 from niches.mlb.player_names import normalize_player_name
 from niches.mlb.platoon import platoon_patch
+from niches.mlb.regression import regression_patch
 from niches.mlb.rolling_form import rolling_form_patch
 from niches.mlb.statcast_enrichment import statcast_patch
 from niches.mlb.umpire_factors import umpire_patch
@@ -45,6 +46,7 @@ def build_prop_enrichment_patch(game: dict, meta: dict, context: dict) -> dict:
     m = {**meta, **patch}
     patch = _merge(patch, "platoon", platoon_patch, m, context)
     patch = _merge(patch, "statcast", statcast_patch, m, context)
+    patch = _merge(patch, "regression", regression_patch, m, context)
     patch = _merge(patch, "pitch_mix", pitch_mix_patch, m, context)
     patch = _merge(patch, "umpire", umpire_patch, game, context)
     patch = _merge(patch, "rolling", rolling_form_patch, m, context)

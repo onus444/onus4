@@ -111,6 +111,12 @@ class Thesis:
         # The enrichment layers that were ABSENT when this angle was priced — the
         # data that, if present, would sharpen it (surfaced as a wishlist).
         d["missing_layers"] = missing_layers(self.evidence)
+        # The xStats regression value signal, flattened for the card + watch list.
+        ev = self.evidence or {}
+        d["regression_note"] = ev.get("regression_note")
+        d["regression_due"] = ev.get("regression_due")
+        d["regression_delta"] = ev.get("regression_delta")
+        d["regression_strength"] = ev.get("regression_strength")
         return d
 
     def summary_line(self) -> str:
@@ -388,15 +394,35 @@ def _build(spec, model, gb, player, player_id, meta, context, extra_reasons,
     # records how data-backed the angle was — the auditor reads this to judge
     # angle quality and the dashboard surfaces missing layers as a wishlist.
     for _k in ("subject_player_id", "enrichment_present", "validation_flags",
-               "lineup_confirmed"):
+               "lineup_confirmed", "regression_delta", "regression_strength",
+               "regression_due", "regression_note"):
         if meta.get(_k) is not None:
             evidence.setdefault(_k, meta.get(_k))
+    # The xStats regression story is the value signal — surface it as a reason,
+    # and tilt conviction up when it AGREES with the lean (the underlying supports
+    # the call) or gently down when it fights it.
+    conviction = abs(edge) * confidence
+    if meta.get("regression_note"):
+        reasons.append(meta["regression_note"])
+        conviction *= _regression_mult(meta.get("regression_due"),
+                                       meta.get("regression_strength"), side)
     return Thesis(
         game_pk=gb.game_pk, player=player, player_id=player_id,
         market_type=spec.market_type, line=spec.threshold,
         threshold_mode=spec.threshold_mode, side=side,
         headline=f"{verb} — {player} {label}",
         model_prob=round(prob, 4), baseline=spec.baseline,
-        edge=round(edge, 4), conviction=round(abs(edge) * confidence, 4),
+        edge=round(edge, 4), conviction=round(conviction, 4),
         confidence=round(confidence, 3), opposing_pitcher=opposing_pitcher,
         convincing=convincing, reasons=reasons, evidence=evidence)
+
+
+def _regression_mult(due: str | None, strength: str | None, side: str) -> float:
+    """A small conviction multiplier from the regression signal: a strong agreeing
+    signal lifts most, a disagreeing one dampens, no signal is neutral."""
+    from niches.mlb.regression import agrees_with_side
+    agrees = agrees_with_side(due, side)
+    if agrees is None:
+        return 1.0
+    step = 0.12 if strength == "strong" else 0.06
+    return 1.0 + step if agrees else 1.0 - step
