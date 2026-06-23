@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}MLB Angle Report Card{% endblock %}
+{% block content %}
+
+{% set s = report.summary or {} %}
+<div class="mlb-live-header">
+  <div>
+    <h1 style="font-size:1.4rem; font-weight:700; margin:0;">📒 MLB Angle Report Card</h1>
+    <p class="muted-note" style="margin:.25rem 0 0;">
+      Every angle the system made on a given day, and whether it came true — graded on the box score, not on any bet.
+    </p>
+  </div>
+</div>
+
+<div class="card" style="margin-top:1rem; padding:.75rem 1rem;">
+  <div class="kv-label" style="margin-bottom:.4rem;">Date</div>
+  <div style="display:flex; flex-wrap:wrap; gap:.4rem;">
+    {% for d in dates %}
+      <a href="/mlb/history?date={{ d }}"
+         class="badge"
+         style="padding:.25rem .6rem; border-radius:8px; text-decoration:none;
+                {% if d == selected %}background:var(--edge,#9B59B6); color:#fff;{% else %}background:var(--surface-2); color:var(--text); border:1px solid var(--border);{% endif %}">
+        {{ d }}
+      </a>
+    {% else %}
+      <span class="muted-note">No recorded angles yet — they accrue as games settle.</span>
+    {% endfor %}
+  </div>
+</div>
+
+{% if report.date %}
+<div class="card" style="margin-top:1rem; padding:.75rem 1rem;">
+  <div class="mlb-scan-grid">
+    <div><div class="kv-label">Angles</div><div class="kv-value">{{ s.total or 0 }}</div></div>
+    <div><div class="kv-label">Settled</div><div class="kv-value">{{ s.settled or 0 }}</div></div>
+    <div><div class="kv-label">Correct</div><div class="kv-value" style="color:#2E7D32;">{{ s.correct or 0 }}</div></div>
+    <div><div class="kv-label">Wrong</div><div class="kv-value" style="color:var(--warn,#C0392B);">{{ s.wrong or 0 }}</div></div>
+    <div><div class="kv-label">Accuracy</div><div class="kv-value">{% if s.accuracy is not none %}{{ (s.accuracy * 100) | round | int }}%{% else %}—{% endif %}</div></div>
+    <div><div class="kv-label">Pending</div><div class="kv-value muted-note">{{ s.pending or 0 }}</div></div>
+  </div>
+</div>
+
+<div class="card" style="margin-top:1rem; padding:.5rem;">
+  <table style="width:100%; border-collapse:collapse; font-size:.88rem;">
+    <thead>
+      <tr style="text-align:left; color:var(--muted);">
+        <th style="padding:.4rem .5rem;">Result</th>
+        <th style="padding:.4rem .5rem;">Angle</th>
+        <th style="padding:.4rem .5rem;">Expected</th>
+        <th style="padding:.4rem .5rem;">Actual</th>
+        <th style="padding:.4rem .5rem;">Model</th>
+        <th style="padding:.4rem .5rem;">Conf</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for a in report.angles %}
+      <tr style="border-top:1px solid var(--border);">
+        <td style="padding:.4rem .5rem;">
+          {% if a.result == 'correct' %}<span title="came true">✅</span>
+          {% elif a.result == 'wrong' %}<span title="missed">❌</span>
+          {% else %}<span class="muted-note" title="game not final yet">⏳</span>{% endif %}
+        </td>
+        <td style="padding:.4rem .5rem;">
+          <strong>{{ a.label }}</strong>
+          {% if a.opposing_pitcher %}<span class="muted-note"> · vs {{ a.opposing_pitcher }}</span>{% endif %}
+        </td>
+        <td style="padding:.4rem .5rem;">{% if a.expected_display %}{{ a.expected_display }}{% else %}—{% endif %}</td>
+        <td style="padding:.4rem .5rem;">{% if a.actual_value is not none %}{{ a.actual_value | round(1) }} {{ a.expected_stat }}{% else %}—{% endif %}</td>
+        <td style="padding:.4rem .5rem;">{% if a.model_prob is not none %}{{ (a.model_prob * 100) | round | int }}%{% else %}—{% endif %}</td>
+        <td style="padding:.4rem .5rem;">{% if a.confidence is not none %}{{ (a.confidence * 100) | round | int }}%{% else %}—{% endif %}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6" class="muted-note" style="padding:.6rem .5rem;">No angles recorded for this date.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{% endblock %}
