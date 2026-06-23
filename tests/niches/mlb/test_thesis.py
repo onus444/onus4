@@ -183,6 +183,18 @@ def test_enrich_fn_none_skips_scratched_player():
         mem.close()
 
 
+def test_to_dict_surfaces_expected_confidence_and_strength():
+    # The card-facing dict carries the at-a-glance fields: expected metric, a
+    # readable display, confidence %, and a strong/lean strength tag.
+    t = _find(_theses(), "player_strikeouts", "Ace Kelvin")
+    d = t.to_dict()
+    assert d["expected_value"] is not None and d["expected_stat"] == "K"
+    assert d["expected_display"].endswith(" K")
+    assert d["strength"] in ("strong", "lean")
+    assert isinstance(d["confidence_pct"], int)
+    assert "expects" in t.summary_line()
+
+
 def test_no_thesis_when_models_missing():
     # An empty model registry yields no theses (nothing to drive), no crash.
     mem = MarketMemory(":memory:")

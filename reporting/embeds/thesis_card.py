@@ -21,10 +21,28 @@ from reporting.embeds.style import EDGE, clock_time, make_embed
 _MAX_THESES = 24
 
 
+def _line_str(t: dict) -> str:
+    """The prop line as the book quotes it: '2+ total bases', 'over 5.5 K'."""
+    line = t.get("line")
+    stat = t.get("expected_stat") or ""
+    if line is None:
+        return stat.strip() or "—"
+    if (t.get("threshold_mode") or "over") == "at_least":
+        return f"{int(line)}+ {stat}".strip()
+    return f"over {line} {stat}".strip()
+
+
 def _thesis_block(t: dict) -> str:
-    """One thesis: headline, the model-vs-typical line, the data reasons, and the
-    Kalshi bet link when the venue lists it."""
-    bits = [f"**{t.get('headline') or 'thesis'}**"]
+    """One thesis: headline, the expected metric + confidence + strength (the
+    at-a-glance decision line), the model-vs-typical summary, the data reasons,
+    and the Kalshi bet link when the venue lists it."""
+    strength = "🟢 strong" if t.get("strength") == "strong" else "⚪ lean"
+    bits = [f"**{t.get('headline') or 'thesis'}**  ·  {strength}"]
+    exp = t.get("expected_display")
+    if exp:
+        conf = t.get("confidence_pct")
+        conf_note = f"  ·  confidence {conf}%" if conf is not None else ""
+        bits.append(f"📊 Expected **{exp}**  ·  line {_line_str(t)}{conf_note}")
     summary = t.get("summary_line")
     if summary:
         bits.append(summary)

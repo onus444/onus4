@@ -44,6 +44,19 @@ def test_card_renders_theses_and_kalshi_link():
     assert "their line 6.5" in desc        # near-match line flagged
 
 
+def test_card_shows_expected_metric_confidence_and_strength():
+    card = {"headline": "BACK — Ace racks up strikeouts", "side": "YES",
+            "summary_line": "x", "line": 5.5, "threshold_mode": "over",
+            "expected_display": "7.3 K", "expected_stat": "K",
+            "confidence_pct": 71, "strength": "strong"}
+    desc = thesis_card_embed({"away_team": "C", "home_team": "P"}, [card])[
+        "description"]
+    assert "Expected **7.3 K**" in desc
+    assert "over 5.5 K" in desc
+    assert "confidence 71%" in desc
+    assert "strong" in desc
+
+
 def test_empty_card_states_no_angles_with_reason():
     desc = thesis_card_embed({"away_team": "A", "home_team": "B"}, [],
                              reason="lineups posted, but nobody cleared")[

@@ -91,11 +91,53 @@ class Thesis:
     evidence: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        # Flat, presentation-ready fields the card + dashboard read directly, so
+        # the operator sees the "expected metric" (the heart of how a line is
+        # chosen), the confidence, and whether the angle is a strong call or just
+        # the best-available lean — without digging into the evidence blob.
+        value, stat = expected_metric(self.market_type, self.evidence)
+        d["expected_value"] = value
+        d["expected_stat"] = stat
+        d["expected_display"] = (f"{value:.1f} {stat}"
+                                 if value is not None and stat else None)
+        d["strength"] = "strong" if self.convincing else "lean"
+        d["confidence_pct"] = round(self.confidence * 100)
+        return d
 
     def summary_line(self) -> str:
-        return (f"{self.headline} — model {self.model_prob:.0%} vs typical "
-                f"{self.baseline:.0%} (edge {self.edge:+.0%})")
+        value, stat = expected_metric(self.market_type, self.evidence)
+        exp = f"expects {value:.1f} {stat} · " if value is not None and stat \
+            else ""
+        return (f"{self.headline} — {exp}model {self.model_prob:.0%} vs typical "
+                f"{self.baseline:.0%} (conf {self.confidence:.0%})")
+
+
+# market_type -> (evidence key holding the model's expected count, stat label).
+# The models already compute and stamp these; this is the single place that
+# names the "expected" surface so the card and dashboard agree.
+_EXPECTED_METRIC: dict[str, tuple[str, str]] = {
+    "player_strikeouts": ("expected_strikeouts", "K"),
+    "player_hits": ("expected_hits", "hits"),
+    "player_home_run": ("expected_hr", "HR"),
+    "player_total_bases": ("expected_total_bases", "total bases"),
+    "player_hits_runs_rbis": ("expected_hrr", "H+R+RBI"),
+}
+
+
+def expected_metric(market_type: str, evidence: dict) -> tuple[float | None,
+                                                               str | None]:
+    """The model's expected value + stat label for a prop type, from its evidence
+    stamp (e.g. ``(5.2, "hits")``), or ``(None, None)`` when absent. This is the
+    number an operator reads to pick a safe line under the system's call."""
+    key, stat = _EXPECTED_METRIC.get(market_type, (None, None))
+    if not key:
+        return None, None
+    v = (evidence or {}).get(key)
+    try:
+        return (float(v), stat) if v is not None else (None, None)
+    except (TypeError, ValueError):
+        return None, None
 
 
 # Shrinkage for the learned reliability tilt: with K=10, a thesis type needs ~10

@@ -129,7 +129,16 @@
       {% for t in g.theses %}
       <div class="mlb-prop-card" style="margin-bottom:.5rem; padding:.5rem .65rem;
            border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
-        <div style="font-weight:600;">{{ t.headline }}</div>
+        <div style="font-weight:600;">{{ t.headline }}
+          {% if t.strength == 'strong' %}<span class="badge" style="background:#2E7D32; color:#fff; font-size:.7rem; padding:.05rem .4rem; border-radius:6px; margin-left:.35rem;">STRONG</span>{% else %}<span class="badge" style="background:var(--border); color:var(--muted); font-size:.7rem; padding:.05rem .4rem; border-radius:6px; margin-left:.35rem;">lean</span>{% endif %}
+        </div>
+        {% if t.expected_display %}
+        <div style="margin-top:.3rem; font-size:.9rem;">
+          📊 Expected <strong>{{ t.expected_display }}</strong> · line
+          {% if (t.threshold_mode or 'over') == 'at_least' %}{{ t.line|int }}+{% else %}over {{ t.line }}{% endif %} {{ t.expected_stat }}
+          {% if t.confidence_pct is not none %}<span class="muted-note"> · confidence {{ t.confidence_pct }}%</span>{% endif %}
+        </div>
+        {% endif %}
         {% if t.summary_line %}<div class="muted-note" style="margin-top:.2rem; font-size:.85rem;">{{ t.summary_line }}</div>{% endif %}
         {% if t.reasons %}
         <ul class="mlb-bullet-list muted-note" style="margin-top:.25rem; font-size:.82rem;">
