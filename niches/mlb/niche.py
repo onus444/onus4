@@ -327,6 +327,7 @@ class MLBNiche(Niche):
         the pure classifier — so "are these angles final, and what do we say?"
         lives in thesis_build, not here. Best-effort throughout; an unresolved cast
         surfaces as a pending/empty verdict, never an exception."""
+        from niches.mlb.staking import attach_staking
         from niches.mlb.thesis_build import classify_build
         from niches.mlb.thesis_calibration import apply_shift
         book = build_game_book(game, ctx)
@@ -337,6 +338,9 @@ class MLBNiche(Niche):
             enrich_fn=lambda meta: self._enrich_angle_meta(game, meta, ctx),
             prob_adjust_fn=lambda mt, p: apply_shift(p, mt, shifts),
             baselines=ctx.get("mlb_thesis_baselines"))
+        # Price each angle against the market → edge, EV, Kelly stake (no-op until
+        # a consensus line is available, e.g. the Odds API key is set).
+        attach_staking(theses, ctx, self.config)
         refs = []
         if cfg_get(self.config, "kalshi_pipeline_enabled", False):
             refs = [{"market_id": p.get("market_id"), "player": p.get("player"),

@@ -402,6 +402,14 @@ class GlobalConfig:
         # on, so the free 500/month budget comfortably survives a full season.
         self.the_odds_api_event_odds_max_games_per_day = 3
 
+        # Staking (turning a priced angle into a sized bet). Fractional Kelly keeps
+        # variance sane; the min edge is the +EV bar an angle must clear vs the
+        # market to be flagged a bet; bankroll_units scales the stake output (a
+        # Kelly fraction of 0.03 over 100 units = a 3-unit stake).
+        self.mlb_kelly_fraction_cap = 0.25
+        self.mlb_bankroll_units = 100.0
+        self.mlb_min_bet_edge = 0.03
+
         # ------------------------------------------------------------------
         # SportsDataIO (https://sportsdata.io) — GATED. The free trial returns
         # SCRAMBLED numeric data (scores/stats/odds perturbed 5-20%); only

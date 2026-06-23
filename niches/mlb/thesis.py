@@ -117,6 +117,11 @@ class Thesis:
         d["regression_due"] = ev.get("regression_due")
         d["regression_delta"] = ev.get("regression_delta")
         d["regression_strength"] = ev.get("regression_strength")
+        # The staking assessment (present only when an angle was priced against a
+        # market line): the edge, EV, Kelly stake, and the +EV bet flag.
+        for _s in ("market_prob", "edge_vs_market", "ev_pct", "kelly_fraction",
+                   "stake_units", "bet_recommended", "market_line"):
+            d[_s] = ev.get(_s)
         return d
 
     def summary_line(self) -> str:

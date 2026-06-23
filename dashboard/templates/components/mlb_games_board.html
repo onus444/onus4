@@ -20,6 +20,16 @@
     {% if t.expected_display %}Exp <strong>{{ t.expected_display }}</strong> · {% endif %}line {{ t.line_label or '—' }}
     {% if t.model_prob is not none %}<span class="muted-note"> · model {{ (t.model_prob * 100) | round | int }}%</span>{% endif %}
   </div>
+  {% if t.get('edge_vs_market') is not none %}
+  <div style="font-size:.78rem; margin-top:.15rem; font-weight:600;
+       color:{{ '#2E7D32' if t.bet_recommended else 'var(--muted)' }};">
+    {% if t.bet_recommended %}💰 BET{% else %}vs market{% endif %}
+    · model {{ ((t.model_prob if t.side == 'YES' else 1 - t.model_prob) * 100) | round | int }}%
+    vs mkt {{ (t.market_prob * 100) | round | int }}%
+    · edge {{ (t.edge_vs_market * 100) | round(1) }}%
+    {% if t.bet_recommended and t.stake_units %}· stake {{ t.stake_units }}u{% endif %}
+  </div>
+  {% endif %}
   {% if t.regression_note %}<div style="font-size:.74rem; margin-top:.12rem; color:{{ '#2E7D32' if t.regression_due == 'up' else '#C0392B' }};">{{ '📈' if t.regression_due == 'up' else '📉' }} {{ t.regression_note }}</div>{% endif %}
   {% if t.missing_layers %}<div class="muted-note" style="font-size:.72rem; color:var(--warn,#C0392B); margin-top:.1rem;">⚠ {{ t.missing_layers | join(', ') }}</div>{% endif %}
   {% if t.kalshi_url %}<div style="margin-top:.2rem;"><a class="link" style="font-size:.8rem;" href="{{ t.kalshi_url }}" target="_blank" rel="noopener noreferrer">Bet {{ t.side }} ↗</a></div>{% endif %}

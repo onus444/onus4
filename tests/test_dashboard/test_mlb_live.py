@@ -177,6 +177,35 @@ def test_angles_split_into_back_and_fade_columns(tmp_path):
     assert html.index("Slugger Sam") < html.index("Cold Carl")
 
 
+def test_board_shows_sized_bet_when_priced(tmp_path):
+    mem_path = str(tmp_path / "memory.sqlite")
+    mem = MarketMemory(mem_path)
+    try:
+        mem.system.set_system_state("mlb_live_board", {
+            "as_of": 1_000_000.0, "unmatched_props": [],
+            "games": [{
+                "game_pk": 1, "home_team": "Pirates", "away_team": "Cubs",
+                "state": "pregame", "game_datetime": "2026-06-20T23:05:00Z",
+                "theses": [{
+                    "player": "Value Vic", "side": "YES", "line": 2,
+                    "threshold_mode": "at_least", "expected_display": "2.3 total bases",
+                    "expected_stat": "total bases", "model_prob": 0.61,
+                    "market_prob": 0.50, "edge_vs_market": 0.11, "ev_pct": 0.22,
+                    "kelly_fraction": 0.04, "stake_units": 4.0,
+                    "bet_recommended": True, "market_line": 1.5,
+                    "market_type": "player_total_bases"}],
+            }],
+        })
+    finally:
+        mem.close()
+    cfg = DashboardConfig(memory_path=mem_path,
+                          ledger_path=str(tmp_path / "ledger.sqlite"))
+    html = TestClient(create_app(cfg)).get("/mlb/live").text
+    assert "💰 BET" in html
+    assert "stake 4.0u" in html
+    assert "edge 11" in html
+
+
 def test_board_shows_per_game_data_health(tmp_path):
     mem_path = str(tmp_path / "memory.sqlite")
     mem = MarketMemory(mem_path)
