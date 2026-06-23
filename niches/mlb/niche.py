@@ -316,14 +316,16 @@ class MLBNiche(Niche):
             self.memory.system.set_system_state(self._ALERT_STATE_KEY, new_state)
         return specs
 
-    def _build_thesis_cards(self, game: dict, ctx: dict) -> list[dict]:
-        """The venue-agnostic angle cards for one game: resolve the cast
-        (game_book), drive the prop models into per-player back/fade leans (tilted
-        by each type's proven win-rate), and flatten to JSON-able cards. Pure
-        content — no caching, no ledger, no Discord. When the Kalshi pipeline is
-        on, folds in the game's listed markets as a bonus venue ref; otherwise the
-        cards are purely the data-backed leans. Returns ``[]`` when the cast can't
-        be resolved yet, so the caller knows to retry."""
+    def _build_thesis(self, game: dict, ctx: dict, minutes_out: float):
+        """Resolve a coming-up game and classify its angles into a ``ThesisBuild``
+        (ready / pending / empty + reason). Resolves the cast once (game_book),
+        drives the prop models into per-player back/fade leans (tilted by each
+        type's proven win-rate), folds in the listed Kalshi markets as a bonus ref
+        when that pipeline is on, then hands the cards + the cast's lineup state to
+        the pure classifier — so "are these angles final, and what do we say?"
+        lives in thesis_build, not here. Best-effort throughout; an unresolved cast
+        surfaces as a pending/empty verdict, never an exception."""
+        from niches.mlb.thesis_build import classify_build
         book = build_game_book(game, ctx)
         theses = generate_theses(book, self.models, ctx,
                                  reliability_fn=self._thesis_reliability)
@@ -333,7 +335,12 @@ class MLBNiche(Niche):
                      "market_type": p.get("market_type"), "line": p.get("line"),
                      "kalshi_url": p.get("kalshi_url")}
                     for p in (game.get("props") or [])]
-        return [m.to_dict() for m in match_markets(theses, refs)]
+        cards = [m.to_dict() for m in match_markets(theses, refs)]
+        return classify_build(
+            cards, lineups_confirmed=bool(book.lineups_confirmed),
+            minutes_out=minutes_out,
+            final_attempt_minutes=cfg_get(
+                self.config, "mlb_thesis_final_attempt_minutes", 20))
 
     def _thesis_reliability(self, market_type: str, side: str):
         """A thesis type's settled win-rate for the generator's conviction tilt,
@@ -390,18 +397,20 @@ class MLBNiche(Niche):
                 log.exception("mlb: cache game previews failed")
 
     def _refresh_game_theses(self, slate, ctx: dict, now: float) -> None:
-        """Build + cache each coming-up game's angles to system_state (keyed by
-        pk) the moment its first pitch enters the ~60-min delivery window, so the
-        dashboard shows angles for every upcoming game independently of the
-        one-time Discord push — and a fresh mid-day/morning start immediately
-        backfills the games already inside the window.
+        """Drive each coming-up game toward a definitive angle verdict, caching it
+        to system_state (keyed by pk) so the dashboard shows angles — or a clear
+        "no angles" — for every game in the ~60-min window, independent of the
+        one-time Discord push. A fresh mid-day/morning start immediately backfills
+        the games already inside the window.
 
-        Built once per game and recorded to the thesis ledger; an empty build (the
-        cast isn't resolvable yet — e.g. lineups not posted) is left uncached so
-        the next scan retries it. Games already cached, final, or outside the
-        window are skipped, so this is cheap. Best-effort — never raises."""
+        Each scan re-attempts every game that hasn't reached a *definitive* verdict
+        yet: a ``ready`` build (full or, at last-call, best-effort) and an
+        ``empty`` build ("we tried, no data-backed angle — here's why") are cached
+        and recorded; a ``pending`` build (lineups/data not in yet) is left
+        uncached so the next scan keeps genuinely trying. Final / out-of-window
+        games are skipped. Best-effort — never raises."""
         from niches.mlb.game_schedule import in_delivery_window
-        from niches.mlb.slate import FINAL
+        from niches.mlb.slate import FINAL, game_start_epoch
         lead_min = cfg_get(self.config, "mlb_game_alert_lead_minutes", 60)
         try:
             games = slate.games()
@@ -412,18 +421,23 @@ class MLBNiche(Niche):
         changed = False
         for g in games:
             pk = g.get("game_id") or g.get("game_pk")
-            if pk is None or str(int(pk)) in store:       # built once per game
+            # Skip games that already reached a definitive verdict; pending ones
+            # are not cached, so they fall through and get re-attempted here.
+            if pk is None or str(int(pk)) in store:
                 continue
             try:
                 if slate.game_state(g) == FINAL:
                     continue
                 if not in_delivery_window(g.get("game_datetime"), now, lead_min):
                     continue
-                cards = self._build_thesis_cards(g, ctx)
-                if not cards:                 # cast not resolvable yet → retry next scan
+                epoch = game_start_epoch(g.get("game_datetime"))
+                minutes_out = (epoch - now) / 60.0 if epoch is not None else 0.0
+                build = self._build_thesis(g, ctx, minutes_out)
+                if not build.is_definitive:   # pending → retry next scan
                     continue
-                self._record_theses(cards)
-                store[str(int(pk))] = cards
+                if build.cards:
+                    self._record_theses(build.cards)
+                store[str(int(pk))] = build.envelope(now)
                 changed = True
             except Exception:  # noqa: BLE001 — one game ≠ skip the rest
                 log.exception("mlb: thesis refresh failed for %s", pk)

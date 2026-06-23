@@ -304,6 +304,13 @@ class GlobalConfig:
         # is delivered, in minutes before first pitch. One game at a time, as each
         # approaches. Lineups are reliably posted by ~1h out.
         self.mlb_game_alert_lead_minutes = 60
+        # Last-call threshold: once a coming-up game is within this many minutes
+        # of first pitch and still has no angles, stop waiting on lineups/data and
+        # commit a definitive verdict (deliver best-effort angles, or a clear "no
+        # angles" with the reason). Above it, an empty build stays pending and is
+        # retried each scan — the system keeps genuinely trying rather than
+        # declaring no-angles prematurely.
+        self.mlb_thesis_final_attempt_minutes = 20
         self.mlb_require_slate_game = True
         self.mlb_only_actionable_games = True
         # Confirmed lineups / officials cache (short — moves near first pitch).

@@ -107,57 +107,83 @@ def _fake_cards(player="Ace"):
              "side": "YES", "headline": f"BACK — {player}"}]
 
 
-def test_refresh_game_theses_caches_in_window_and_builds_once(monkeypatch):
-    # A fresh start backfills angles for an in-window game into the dashboard
-    # cache (mlb_game_theses), and builds each game exactly once.
+def test_refresh_game_theses_caches_ready_and_builds_once(monkeypatch):
+    # A fresh start backfills a ready verdict for an in-window game into the
+    # dashboard cache (mlb_game_theses), and builds each game exactly once.
+    from niches.mlb.thesis_build import ThesisBuild, READY
     now = 1_000_000.0
     mem = MarketMemory(":memory:")
     try:
         slate = _Slate(_game(now))            # 30 min out → inside the window
         niche = _niche_with(slate, mem)
         calls = []
-        monkeypatch.setattr(niche, "_build_thesis_cards",
-                            lambda g, ctx: calls.append(g.get("game_id"))
-                            or _fake_cards())
+        monkeypatch.setattr(niche, "_build_thesis",
+                            lambda g, ctx, mo: calls.append(g.get("game_id"))
+                            or ThesisBuild(READY, _fake_cards()))
         niche._refresh_game_theses(slate, {"memory": mem}, now)
-        cached = mem.system.get_system_state("mlb_game_theses")
-        assert cached and cached["1"][0]["player"] == "Ace"
-        # Already cached → the second pass skips the build.
+        env = mem.system.get_system_state("mlb_game_theses")["1"]
+        assert env["status"] == "ready" and env["cards"][0]["player"] == "Ace"
+        # Definitive → the second pass skips the build.
         niche._refresh_game_theses(slate, {"memory": mem}, now)
         assert calls == [1]
     finally:
         mem.close()
 
 
-def test_refresh_game_theses_retries_when_cast_unresolved(monkeypatch):
-    # An empty build (lineup not posted yet) caches nothing, so the next scan
-    # retries — the self-healing behavior behind "angles on a mid-day start".
+def test_refresh_game_theses_retries_while_pending(monkeypatch):
+    # A pending build (lineups/data not in yet) caches nothing, so the next scan
+    # retries — the system keeps genuinely trying a coming-up game.
+    from niches.mlb.thesis_build import ThesisBuild, PENDING, READY
     now = 1_000_000.0
     mem = MarketMemory(":memory:")
     try:
         slate = _Slate(_game(now))
         niche = _niche_with(slate, mem)
-        monkeypatch.setattr(niche, "_build_thesis_cards", lambda g, ctx: [])
+        monkeypatch.setattr(niche, "_build_thesis",
+                            lambda g, ctx, mo: ThesisBuild(PENDING, reason="x"))
         niche._refresh_game_theses(slate, {"memory": mem}, now)
         assert not mem.system.get_system_state("mlb_game_theses")
-        # Cast resolves → the retry caches it.
-        monkeypatch.setattr(niche, "_build_thesis_cards",
-                            lambda g, ctx: _fake_cards())
+        # Cast resolves → the retry caches a ready verdict.
+        monkeypatch.setattr(niche, "_build_thesis",
+                            lambda g, ctx, mo: ThesisBuild(READY, _fake_cards()))
         niche._refresh_game_theses(slate, {"memory": mem}, now)
-        assert mem.system.get_system_state("mlb_game_theses")["1"]
+        assert mem.system.get_system_state("mlb_game_theses")["1"]["cards"]
+    finally:
+        mem.close()
+
+
+def test_refresh_game_theses_caches_empty_verdict_and_stops(monkeypatch):
+    # A definitive 'empty' verdict IS cached (so the board/Discord can clearly say
+    # 'no angles') and isn't retried.
+    from niches.mlb.thesis_build import ThesisBuild, EMPTY
+    now = 1_000_000.0
+    mem = MarketMemory(":memory:")
+    try:
+        slate = _Slate(_game(now))
+        niche = _niche_with(slate, mem)
+        calls = []
+        monkeypatch.setattr(niche, "_build_thesis",
+                            lambda g, ctx, mo: calls.append(1)
+                            or ThesisBuild(EMPTY, reason="no usable data"))
+        niche._refresh_game_theses(slate, {"memory": mem}, now)
+        env = mem.system.get_system_state("mlb_game_theses")["1"]
+        assert env["status"] == "empty" and env["reason"] == "no usable data"
+        niche._refresh_game_theses(slate, {"memory": mem}, now)
+        assert calls == [1]                   # definitive → not retried
     finally:
         mem.close()
 
 
 def test_refresh_game_theses_skips_out_of_window(monkeypatch):
-    # A game still hours away gets no angles yet (the early read covers it).
+    # A game still hours away gets no verdict yet (the early read covers it).
+    from niches.mlb.thesis_build import ThesisBuild, READY
     now = 1_000_000.0
     mem = MarketMemory(":memory:")
     try:
         far = _Slate(_game(now, game_datetime=_iso(now + 3 * 3600)))  # 3h out
         niche = _niche_with(far, mem)
-        monkeypatch.setattr(niche, "_build_thesis_cards",
-                            lambda g, ctx: _fake_cards())
+        monkeypatch.setattr(niche, "_build_thesis",
+                            lambda g, ctx, mo: ThesisBuild(READY, _fake_cards()))
         niche._refresh_game_theses(far, {"memory": mem}, now)
         assert not mem.system.get_system_state("mlb_game_theses")
     finally:

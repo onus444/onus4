@@ -147,6 +147,21 @@
     </div>
     {% endif %}
 
+    {% if g.theses_status == 'empty' and not g.theses %}
+    <div class="mlb-thesis-block" style="margin-top:.75rem;">
+      <div class="kv-label" style="color:var(--edge, #9B59B6); margin-bottom:.35rem;">
+        Today's angles
+      </div>
+      <div class="mlb-prop-card" style="padding:.5rem .65rem; border-radius:8px;
+           background:var(--surface-2); border:1px solid var(--border);">
+        <div style="font-weight:600;">No angles for this game</div>
+        <div class="muted-note" style="margin-top:.2rem; font-size:.85rem;">
+          The system went through the data and found no data-backed lean{% if g.theses_reason %} — {{ g.theses_reason }}{% endif %}.
+        </div>
+      </div>
+    </div>
+    {% endif %}
+
     {% if g.props %}
     {# Followed Kalshi markets are now a secondary, collapsed detail — the theses
        above are the product; this is just the venue + standing recommendations. #}

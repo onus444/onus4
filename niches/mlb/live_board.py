@@ -98,9 +98,14 @@ def build_live_board(slate, followed_markets, context,
         entry = games_by_pk[pk]
         entry["intel"] = game_intel_bullets(entry, context, signals)
         # The light early read (shown until the thesis supersedes it) and the
-        # venue-agnostic theses delivered for this game (the product), if any.
+        # venue-agnostic angle verdict for this game (the product): its cards plus
+        # a status so the board can show angles, a clear "no angles" + reason, or
+        # neither (still pending → the early read carries it).
         entry["preview"] = previews_by_pk.get(str(pk))
-        entry["theses"] = theses_by_pk.get(str(pk)) or []
+        env = _theses_envelope(theses_by_pk.get(str(pk)))
+        entry["theses"] = env["cards"]
+        entry["theses_status"] = env["status"]
+        entry["theses_reason"] = env["reason"]
         # Rank each game's props by soft-spot strength (model edge × conviction ×
         # confidence) so the strongest opportunities lead. ``actionable_props``
         # stays the actionable subset, now ordered best-first.
@@ -150,6 +155,21 @@ def _stored_theses(memory) -> dict:
     except Exception:  # noqa: BLE001
         return {}
     return raw if isinstance(raw, dict) else {}
+
+
+def _theses_envelope(raw) -> dict:
+    """Normalize a game's cached angle record to ``{status, cards, reason}``.
+
+    The niche caches a status envelope (ready/empty + reason). Tolerates a bare
+    list from an older cache (treated as already-ready angles) and a missing entry
+    (no verdict yet → status None, so the board falls back to the early read)."""
+    if isinstance(raw, dict) and "cards" in raw:
+        return {"status": raw.get("status"),
+                "cards": raw.get("cards") or [],
+                "reason": raw.get("reason") or ""}
+    if isinstance(raw, list):
+        return {"status": "ready" if raw else None, "cards": raw, "reason": ""}
+    return {"status": None, "cards": [], "reason": ""}
 
 
 def _stored_previews(memory) -> dict:

@@ -1,4 +1,6 @@
-"""The 60-minute thesis card embed and its delivery hook in due_deliveries."""
+"""The thesis (angles) card embed + its delivery in due_deliveries: a ready
+angles card, a definitive 'no angles' card with a reason, and a pending game held
+back (nothing pushed, not deduped) so it's retried."""
 
 import types
 from datetime import datetime, timezone
@@ -22,6 +24,14 @@ def _card(headline="BACK — Ace racks up strikeouts", url=None, same_line=True)
     return d
 
 
+def _game(now, minutes_out=30, **kw):
+    g = {"game_pk": 1, "home_team": "Pirates", "away_team": "Cubs",
+         "venue": "PNC", "state": "pregame",
+         "game_datetime": _iso(now + minutes_out * 60), "actionable_props": []}
+    g.update(kw)
+    return g
+
+
 def test_card_renders_theses_and_kalshi_link():
     game = {"away_team": "Cubs", "home_team": "Pirates",
             "game_datetime": _iso(2_000_000_000)}
@@ -34,24 +44,20 @@ def test_card_renders_theses_and_kalshi_link():
     assert "their line 6.5" in desc        # near-match line flagged
 
 
-def test_card_says_no_angles_when_empty():
-    desc = thesis_card_embed({"away_team": "A", "home_team": "B"}, [])["description"]
-    assert "No strong prop angles" in desc
+def test_empty_card_states_no_angles_with_reason():
+    desc = thesis_card_embed({"away_team": "A", "home_team": "B"}, [],
+                             reason="lineups posted, but nobody cleared")[
+        "description"]
+    assert "No angles for this game" in desc
+    assert "lineups posted, but nobody cleared" in desc
 
 
-def _game(now, minutes_out=30, **kw):
-    g = {"game_pk": 1, "home_team": "Pirates", "away_team": "Cubs",
-         "venue": "PNC", "state": "pregame",
-         "game_datetime": _iso(now + minutes_out * 60), "actionable_props": []}
-    g.update(kw)
-    return g
-
-
-def test_due_deliveries_emits_thesis_card_before_props_card():
-    # With the Kalshi pipeline ON, both cards deliver, the angles card (rendered
-    # from the board's cached theses) first.
+def test_ready_angles_card_before_props_card():
+    # Kalshi ON: the ready angles card precedes the props-ready card; each dedups
+    # on its own key.
     now = 1_000_000.0
-    board = {"games": [_game(now, theses=[_card()])], "top_candidates": []}
+    board = {"games": [_game(now, theses=[_card()], theses_status="ready")],
+             "top_candidates": []}
     cfg = types.SimpleNamespace(mlb_game_alert_lead_minutes=60,
                                 kalshi_pipeline_enabled=True)
     specs, state = due_deliveries(board, now, cfg, {}, "2026-06-21")
@@ -59,43 +65,59 @@ def test_due_deliveries_emits_thesis_card_before_props_card():
     t_idx = next(i for i, t in enumerate(titles) if "today's angles" in t)
     p_idx = next(i for i, t in enumerate(titles) if "bet these" in t)
     assert t_idx < p_idx
-    assert "pregame:1" in state                # a real delivery → deduped
+    assert "angles:1" in state and "props:1" in state
 
 
-def test_due_deliveries_thesis_only_when_kalshi_disabled():
-    # Default (Kalshi pipeline OFF): the angles card is the whole deliverable —
-    # no Kalshi-specific props-ready card.
+def test_angles_only_when_kalshi_disabled():
+    # Default (Kalshi OFF): the angles card is the whole deliverable.
     now = 1_000_000.0
-    board = {"games": [_game(now, theses=[_card()])], "top_candidates": []}
+    board = {"games": [_game(now, theses=[_card()], theses_status="ready")],
+             "top_candidates": []}
     cfg = types.SimpleNamespace(mlb_game_alert_lead_minutes=60)  # flag absent → off
     specs, _ = due_deliveries(board, now, cfg, {}, "2026-06-21")
     titles = [s["embed"]["title"] for s in specs]
-    assert any("today's angles" in t for t in titles)        # angles card present
-    assert not any("bet these" in t for t in titles)         # no props-ready card
+    assert any("today's angles" in t for t in titles)
+    assert not any("bet these" in t for t in titles)
 
 
-def test_pregame_not_marked_until_angles_ready():
-    # A game in the window whose angles aren't cached yet (empty theses) with
-    # Kalshi off pushes nothing and is left UNMARKED, so the next scan retries —
-    # the core fix for "no angles on a mid-day start".
+def test_pending_game_not_marked_then_delivers_when_ready():
+    # No verdict yet (pending) → nothing pushed, not deduped → retried. Once the
+    # niche caches a ready verdict, the next scan delivers and marks it. The core
+    # fix for "really keep trying a coming-up game".
     now = 1_000_000.0
-    board = {"games": [_game(now, theses=[])], "top_candidates": []}
+    board = {"games": [_game(now)], "top_candidates": []}   # no theses/status
     cfg = types.SimpleNamespace(mlb_game_alert_lead_minutes=60)
     specs, state = due_deliveries(board, now, cfg, {}, "2026-06-21")
     assert not any("today's angles" in s["embed"]["title"] for s in specs)
-    assert "pregame:1" not in state            # not deduped → will retry
-    # Once the niche has cached the angles, the next scan delivers and marks it.
-    board["games"][0]["theses"] = [_card()]
+    assert "angles:1" not in state             # not deduped → will retry
+    board["games"][0].update(theses=[_card()], theses_status="ready")
     specs2, state2 = due_deliveries(board, now, cfg, state, "2026-06-21")
     assert any("today's angles" in s["embed"]["title"] for s in specs2)
-    assert "pregame:1" in state2
+    assert "angles:1" in state2
 
 
-def test_no_angles_card_before_lead_window():
+def test_empty_verdict_delivers_no_angles_card_once():
+    # A definitive 'empty' verdict pushes a clear 'no angles' card (with reason)
+    # and dedups so it isn't repeated.
     now = 1_000_000.0
-    board = {"games": [_game(now, minutes_out=180, theses=[_card()])],
+    board = {"games": [_game(now, theses=[], theses_status="empty",
+                             theses_reason="no usable data")],
              "top_candidates": []}
     cfg = types.SimpleNamespace(mlb_game_alert_lead_minutes=60)
     specs, state = due_deliveries(board, now, cfg, {}, "2026-06-21")
+    descs = [s["embed"]["description"] for s in specs]
+    assert any("No angles for this game" in d for d in descs)
+    assert any("no usable data" in d for d in descs)
+    assert "angles:1" in state
+    specs2, _ = due_deliveries(board, now, cfg, state, "2026-06-21")
+    assert not any("today's angles" in s["embed"]["title"] for s in specs2)
+
+
+def test_no_angles_before_lead_window():
+    now = 1_000_000.0
+    board = {"games": [_game(now, minutes_out=180, theses=[_card()],
+                             theses_status="ready")], "top_candidates": []}
+    cfg = types.SimpleNamespace(mlb_game_alert_lead_minutes=60)
+    specs, state = due_deliveries(board, now, cfg, {}, "2026-06-21")
     assert not any("today's angles" in s["embed"]["title"] for s in specs)
-    assert "pregame:1" not in state            # 3h out → not in window yet
+    assert "angles:1" not in state             # 3h out → not in window yet

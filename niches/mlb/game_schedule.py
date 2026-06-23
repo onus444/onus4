@@ -81,14 +81,22 @@ def due_deliveries(board: dict, now: float, config, prev_state: dict,
         pk = g.get("game_pk")
         if pk is None:
             continue
-        pre_key = f"pregame:{pk}"
-        if (pre_key not in state
-                and in_delivery_window(g.get("game_datetime"), now, lead_min)):
-            # Only dedup on a real delivery: if the angles aren't ready yet (empty
-            # cards) and the Kalshi card isn't in play, nothing is pushed and the
-            # game is left unmarked so the next scan retries it.
-            if _append_pregame_specs(specs, g, now, kalshi_on):
-                new_marks[pre_key] = now
+        if in_delivery_window(g.get("game_datetime"), now, lead_min):
+            # Angles and the (optional) Kalshi props list dedup INDEPENDENTLY: the
+            # angles card waits for a definitive verdict (and so may push a scan or
+            # two later than the props card), and neither blocks the other.
+            angles_key = f"angles:{pk}"
+            if angles_key not in state:
+                spec = _angles_spec(g)
+                if spec is not None:       # None == still pending → retry next scan
+                    specs.append(spec)
+                    new_marks[angles_key] = now
+            if kalshi_on:
+                props_key = f"props:{pk}"
+                if props_key not in state:
+                    specs.append({"embed": props_ready_embed(g, now),
+                                  "priority": None})
+                    new_marks[props_key] = now
         live_key = f"live:{pk}"
         if g.get("state") == LIVE and live_key not in state:
             specs.append({"embed": game_start_embed(g, "live"), "priority": None})
@@ -97,24 +105,20 @@ def due_deliveries(board: dict, now: float, config, prev_state: dict,
     return specs, _merge_and_prune(state, new_marks, now)
 
 
-def _append_pregame_specs(specs: list[dict], game: dict, now: float,
-                          kalshi_on: bool) -> bool:
-    """Append a game's pregame deliverables — the venue-agnostic thesis (angles)
-    card, plus the Kalshi props-ready bet list when that pipeline is on — and
-    return True when at least one card was appended. The thesis card is rendered
-    from the game's already-built ``theses`` (cached by the niche); an empty list
-    means the cast isn't resolvable yet, so no card is pushed (and, with Kalshi
-    off, the caller retries next scan)."""
-    pushed = False
+def _angles_spec(game: dict) -> dict | None:
+    """The one-time angles delivery for a game, from its cached verdict on the
+    board (``theses`` + ``theses_status``): the angles card when ``ready``, a
+    definitive "no angles" card (with the reason) when ``empty``, or ``None`` when
+    still ``pending`` (nothing to push yet — the caller retries next scan). The
+    angle CONTENT is built + cached by the niche; this only renders + times it."""
+    status = game.get("theses_status")
     theses = game.get("theses") or []
-    if theses:
-        specs.append({"embed": thesis_card_embed(game, theses),
-                      "priority": None})
-        pushed = True
-    if kalshi_on:
-        specs.append({"embed": props_ready_embed(game, now), "priority": None})
-        pushed = True
-    return pushed
+    if status == "ready" and theses:
+        return {"embed": thesis_card_embed(game, theses), "priority": None}
+    if status == "empty":
+        return {"embed": thesis_card_embed(game, [], game.get("theses_reason")),
+                "priority": None}
+    return None
 
 
 def _merge_and_prune(state: dict, new_marks: dict, now: float) -> dict:

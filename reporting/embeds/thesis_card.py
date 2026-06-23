@@ -39,10 +39,12 @@ def _thesis_block(t: dict) -> str:
     return "\n".join(bits)
 
 
-def thesis_card_embed(game: dict, theses: list[dict]) -> dict:
-    """Embed for one game's theses (already conviction-ranked). ``game`` carries
-    matchup + first-pitch fields; ``theses`` are card dicts. Returns a 'no strong
-    angles' card when the list is empty."""
+def thesis_card_embed(game: dict, theses: list[dict],
+                      reason: str | None = None) -> dict:
+    """Embed for one game's angles (already conviction-ranked). ``game`` carries
+    matchup + first-pitch fields; ``theses`` are card dicts. When the list is
+    empty this is a definitive "no angles" card — ``reason`` (from the build
+    classifier) states plainly why, so an empty card always explains itself."""
     away = game.get("away_team") or "Away"
     home = game.get("home_team") or "Home"
     epoch = iso_to_epoch(game.get("game_datetime"))
@@ -56,7 +58,9 @@ def thesis_card_embed(game: dict, theses: list[dict]) -> dict:
                        f"projected cast — good on any book, bet wherever you "
                        f"like._\n\n{body}")
     else:
-        description = (f"_First pitch {when}. No strong prop angles for this "
-                       f"game — the data doesn't favor a side worth betting._")
+        why = reason or ("the data doesn't favor a side worth betting")
+        description = (f"_First pitch {when}._\n\n**No angles for this game.** "
+                       f"The system went through the data and found no "
+                       f"data-backed lean — {why}.")
     return make_embed(title, [], EDGE, footer_niche="mlb",
                       description=description)
