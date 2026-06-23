@@ -579,6 +579,36 @@ class MLBNiche(Niche):
                             None))
 
     # --------------------------------------------------- one-time data builds
+    def bootstrap_unfollow_kalshi_in_thesis_mode(self) -> dict:
+        """Thesis-only housekeeping: when the Kalshi pipeline is off, the niche no
+        longer trades markets, so leftover followed Kalshi props from a prior
+        trading run are dead weight on the portfolio and the auditor. Unfollow them
+        once. A no-op when the pipeline is on or nothing is followed; idempotent —
+        it simply finds nothing to clear on later startups."""
+        cap = {"capability": "mlb_thesis_only_unfollow_v1"}
+        if self.memory is None or cfg_get(self.config,
+                                          "kalshi_pipeline_enabled", False):
+            return {"status": "already_complete", **cap}
+        try:
+            followed = self.memory.get_followed_markets("mlb") or []
+        except Exception:  # noqa: BLE001 — housekeeping is best-effort
+            followed = []
+        cleared = 0
+        for m in followed:
+            mid = m.get("market_id")
+            if not mid:
+                continue
+            try:
+                self.memory.mark_unfollowed(mid, "thesis-only mode: niche no "
+                                            "longer trades Kalshi markets")
+                cleared += 1
+            except Exception:  # noqa: BLE001 — one bad row ≠ stop the sweep
+                log.exception("mlb: unfollow failed for %s", mid)
+        if cleared:
+            log.info("mlb: thesis-only housekeeping unfollowed %d leftover "
+                     "Kalshi market(s)", cleared)
+        return {"status": "complete" if cleared else "already_complete", **cap}
+
     def bootstrap_team_resolver(self) -> dict:
         """Background bootstrap: warm the data source's 30-team cache and register
         the ``mlb_team_resolver_v1`` capability so any followed markets waiting on
