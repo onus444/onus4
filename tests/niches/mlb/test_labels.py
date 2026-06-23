@@ -1,8 +1,34 @@
 """MLB label + canonical subject identity."""
 
 from engine.niche_labels import outcome_labels_for_niche
-from niches.mlb.labels import canonical_subjects, learning_subject_key
-from niches.mlb.labels import outcome_labels_from_metadata
+from engine.niche_labels import prop_line_label as engine_prop_line_label
+from niches.mlb.labels import (canonical_subjects, learning_subject_key,
+                               outcome_labels_from_metadata, prop_line_clear,
+                               prop_line_label)
+
+
+def test_at_least_line_rounds_up_not_truncates():
+    # The bug: a 1.5 at-least line must read as the 2+ it clears at, never '1+'.
+    assert prop_line_clear(1.5, "at_least") == 2
+    assert prop_line_label(1.5, "at_least", "total bases") == "2+ total bases"
+    # Whole at-least lines are unchanged.
+    assert prop_line_label(1, "at_least", "HR") == "1+ HR"
+    # Over lines are quoted at the half-line the book uses.
+    assert prop_line_label(5.5, "over", "strikeouts") == "over 5.5 strikeouts"
+
+
+def test_outcome_labels_use_the_cleared_line():
+    # The YES/NO clauses must say 2+, not 1+, for a 1.5 total-bases line.
+    labels = outcome_labels_from_metadata({
+        "market_type": "player_total_bases", "threshold": 1.5,
+        "threshold_mode": "at_least", "subject_player_name": "Aaron Judge"})
+    assert "2+ total bases" in labels.yes
+    assert "fewer than 2 total bases" in labels.no
+
+
+def test_engine_passthrough_matches_niche_formatter():
+    assert engine_prop_line_label(1.5, "at_least", "total bases") == \
+        prop_line_label(1.5, "at_least", "total bases")
 
 
 def test_match_winner_labels_use_canonical_name():

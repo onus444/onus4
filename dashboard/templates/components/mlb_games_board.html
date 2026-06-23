@@ -17,8 +17,7 @@
     {% if t.confidence_pct is not none %}<span class="muted-note" style="font-size:.76rem;">conf {{ t.confidence_pct }}%</span>{% endif %}
   </div>
   <div style="font-size:.83rem; margin-top:.15rem;">
-    {% if t.expected_display %}Exp <strong>{{ t.expected_display }}</strong> · {% endif %}line
-    {% if (t.threshold_mode or 'over') == 'at_least' %}{{ t.line|int }}+{% else %}o{{ t.line }}{% endif %} {{ t.expected_stat }}
+    {% if t.expected_display %}Exp <strong>{{ t.expected_display }}</strong> · {% endif %}line {{ t.line_label or '—' }}
     {% if t.model_prob is not none %}<span class="muted-note"> · model {{ (t.model_prob * 100) | round | int }}%</span>{% endif %}
   </div>
   {% if t.missing_layers %}<div class="muted-note" style="font-size:.72rem; color:var(--warn,#C0392B); margin-top:.1rem;">⚠ {{ t.missing_layers | join(', ') }}</div>{% endif %}

@@ -17,6 +17,7 @@ import json
 import sqlite3
 
 from dashboard.data._conn import ro_connect
+from engine.niche_labels import prop_line_label
 
 # Mirror of niches.mlb.thesis._EXPECTED_METRIC (the dashboard can't import the
 # niche). market_type -> (evidence key holding the model's expected count, label).
@@ -115,16 +116,12 @@ def _format_angle(row: sqlite3.Row) -> dict:
 
 
 def _label(d: dict, stat: str | None) -> str:
-    """A readable angle label: 'BACK — Aaron Judge 1+ HR' / 'FADE — X over 5.5 K'."""
+    """A readable angle label: 'BACK — Aaron Judge 2+ total bases'. The line text
+    comes from the niche's single source of truth (via engine), so the report card
+    shows exactly the line the model evaluated — no re-derived rounding."""
     verb = "BACK" if str(d.get("side") or "").upper() == "YES" else "FADE"
-    line = d.get("line")
-    stat = stat or ""
-    if line is None:
-        line_str = ""
-    elif (d.get("threshold_mode") or "over") == "at_least":
-        line_str = f"{int(line)}+ {stat}"
-    else:
-        line_str = f"over {line} {stat}"
+    line_str = prop_line_label(d.get("line"), d.get("threshold_mode"), stat or "") \
+        if d.get("line") is not None else ""
     return f"{verb} — {d.get('player')} {line_str}".strip()
 
 

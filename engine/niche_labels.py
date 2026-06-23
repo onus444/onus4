@@ -21,6 +21,15 @@ def _register_handlers() -> None:
     _NICHE_LABEL_HANDLERS["mlb"] = mlb_labels
 
 
+def prop_line_label(threshold, threshold_mode, stat: str = "") -> str:
+    """MLB prop line text ('2+ total bases', 'over 5.5 strikeouts') for read-only
+    surfaces that have no Niche instance. Delegates to the niche's single source
+    of truth so the dashboard never re-derives (and can't re-introduce) the line
+    rounding rule."""
+    from niches.mlb.labels import prop_line_label as mlb_prop_line_label
+    return mlb_prop_line_label(threshold, threshold_mode, stat)
+
+
 def outcome_labels_for_niche(niche: str, meta: dict) -> OutcomeLabels:
     """Plain-language YES/NO meaning for a market, keyed by niche name."""
     _register_handlers()

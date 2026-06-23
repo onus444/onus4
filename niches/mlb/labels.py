@@ -8,6 +8,8 @@ so they never need an MLBNiche instance; the niche class delegates here too.
 
 from __future__ import annotations
 
+import math
+
 from engine.outcome_labels import OutcomeLabels, default_outcome_labels
 from niches.mlb.known_teams import known_team
 
@@ -94,6 +96,29 @@ _PROP_STAT_NOUN = {
 }
 
 
+def prop_line_clear(threshold, threshold_mode) -> int | None:
+    """The smallest WHOLE count that satisfies an at-least line — the number the
+    book really means. THE single rule: 'at least 1.5' clears at 2, not the
+    truncated 1. None when there's no threshold. Over/under lines have no integer
+    clear point (they're quoted as the half-line itself)."""
+    if threshold is None:
+        return None
+    return math.ceil(float(threshold))
+
+
+def prop_line_label(threshold, threshold_mode, stat: str = "") -> str:
+    """A prop line rendered exactly as it should be read everywhere — '2+ total
+    bases', 'over 5.5 strikeouts' — with the at-least ceiling applied so the
+    displayed line always matches the line the model evaluated. The single source
+    of truth for line text on cards, the board, and the report card."""
+    stat = (stat or "").strip()
+    if threshold is None:
+        return stat or "the line"
+    if (threshold_mode or "over") == "at_least":
+        return f"{prop_line_clear(threshold, threshold_mode)}+ {stat}".strip()
+    return f"over {float(threshold):g} {stat}".strip()
+
+
 def _player_prop_labels(meta: dict, mtype: str) -> OutcomeLabels:
     """YES/NO clauses for a player count prop, honoring the Kalshi ``N+``
     (at-least) convention as well as a legacy over/under half-line."""
@@ -104,10 +129,13 @@ def _player_prop_labels(meta: dict, mtype: str) -> OutcomeLabels:
     at_least = meta.get("threshold_mode") == "at_least" \
         or mtype == "player_home_run"
     if at_least:
-        # Home-run markets default to 1+ when no explicit line is parsed.
+        # Home-run markets default to 1+ when no explicit line is parsed. Round
+        # the line UP to the whole count it clears at, so a 1.5 line reads as the
+        # 2+ it really is — never a truncated 1+.
         n = thr if thr is not None else (1 if mtype == "player_home_run"
                                          else None)
-        n_str = f"{int(n)}" if n is not None else "the line"
+        clear = prop_line_clear(n, "at_least")
+        n_str = f"{clear}" if clear is not None else "the line"
         return OutcomeLabels(
             subject=str(player),
             yes=f"{player} records {n_str}+ {noun}",

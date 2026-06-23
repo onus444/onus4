@@ -13,6 +13,7 @@ Pure presentation: it renders already-built thesis card dicts (see
 from __future__ import annotations
 
 from core.timefmt import iso_to_epoch
+from niches.mlb.labels import prop_line_label
 from reporting.embeds.style import EDGE, clock_time, make_embed
 
 # How many theses to show on one card (strongest conviction first). Sized to
@@ -22,14 +23,14 @@ _MAX_THESES = 24
 
 
 def _line_str(t: dict) -> str:
-    """The prop line as the book quotes it: '2+ total bases', 'over 5.5 K'."""
-    line = t.get("line")
-    stat = t.get("expected_stat") or ""
-    if line is None:
-        return stat.strip() or "—"
-    if (t.get("threshold_mode") or "over") == "at_least":
-        return f"{int(line)}+ {stat}".strip()
-    return f"over {line} {stat}".strip()
+    """The prop line as the book quotes it: '2+ total bases', 'over 5.5 K'. Uses
+    the line label the thesis already stamped (the single source of truth);
+    recomputes from the canonical formatter only for older dicts that lack it."""
+    label = t.get("line_label")
+    if label:
+        return label
+    return prop_line_label(t.get("line"), t.get("threshold_mode"),
+                           t.get("expected_stat") or "")
 
 
 def _thesis_block(t: dict) -> str:

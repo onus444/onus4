@@ -30,6 +30,7 @@ import types
 from dataclasses import asdict, dataclass, field
 
 from niches.mlb.game_book import GameBook
+from niches.mlb.labels import prop_line_label
 from niches.mlb.player_names import normalize_player_name
 
 log = logging.getLogger(__name__)
@@ -101,6 +102,10 @@ class Thesis:
         d["expected_stat"] = stat
         d["expected_display"] = (f"{value:.1f} {stat}"
                                  if value is not None and stat else None)
+        # The line exactly as it should be read — '2+ total bases', 'over 5.5 K' —
+        # from the one canonical formatter, so what the operator sees is always the
+        # line the model actually evaluated.
+        d["line_label"] = prop_line_label(self.line, self.threshold_mode, stat)
         d["strength"] = "strong" if self.convincing else "lean"
         d["confidence_pct"] = round(self.confidence * 100)
         # The enrichment layers that were ABSENT when this angle was priced — the
