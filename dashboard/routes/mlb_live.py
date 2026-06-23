@@ -44,4 +44,5 @@ def mlb_history_page(request: Request):
         "dates": dates,
         "selected": selected,
         "report": hist.angle_report(c.memory_path, selected),
+        "data_gaps": hist.data_gap_summary(c.memory_path),
     })

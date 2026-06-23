@@ -103,6 +103,9 @@ class Thesis:
                                  if value is not None and stat else None)
         d["strength"] = "strong" if self.convincing else "lean"
         d["confidence_pct"] = round(self.confidence * 100)
+        # The enrichment layers that were ABSENT when this angle was priced — the
+        # data that, if present, would sharpen it (surfaced as a wishlist).
+        d["missing_layers"] = missing_layers(self.evidence)
         return d
 
     def summary_line(self) -> str:
@@ -123,6 +126,16 @@ _EXPECTED_METRIC: dict[str, tuple[str, str]] = {
     "player_total_bases": ("expected_total_bases", "total bases"),
     "player_hits_runs_rbis": ("expected_hrr", "H+R+RBI"),
 }
+
+
+def missing_layers(evidence: dict) -> list[str]:
+    """The enrichment layers that were absent when an angle was priced, read from
+    its ``thin_enrichment:a,b`` validation flag — the data that, if added, would
+    most sharpen the angle. Empty when the angle was fully enriched."""
+    for flag in (evidence or {}).get("validation_flags") or []:
+        if str(flag).startswith("thin_enrichment:"):
+            return [x for x in str(flag).split(":", 1)[1].split(",") if x]
+    return []
 
 
 def expected_metric(market_type: str, evidence: dict) -> tuple[float | None,

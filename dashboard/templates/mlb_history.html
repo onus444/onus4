@@ -28,6 +28,22 @@
   </div>
 </div>
 
+{% if data_gaps %}
+<div class="card" style="margin-top:1rem; padding:.75rem 1rem;">
+  <div class="kv-label" style="margin-bottom:.4rem;">Data wishlist — layers most often missing when angles were priced</div>
+  <p class="muted-note" style="margin:0 0 .5rem; font-size:.82rem;">
+    Wiring the top layer would sharpen the most angles. (% of recent angles missing it.)
+  </p>
+  <div style="display:flex; flex-wrap:wrap; gap:.4rem;">
+    {% for g in data_gaps %}
+      <span class="badge" style="padding:.25rem .6rem; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+        {{ g.layer }} <span class="muted-note">· {{ (g.pct * 100) | round | int }}%</span>
+      </span>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
 {% if report.date %}
 <div class="card" style="margin-top:1rem; padding:.75rem 1rem;">
   <div class="mlb-scan-grid">

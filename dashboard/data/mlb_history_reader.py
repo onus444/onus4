@@ -59,6 +59,33 @@ def angle_report(path: str, date_ct: str) -> dict:
     return {"date": date_ct, "summary": _summary(angles), "angles": angles}
 
 
+def data_gap_summary(path: str, limit: int = 500) -> list[dict]:
+    """Across recent angles, how often each enrichment layer was MISSING — the
+    prioritized data wishlist. The layer at the top, if wired, would sharpen the
+    most angles. Read from each angle's ``thin_enrichment`` validation flag."""
+    rows = _q(path, "SELECT evidence_json FROM mlb_thesis_ledger "
+              "ORDER BY id DESC LIMIT ?", (int(max(1, limit)),))
+    counts: dict[str, int] = {}
+    total = 0
+    for r in rows:
+        total += 1
+        for layer in _missing_layers(_parse(r["evidence_json"])):
+            counts[layer] = counts.get(layer, 0) + 1
+    out = [{"layer": k, "count": v,
+            "pct": (v / total) if total else 0.0}
+           for k, v in counts.items()]
+    out.sort(key=lambda d: d["count"], reverse=True)
+    return out
+
+
+def _missing_layers(evidence: dict) -> list[str]:
+    """Mirror of niches.mlb.thesis.missing_layers (no niche import from here)."""
+    for flag in (evidence or {}).get("validation_flags") or []:
+        if str(flag).startswith("thin_enrichment:"):
+            return [x for x in str(flag).split(":", 1)[1].split(",") if x]
+    return []
+
+
 def _format_angle(row: sqlite3.Row) -> dict:
     d = dict(row)
     evidence = _parse(d.get("evidence_json"))

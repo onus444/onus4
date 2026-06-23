@@ -145,6 +145,11 @@
           {% for r in t.reasons[:3] %}<li>{{ r }}</li>{% endfor %}
         </ul>
         {% endif %}
+        {% if t.missing_layers %}
+        <div class="muted-note" style="margin-top:.25rem; font-size:.78rem; color:var(--warn,#C0392B);">
+          ⚠ would sharpen this: {{ t.missing_layers | join(', ') }}
+        </div>
+        {% endif %}
         {% if t.kalshi_url %}
         <div style="margin-top:.3rem;">
           <a class="link" href="{{ t.kalshi_url }}" target="_blank" rel="noopener noreferrer">Bet {{ t.side }} on Kalshi ↗</a>
