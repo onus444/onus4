@@ -30,6 +30,7 @@
     {% if t.bet_recommended and t.stake_units %}· stake {{ t.stake_units }}u{% endif %}
   </div>
   {% endif %}
+  {% if t.injury_note %}<div style="font-size:.74rem; margin-top:.12rem; color:var(--warn,#C0392B); font-weight:600;">🩹 {{ t.injury_note }}</div>{% endif %}
   {% if t.regression_note %}<div style="font-size:.74rem; margin-top:.12rem; color:{{ '#2E7D32' if t.regression_due == 'up' else '#C0392B' }};">{{ '📈' if t.regression_due == 'up' else '📉' }} {{ t.regression_note }}</div>{% endif %}
   {% if t.missing_layers %}<div class="muted-note" style="font-size:.72rem; color:var(--warn,#C0392B); margin-top:.1rem;">⚠ {{ t.missing_layers | join(', ') }}</div>{% endif %}
   {% if t.kalshi_url %}<div style="margin-top:.2rem;"><a class="link" style="font-size:.8rem;" href="{{ t.kalshi_url }}" target="_blank" rel="noopener noreferrer">Bet {{ t.side }} ↗</a></div>{% endif %}

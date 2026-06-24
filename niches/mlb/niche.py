@@ -397,6 +397,16 @@ class MLBNiche(Niche):
             log.exception("mlb: thesis calibration failed")
             return {}
 
+    def _injury_index(self) -> dict:
+        """Today's name->injury-status index from ESPN, or {} when unavailable.
+        Built once per scan; ESPN's own caching dedupes the per-team fetches."""
+        try:
+            from niches.mlb.availability import build_injury_index
+            return build_injury_index({"espn_api": get_source("espn_api")})
+        except Exception:  # noqa: BLE001 — availability is best-effort
+            log.exception("mlb: injury index build failed")
+            return {}
+
     def _thesis_baselines(self) -> dict:
         """Per-type baselines re-grounded in settled event rates (shrunk toward
         the v1 defaults). ``{}`` until enough have settled. Best-effort."""
@@ -601,6 +611,9 @@ class MLBNiche(Niche):
             # against) from settled event rates, shrunk toward the v1 default.
             # Grounds back/fade direction in reality. Empty until enough settle.
             "mlb_thesis_baselines": self._thesis_baselines(),
+            # Today's injury report (normalized name -> status), built once per
+            # scan from ESPN. A player ruled OUT gets no angle; day-to-day warns.
+            "mlb_injury_index": self._injury_index(),
             # Sprint 15: models append CanonicalMeta dicts here as they consult
             # normalizers; predict() attaches the list to the Prediction.
             "data_sources_consulted": [],

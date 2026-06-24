@@ -117,6 +117,7 @@ class Thesis:
         d["regression_due"] = ev.get("regression_due")
         d["regression_delta"] = ev.get("regression_delta")
         d["regression_strength"] = ev.get("regression_strength")
+        d["injury_note"] = ev.get("injury_note")        # day-to-day warning
         # The staking assessment (present only when an angle was priced against a
         # market line): the edge, EV, Kelly stake, and the +EV bet flag.
         for _s in ("market_prob", "edge_vs_market", "ev_pct", "kelly_fraction",
@@ -401,7 +402,8 @@ def _build(spec, model, gb, player, player_id, meta, context, extra_reasons,
     # angle quality and the dashboard surfaces missing layers as a wishlist.
     for _k in ("subject_player_id", "enrichment_present", "validation_flags",
                "lineup_confirmed", "regression_delta", "regression_strength",
-               "regression_due", "regression_note"):
+               "regression_due", "regression_note", "injury_status",
+               "injury_note"):
         if meta.get(_k) is not None:
             evidence.setdefault(_k, meta.get(_k))
     # The xStats regression story is the value signal — surface it as a reason,

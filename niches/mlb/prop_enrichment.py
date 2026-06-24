@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 
+from niches.mlb.availability import injury_patch
 from niches.mlb.lineup import lineup_patch
 from niches.mlb.live_state import live_state_patch
 from niches.mlb.pitch_mix import pitch_mix_patch
@@ -41,6 +42,9 @@ def build_prop_enrichment_patch(game: dict, meta: dict, context: dict) -> dict:
     meta = {**meta, **_ensure_subject_id(meta, context)}
     patch: dict = {}
     patch = _merge(patch, "lineup", lineup_patch, game, meta, context)
+    # Injury report: a player ruled OUT is scratched here so the veto drops the
+    # angle (you never bet someone who isn't playing); day-to-day rides as a warn.
+    patch = _merge(patch, "injury", injury_patch, {**meta, **patch}, context)
     m = {**meta, **patch}
     patch = _merge(patch, "workload", workload_patch, m, context)
     m = {**meta, **patch}
