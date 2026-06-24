@@ -34,12 +34,17 @@ class MLBThesisRepo:
             return
         evidence = thesis.get("evidence")
         evidence_json = json.dumps(evidence, default=str) if evidence else None
+        # The full training-feature vector (every signal from every source) — the
+        # complete inputs half of a settled inputs->outcome retraining example.
+        features = thesis.get("features")
+        features_json = json.dumps(features, default=str) if features else None
         self._db.execute(
             "INSERT OR IGNORE INTO mlb_thesis_ledger "
             "(game_pk, player, player_id, market_type, line, threshold_mode, "
             "side, model_prob, baseline, conviction, date_ct, created_at, "
-            "edge, confidence, opposing_pitcher, kalshi_market_id, evidence_json) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "edge, confidence, opposing_pitcher, kalshi_market_id, evidence_json, "
+            "features_json) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (thesis.get("game_pk"), thesis.get("player"), thesis.get("player_id"),
              thesis.get("market_type"), thesis.get("line"),
              thesis.get("threshold_mode"), thesis.get("side"),
@@ -47,7 +52,7 @@ class MLBThesisRepo:
              thesis.get("conviction"), thesis.get("date_ct"), now_iso(),
              thesis.get("edge"), thesis.get("confidence"),
              thesis.get("opposing_pitcher"), thesis.get("kalshi_market_id"),
-             evidence_json))
+             evidence_json, features_json))
 
     def settle(self, thesis_id: int, outcome_won: bool,
                actual_value: Optional[float]) -> None:

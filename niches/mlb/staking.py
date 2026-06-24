@@ -74,3 +74,7 @@ def attach_staking(theses, context: dict, config) -> None:
         if bet:
             t.evidence.update(bet)
             t.evidence["market_line"] = rec.get("point")
+            # Keep the full training-feature vector complete (staking is priced
+            # after the angle is built).
+            from niches.mlb.angle_features import merge_staking
+            merge_staking(t.features, {**bet, "market_line": rec.get("point")})

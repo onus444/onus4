@@ -37,7 +37,7 @@ def test_attach_prices_the_bet_side():
     # → betting the under is model 70% vs market 55% → a bet.
     thesis = types.SimpleNamespace(
         player="Cold Carl", market_type="player_total_bases", side="NO",
-        model_prob=0.30, evidence={})
+        model_prob=0.30, evidence={}, features={})
     consensus = types.SimpleNamespace(
         for_player=lambda p, m: {"prob": 0.45, "point": 1.5, "books": 5})
     cfg = types.SimpleNamespace(mlb_kelly_fraction_cap=0.25,
@@ -51,6 +51,6 @@ def test_attach_prices_the_bet_side():
 def test_attach_noop_without_consensus():
     thesis = types.SimpleNamespace(
         player="X", market_type="player_hits", side="YES", model_prob=0.6,
-        evidence={})
+        evidence={}, features={})
     attach_staking([thesis], {}, types.SimpleNamespace())
     assert "edge_vs_market" not in thesis.evidence

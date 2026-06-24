@@ -1001,6 +1001,23 @@ def _mem_030_mlb_thesis_evidence(conn: sqlite3.Connection) -> None:
                 f"ALTER TABLE mlb_thesis_ledger ADD COLUMN {col} {decl}")
 
 
+@MEMORY.register(31, "mlb_thesis_training_features")
+def _mem_031_mlb_thesis_training_features(conn: sqlite3.Connection) -> None:
+    """The complete training-feature vector behind each angle. ``evidence_json``
+    captures the angle's STORY (the model's curated stamp + reasons, read by the
+    auditor and dashboard); ``features_json`` captures EVERYTHING the system knew
+    when it made the angle — every raw signal from every data source (Statcast
+    expected stats + barrels, platoon splits, rolling form, park, weather, umpire,
+    regression, injury, market consensus/staking) — so a settled row is a complete
+    inputs→outcome example for eventual retraining, not just the derived factors
+    the models happened to surface. PRAGMA-guarded for idempotency."""
+    existing = {row[1] for row in
+                conn.execute("PRAGMA table_info(mlb_thesis_ledger)").fetchall()}
+    if "features_json" not in existing:
+        conn.execute(
+            "ALTER TABLE mlb_thesis_ledger ADD COLUMN features_json TEXT")
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

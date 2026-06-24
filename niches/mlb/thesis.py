@@ -29,6 +29,7 @@ import logging
 import types
 from dataclasses import asdict, dataclass, field, replace
 
+from niches.mlb.angle_features import build_training_features
 from niches.mlb.game_book import GameBook
 from niches.mlb.labels import prop_line_label
 from niches.mlb.player_names import normalize_player_name
@@ -92,6 +93,10 @@ class Thesis:
     # components). Persisted with the thesis so every settled row is a complete,
     # auditable story — inputs → lean → edge → outcome — not just a verdict.
     evidence: dict = field(default_factory=dict)
+    # The COMPLETE training-feature vector (every raw signal from every source the
+    # angle used) — persisted alongside the settled outcome for eventual
+    # retraining. evidence is the story; features is the full input record.
+    features: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -425,7 +430,9 @@ def _build(spec, model, gb, player, player_id, meta, context, extra_reasons,
         model_prob=round(prob, 4), baseline=spec.baseline,
         edge=round(edge, 4), conviction=round(conviction, 4),
         confidence=round(confidence, 3), opposing_pitcher=opposing_pitcher,
-        convincing=convincing, reasons=reasons, evidence=evidence)
+        convincing=convincing, reasons=reasons, evidence=evidence,
+        # The complete input vector (every enrichment signal) for retraining.
+        features=build_training_features(meta, pred))
 
 
 def _regression_mult(due: str | None, strength: str | None, side: str) -> float:
