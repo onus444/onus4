@@ -230,6 +230,7 @@ def _batting_line(bat: dict) -> dict:
         tb = hits + doubles + 2 * triples + 3 * (hr or 0)
     return {"homeRuns": hr, "hits": hits, "totalBases": tb,
             "rbi": _to_int(bat.get("rbi")), "runs": _to_int(bat.get("runs")),
+            "stolenBases": _to_int(bat.get("stolenBases")),
             "strikeOuts": _to_int(bat.get("strikeOuts"))}
 
 
@@ -675,6 +676,9 @@ class MLBStatsAPISource(DataSource):
                 # models (KXMLBTB / KXMLBHRR). None when the line is missing.
                 "R": _to_int(stats.get("runs")),
                 "RBI": _to_int(stats.get("rbi")),
+                # Stolen bases + games feed the stolen-base prop's per-game rate.
+                "SB": _to_int(stats.get("stolenBases")),
+                "G": _to_int(stats.get("gamesPlayed")),
             }
 
         return self._cached(("batter_stats", player_id, season), _produce,

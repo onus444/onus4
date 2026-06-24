@@ -33,6 +33,7 @@ _BET_TYPE_LABELS = {
     "player_hits": "Player Hits",
     "player_strikeouts": "Pitcher Strikeouts",
     "player_total_bases": "Player Total Bases",
+    "player_stolen_bases": "Player Stolen Bases",
     "player_hits_runs_rbis": "Player Hits+Runs+RBIs",
 }
 
@@ -40,7 +41,8 @@ _BET_TYPE_LABELS = {
 # label/outcome/subject helpers and discovery enrichment all agree on what a
 # "player prop" is, and adding a prop type doesn't fan out edits.
 PLAYER_PROP_TYPES = ("player_home_run", "player_hits", "player_strikeouts",
-                     "player_total_bases", "player_hits_runs_rbis")
+                     "player_total_bases", "player_stolen_bases",
+                     "player_hits_runs_rbis")
 
 # Of the player props, which name the PITCHER (opponent is a lineup) vs a batter
 # (opponent is a starting pitcher). The matchup layer keys opposing-side lookups
@@ -92,6 +94,7 @@ _PROP_STAT_NOUN = {
     "player_hits": "hits",
     "player_home_run": "home runs",
     "player_total_bases": "total bases",
+    "player_stolen_bases": "stolen bases",
     "player_hits_runs_rbis": "hits+runs+RBIs",
 }
 

@@ -39,6 +39,7 @@ from niches.mlb.models.pitcher_strikeouts import MLBPitcherStrikeoutsModel
 from niches.mlb.models.player_hits import MLBPlayerHitsModel
 from niches.mlb.models.player_hits_runs_rbis import MLBPlayerHitsRunsRBIsModel
 from niches.mlb.models.player_home_run import MLBPlayerHomeRunModel
+from niches.mlb.models.player_stolen_bases import MLBPlayerStolenBasesModel
 from niches.mlb.models.player_total_bases import MLBPlayerTotalBasesModel
 from niches.mlb.research_tools import MLBResearchTools
 from niches.mlb.researcher_prompt import MLB_RESEARCHER_SYSTEM_PROMPT
@@ -68,6 +69,7 @@ _TYPE_TO_MODEL = {
     "player_hits": "player_hits",
     "player_strikeouts": "player_strikeouts",
     "player_total_bases": "player_total_bases",
+    "player_stolen_bases": "player_stolen_bases",
     "player_hits_runs_rbis": "player_hits_runs_rbis",
 }
 
@@ -93,6 +95,7 @@ class MLBNiche(Niche):
             "player_hits": MLBPlayerHitsModel(),
             "player_strikeouts": MLBPitcherStrikeoutsModel(),
             "player_total_bases": MLBPlayerTotalBasesModel(),
+            "player_stolen_bases": MLBPlayerStolenBasesModel(),
             "player_hits_runs_rbis": MLBPlayerHitsRunsRBIsModel(),
         }
         self._team_resolver: MLBTeamResolver | None = None

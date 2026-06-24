@@ -24,6 +24,7 @@ _MARKET_KEY = {
     "player_home_run": "batter_home_runs",
     "player_hits": "batter_hits",
     "player_total_bases": "batter_total_bases",
+    "player_stolen_bases": "batter_stolen_bases",
     "player_strikeouts": "pitcher_strikeouts",
 }
 
