@@ -123,6 +123,18 @@ class MLBThesisRepo:
             (int(max(1, limit)),))
         return [dict(r) for r in rows]
 
+    def settled_training_rows(self, limit: int = 5000) -> list[dict]:
+        """Settled angles with their COMPLETE feature vector + label — the rows the
+        training export flattens. Identity/label columns plus ``features_json``
+        (the full inputs). Newest first. Pure read."""
+        rows = self._db.query(
+            "SELECT id, game_pk, date_ct, player, market_type, side, line, "
+            "threshold_mode, model_prob, confidence, outcome, actual_value, "
+            "features_json FROM mlb_thesis_ledger "
+            "WHERE outcome IS NOT NULL ORDER BY settled_at DESC, id DESC LIMIT ?",
+            (int(max(1, limit)),))
+        return [dict(r) for r in rows]
+
     def recent_angles(self, limit: int = 400) -> list[dict]:
         """Most-recently recorded angles (settled or not) with their evidence — the
         auditor reads the data-completeness stamp to judge how data-backed the
