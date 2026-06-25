@@ -380,14 +380,26 @@ class PyBaseballSource(DataSource):
                                  self._ttl_splits, _produce)
 
     # Named Savant leaderboards (origin of the expected stats), shared once each.
-    def _savant_board(self, fn_name: str, season: int) -> list[dict]:
+    def _savant_board(self, fn_name: str, season: int, **kwargs) -> list[dict]:
+        """A Savant leaderboard, fetched once and shared. ``kwargs`` (e.g. a low
+        ``minPA``) widen the board to include part-time hitters who'd otherwise be
+        dropped — the main driver of 'thin Statcast' angles. Version-safe: if the
+        installed pybaseball doesn't accept a kwarg, it falls back to the default
+        call rather than going dark."""
         pyb = self._pyb()
         if pyb is None:
             return []
         fn = getattr(pyb, fn_name, None)
         if not callable(fn):
             return []
-        return self._leaderboard(f"{fn_name}:{season}", lambda: fn(season))
+
+        def _fetch():
+            try:
+                return fn(season, **kwargs)
+            except TypeError:
+                return fn(season)
+
+        return self._leaderboard(f"{fn_name}:{season}", _fetch)
 
     def get_batter_statcast_profile(self, player_name: str,
                                     season: int | None = None) -> dict:
@@ -399,10 +411,12 @@ class PyBaseballSource(DataSource):
         hit and total-base signal."""
         season = season or self._current_season()
         xrow = _find_savant_row(
-            self._savant_board("statcast_batter_expected_stats", season),
+            self._savant_board("statcast_batter_expected_stats", season,
+                               minPA=1),
             player_name)
         brow = _find_savant_row(
-            self._savant_board("statcast_batter_exitvelo_barrels", season),
+            self._savant_board("statcast_batter_exitvelo_barrels", season,
+                               minBBE=1),
             player_name)
         if not xrow and not brow:
             return {}
@@ -442,7 +456,8 @@ class PyBaseballSource(DataSource):
         Stats API K/9, which is unaffected."""
         season = season or self._current_season()
         row = _find_savant_row(
-            self._savant_board("statcast_pitcher_expected_stats", season),
+            self._savant_board("statcast_pitcher_expected_stats", season,
+                               minPA=1),
             player_name)
         if not row:
             return {}

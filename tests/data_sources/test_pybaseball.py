@@ -153,6 +153,44 @@ class _SavantPyb:
                          "est_woba": 0.270, "est_ba": 0.205, "est_slg": 0.330}])
 
 
+def test_savant_passes_low_minpa_to_widen_the_board():
+    # A version that ACCEPTS minPA gets it (so part-time hitters are included).
+    seen = {}
+
+    class _Pyb:
+        def statcast_batter_expected_stats(self, season, minPA=None):
+            seen["minPA"] = minPA
+            return _FakeDF([{"last_name, first_name": "Judge, Aaron",
+                             "est_ba": 0.3, "est_slg": 0.6, "est_woba": 0.4}])
+
+        def statcast_batter_exitvelo_barrels(self, season, minBBE=None):
+            seen["minBBE"] = minBBE
+            return _FakeDF([])
+
+    import types as _t
+    src = PyBaseballSource(config=_t.SimpleNamespace(pybaseball_cache_dir="/tmp/x"))
+    src._pyb = lambda: _Pyb()
+    src._cache_path = lambda key: "/nonexistent/never"   # force a live fetch
+    prof = src.get_batter_statcast_profile("Aaron Judge")
+    assert seen["minPA"] == 1 and seen["minBBE"] == 1
+    assert prof["xba"] == 0.3
+
+
+def test_savant_falls_back_when_kwarg_unsupported(tmp_path):
+    # A version that does NOT accept minPA still works (falls back to fn(season)).
+    class _OldPyb:
+        def statcast_batter_expected_stats(self, season):
+            return _FakeDF([{"last_name, first_name": "Judge, Aaron",
+                             "est_ba": 0.28, "est_slg": 0.55, "est_woba": 0.38}])
+
+        def statcast_batter_exitvelo_barrels(self, season):
+            return _FakeDF([])
+
+    src = _source(tmp_path, _OldPyb())
+    prof = src.get_batter_statcast_profile("Aaron Judge")
+    assert prof["xslg"] == 0.55          # data still flows via the fallback
+
+
 def test_batter_statcast_profile_from_savant(tmp_path):
     src = _source(tmp_path, _SavantPyb({"xbat": 0, "barrels": 0}))
     prof = src.get_batter_statcast_profile("Aaron Judge")
