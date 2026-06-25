@@ -23,6 +23,11 @@ from niches.mlb.models.poisson import prob_for_threshold
 log = logging.getLogger(__name__)
 
 MODEL_NAME = "mlb_player_stolen_bases_v1"
+# Below this season SB-per-game rate a player isn't a real base-stealing threat,
+# so an SB prop on him is a trivial "won't steal" fade (just the base rate, no
+# signal). ~0.12/game ≈ 18+ SB over a full season. Gating here keeps the ledger
+# to meaningful steal opportunities instead of flooding it with noise fades.
+_MIN_SB_PER_GAME = 0.12
 
 
 class MLBPlayerStolenBasesModel(QuantModel):
@@ -49,9 +54,11 @@ class MLBPlayerStolenBasesModel(QuantModel):
         if threshold is None or not player:
             return None
         sb_per_game, resolved_id = _sb_rate(player, metadata, context)
-        if sb_per_game is None or sb_per_game <= 0:
-            log.info("mlb_player_stolen_bases: abstaining on %s — no SB rate "
-                     "for %r", market.market_id, player)
+        if sb_per_game is None or sb_per_game < _MIN_SB_PER_GAME:
+            # No rate, or not a genuine base-stealing threat — an SB prop on a
+            # non-runner is a trivial fade, so make no angle at all.
+            log.info("mlb_player_stolen_bases: abstaining on %s — not a base-"
+                     "stealing threat (%r)", market.market_id, player)
             return None
 
         lam = max(1e-4, sb_per_game)

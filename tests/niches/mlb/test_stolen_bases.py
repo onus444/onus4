@@ -49,6 +49,18 @@ def test_abstains_without_steal_data(monkeypatch):
     assert pred is None
 
 
+def test_gates_out_non_base_stealers(monkeypatch):
+    # 5 SB over 150 games (~0.03/game) is not a threat → no trivial fade angle.
+    import niches.mlb.models.player_stolen_bases as mod
+    monkeypatch.setattr(mod, "_knowledge", lambda ctx: _Know())
+    ctx = {"mlb_stats_api": types.SimpleNamespace(
+        get_batter_season_stats=lambda pid, season=None: {"SB": 5, "G": 150})}
+    market = types.SimpleNamespace(market_id="SB-3", venue="thesis")
+    pred = MLBPlayerStolenBasesModel().predict(
+        market, {"subject_player_name": "Plodder Pat", "threshold": 0.5}, ctx)
+    assert pred is None
+
+
 def test_settlement_reads_stolen_bases_from_box():
     stats = {"batting": {"stolenBases": 2, "hits": 1}}
     assert actual_value("player_stolen_bases", stats) == 2.0
