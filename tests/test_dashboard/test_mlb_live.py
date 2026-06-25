@@ -143,6 +143,42 @@ def test_live_page_renders_theses_and_winrates(tmp_path):
     assert "67%" in r.text
 
 
+def test_board_shows_roi_calibration_and_team_chip(tmp_path):
+    mem_path = str(tmp_path / "memory.sqlite")
+    mem = MarketMemory(mem_path)
+    try:
+        mem.system.set_system_state("mlb_live_board", {
+            "as_of": 1_000_000.0, "unmatched_props": [],
+            "games": [{
+                "game_pk": 1, "home_team": "Astros", "away_team": "Blue Jays",
+                "state": "pregame", "game_datetime": "2026-06-25T23:05:00Z",
+                "theses": [{
+                    "player": "George Springer", "player_team": "TOR",
+                    "side": "YES", "line": 1, "threshold_mode": "at_least",
+                    "expected_display": "0.4 HR", "expected_stat": "HR",
+                    "model_prob": 0.18, "confidence_pct": 60, "strength": "lean",
+                    "market_type": "player_home_run"}],
+            }],
+        })
+        # A 16%-win home-run BACK that's +22% ROI — the panel must show it green.
+        mem.system.set_system_state("mlb_thesis_roi", [
+            {"market_type": "player_home_run", "side": "YES", "bets": 50,
+             "wins": 8, "recommended": 50, "win_rate": 0.16, "roi": 0.22}])
+        mem.system.set_system_state("mlb_thesis_calibration", [
+            {"market_type": "player_home_run", "games": 50, "predicted": 0.18,
+             "actual": 0.16, "gap": 0.02}])
+    finally:
+        mem.close()
+    cfg = DashboardConfig(memory_path=mem_path,
+                          ledger_path=str(tmp_path / "ledger.sqlite"))
+    html = TestClient(create_app(cfg)).get("/mlb/live").text
+    assert "Which angles actually profit" in html
+    assert "+22%" in html                         # the longshot reads as profit
+    assert "Model calibration" in html
+    # The team chip is on the angle card so cross-team props are obvious.
+    assert "TOR" in html and "George Springer" in html
+
+
 def test_angles_split_into_back_and_fade_columns(tmp_path):
     mem_path = str(tmp_path / "memory.sqlite")
     mem = MarketMemory(mem_path)

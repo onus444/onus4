@@ -35,6 +35,9 @@ def get_live_board(memory_path: str, ledger_path: str | None = None) -> dict:
     # per-type win-rates ('which angles actually win') are published separately
     # by the niche's settlement pass.
     winrates = mem.get_system_state(memory_path, key="mlb_thesis_winrates") or []
+    roi = mem.get_system_state(memory_path, key="mlb_thesis_roi") or []
+    calibration = mem.get_system_state(
+        memory_path, key="mlb_thesis_calibration") or []
     return {
         "as_of": board.get("as_of"),
         "games": games,
@@ -47,6 +50,9 @@ def get_live_board(memory_path: str, ledger_path: str | None = None) -> dict:
         "n_actionable": n_action,
         "n_theses": sum(len(g.get("theses") or []) for g in games),
         "thesis_winrates": winrates if isinstance(winrates, list) else [],
+        "thesis_roi": roi if isinstance(roi, list) else [],
+        "thesis_calibration": (calibration if isinstance(calibration, list)
+                               else []),
         "scan": scan,
     }
 

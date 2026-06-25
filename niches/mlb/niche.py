@@ -232,6 +232,8 @@ class MLBNiche(Niche):
     _ALERT_STATE_KEY = "mlb_game_alerts"
     _GAME_THESES_KEY = "mlb_game_theses"        # cached angles per upcoming pk
     _THESIS_WINRATES_KEY = "mlb_thesis_winrates"  # settled per-type win-rates
+    _THESIS_ROI_KEY = "mlb_thesis_roi"            # settled per-type realized ROI
+    _THESIS_CALIBRATION_KEY = "mlb_thesis_calibration"  # model P vs realized
     _GAME_PREVIEWS_KEY = "mlb_game_previews"    # light early reads, keyed by pk
 
     def due_notifications(self, now: float) -> list[dict]:
@@ -550,14 +552,19 @@ class MLBNiche(Niche):
             return 0
 
     def _publish_thesis_winrates(self) -> None:
-        """Snapshot the settled per-(type, side) win-rates to system_state for the
-        dashboard 'which angles actually win' panel."""
+        """Snapshot the settled per-type ROI + calibration to system_state for the
+        dashboard 'which angles actually profit' panel — the money/honesty
+        scoreboard. (Raw win-rate stays published too for continuity.)"""
         repo = getattr(self.memory, "mlb_thesis", None)
         if repo is None:
             return
         try:
             self.memory.system.set_system_state(
                 self._THESIS_WINRATES_KEY, repo.type_winrates())
+            self.memory.system.set_system_state(
+                self._THESIS_ROI_KEY, repo.type_roi())
+            self.memory.system.set_system_state(
+                self._THESIS_CALIBRATION_KEY, repo.type_calibration())
         except Exception:  # noqa: BLE001 — best-effort
             log.exception("mlb: publish_thesis_winrates failed")
 

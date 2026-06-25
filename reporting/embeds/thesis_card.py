@@ -38,7 +38,8 @@ def _thesis_block(t: dict) -> str:
     at-a-glance decision line), the model-vs-typical summary, the data reasons,
     and the Kalshi bet link when the venue lists it."""
     strength = "🟢 strong" if t.get("strength") == "strong" else "⚪ lean"
-    bits = [f"**{t.get('headline') or 'thesis'}**  ·  {strength}"]
+    team = f"`{t.get('player_team')}` " if t.get("player_team") else ""
+    bits = [f"{team}**{t.get('headline') or 'thesis'}**  ·  {strength}"]
     exp = t.get("expected_display")
     if exp:
         conf = t.get("confidence_pct")

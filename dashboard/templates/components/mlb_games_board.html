@@ -12,6 +12,7 @@
      background:var(--surface-2); border:1px solid {{ '#2E7D32' if t.strength == 'strong' else 'var(--border)' }};">
   <div style="display:flex; justify-content:space-between; gap:.4rem; align-items:baseline;">
     <span style="font-weight:600; font-size:.9rem;">{% if top %}⭐ {% endif %}{{ t.player }}
+      {% if t.player_team %}<span class="badge" title="player's team" style="background:var(--edge,#9B59B6); color:#fff; font-size:.62rem; padding:.02rem .35rem; border-radius:5px; letter-spacing:.02em;">{{ t.player_team }}</span>{% endif %}
       {% if t.strength == 'strong' %}<span class="badge" style="background:#2E7D32; color:#fff; font-size:.62rem; padding:.02rem .3rem; border-radius:5px;">STRONG</span>{% endif %}
     </span>
     {% if t.confidence_pct is not none %}<span class="muted-note" style="font-size:.76rem;">conf {{ t.confidence_pct }}%</span>{% endif %}
@@ -77,10 +78,29 @@
   </div>
   {% endif %}
 
-  {% if board.thesis_winrates %}
+  {% if board.thesis_roi %}
+  <div class="card" style="margin-bottom:1rem;">
+    <div class="section-title">💰 Which angles actually profit
+      <span class="muted-note" style="font-weight:400;">— settled ROI by type (a low win rate can still make money)</span></div>
+    <table class="data" style="width:100%; margin-top:.4rem;">
+      <thead><tr><th>Prop type</th><th>Lean</th><th data-num>Bets</th><th data-num>Win rate</th><th data-num>ROI</th></tr></thead>
+      <tbody>
+        {% for w in board.thesis_roi %}
+        <tr>
+          <td>{{ w.market_type }}</td>
+          <td>{{ "BACK" if w.side == "YES" else "FADE" }}</td>
+          <td data-num>{{ w.bets }}</td>
+          <td data-num>{{ (w.win_rate * 100) | round | int }}%</td>
+          <td data-num style="font-weight:600; color:{{ '#2E7D32' if w.roi > 0 else 'var(--warn,#C0392B)' }};">{{ "%+d"|format((w.roi * 100) | round | int) }}%</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% elif board.thesis_winrates %}
   <div class="card" style="margin-bottom:1rem;">
     <div class="section-title">📊 Which angles actually win
-      <span class="muted-note" style="font-weight:400;">— settled thesis win-rates by type</span></div>
+      <span class="muted-note" style="font-weight:400;">— settled win-rates (ROI appears once angles are priced against the market)</span></div>
     <table class="data" style="width:100%; margin-top:.4rem;">
       <thead><tr><th>Prop type</th><th>Lean</th><th data-num>Games</th><th data-num>Win rate</th></tr></thead>
       <tbody>
@@ -90,6 +110,27 @@
           <td>{{ "BACK" if w.side == "YES" else "FADE" }}</td>
           <td data-num>{{ w.games }}</td>
           <td data-num>{% if w.win_rate is not none %}{{ (w.win_rate * 100) | round | int }}%{% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if board.thesis_calibration %}
+  <div class="card" style="margin-bottom:1rem;">
+    <div class="section-title">🎯 Model calibration
+      <span class="muted-note" style="font-weight:400;">— is the predicted probability true? (model vs actual event rate by type)</span></div>
+    <table class="data" style="width:100%; margin-top:.4rem;">
+      <thead><tr><th>Prop type</th><th data-num>Games</th><th data-num>Model</th><th data-num>Actual</th><th data-num>Gap</th></tr></thead>
+      <tbody>
+        {% for c in board.thesis_calibration %}
+        <tr>
+          <td>{{ c.market_type }}</td>
+          <td data-num>{{ c.games }}</td>
+          <td data-num>{{ (c.predicted * 100) | round | int }}%</td>
+          <td data-num>{{ (c.actual * 100) | round | int }}%</td>
+          <td data-num style="color:{{ 'var(--warn,#C0392B)' if (c.gap|abs) > 0.1 else 'var(--muted)' }};">{{ "%+d"|format((c.gap * 100) | round | int) }}%</td>
         </tr>
         {% endfor %}
       </tbody>

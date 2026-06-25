@@ -31,6 +31,7 @@ from dataclasses import asdict, dataclass, field, replace
 
 from niches.mlb.angle_features import build_training_features
 from niches.mlb.game_book import GameBook
+from niches.mlb.known_teams import SHORT_BY_ID
 from niches.mlb.labels import prop_line_label
 from niches.mlb.player_names import normalize_player_name
 
@@ -82,6 +83,10 @@ class Thesis:
     conviction: float         # |edge| * confidence — the ranking key
     confidence: float
     opposing_pitcher: str | None
+    # The player's team as a short code (TOR/HOU) — shown on the card so, an hour
+    # out, you can tell which side a prop is on (books that need cross-team props
+    # care). None when the team can't be resolved.
+    player_team: str | None = None
     # True when |edge| clears the type's min_edge bar — a high-conviction angle.
     # A player's strongest lean is always delivered (so every player gets a prop
     # idea); ``convincing`` distinguishes the standout angles from the modest
@@ -434,6 +439,7 @@ def _build(spec, model, gb, player, player_id, meta, context, extra_reasons,
         model_prob=round(prob, 4), baseline=spec.baseline,
         edge=round(edge, 4), conviction=round(conviction, 4),
         confidence=round(confidence, 3), opposing_pitcher=opposing_pitcher,
+        player_team=SHORT_BY_ID.get(meta.get("subject_player_team_id")),
         convincing=convincing, reasons=reasons, evidence=evidence,
         # The complete input vector (every enrichment signal) for retraining.
         features=build_training_features(meta, pred))
