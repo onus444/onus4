@@ -43,8 +43,8 @@ class MLBThesisRepo:
             "(game_pk, player, player_id, market_type, line, threshold_mode, "
             "side, model_prob, baseline, conviction, date_ct, created_at, "
             "edge, confidence, opposing_pitcher, kalshi_market_id, evidence_json, "
-            "features_json) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "features_json, market_prob, edge_vs_market, bet_recommended) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (thesis.get("game_pk"), thesis.get("player"), thesis.get("player_id"),
              thesis.get("market_type"), thesis.get("line"),
              thesis.get("threshold_mode"), thesis.get("side"),
@@ -52,7 +52,9 @@ class MLBThesisRepo:
              thesis.get("conviction"), thesis.get("date_ct"), now_iso(),
              thesis.get("edge"), thesis.get("confidence"),
              thesis.get("opposing_pitcher"), thesis.get("kalshi_market_id"),
-             evidence_json, features_json))
+             evidence_json, features_json, thesis.get("market_prob"),
+             thesis.get("edge_vs_market"),
+             1 if thesis.get("bet_recommended") else None))
 
     def settle(self, thesis_id: int, outcome_won: bool,
                actual_value: Optional[float]) -> None:
@@ -110,6 +112,71 @@ class MLBThesisRepo:
             out.append({"market_type": r["market_type"], "side": r["side"],
                         "games": games, "wins": wins,
                         "win_rate": wins / games if games else None})
+        return out
+
+    def type_roi(self, min_bets: int = 1) -> list[dict]:
+        """Per-(market_type, side) realized ROI over settled angles that carried a
+        market price — the money scoreboard. ROI is the average per-unit return at
+        the consensus fair price: a win returns ``1/market_prob - 1``, a loss
+        ``-1``. This is what makes a low-win-rate longshot read as the +EV bet it
+        is. ``bets`` counts only priced+settled rows; ``win_rate`` rides along for
+        context. Pure read + arithmetic (no model logic)."""
+        rows = self._db.query(
+            "SELECT market_type, side, outcome, market_prob, bet_recommended "
+            "FROM mlb_thesis_ledger WHERE outcome IS NOT NULL "
+            "AND market_prob IS NOT NULL AND market_prob > 0")
+        buckets: dict[tuple, dict] = {}
+        for r in rows:
+            key = (r["market_type"], r["side"])
+            b = buckets.setdefault(key, {"bets": 0, "wins": 0, "ret": 0.0,
+                                         "recommended": 0})
+            won = int(r["outcome"]) == 1
+            b["bets"] += 1
+            b["wins"] += 1 if won else 0
+            b["recommended"] += 1 if r["bet_recommended"] else 0
+            b["ret"] += (1.0 / float(r["market_prob"]) - 1.0) if won else -1.0
+        out = []
+        for (mtype, side), b in buckets.items():
+            if b["bets"] < min_bets:
+                continue
+            out.append({
+                "market_type": mtype, "side": side, "bets": b["bets"],
+                "wins": b["wins"], "recommended": b["recommended"],
+                "win_rate": b["wins"] / b["bets"],
+                "roi": round(b["ret"] / b["bets"], 4),
+            })
+        out.sort(key=lambda d: d["bets"], reverse=True)
+        return out
+
+    def type_calibration(self, min_games: int = 1) -> list[dict]:
+        """Per-market_type calibration: the model's average probability of the
+        EVENT vs how often the event actually happened (recovered per-row from the
+        side). The honest 'is the model's number true' measure — a small gap means
+        well-calibrated even when raw win rate looks low. Pure read + arithmetic."""
+        rows = self._db.query(
+            "SELECT market_type, side, model_prob, outcome FROM mlb_thesis_ledger "
+            "WHERE outcome IS NOT NULL AND model_prob IS NOT NULL")
+        buckets: dict[str, dict] = {}
+        for r in rows:
+            b = buckets.setdefault(r["market_type"],
+                                   {"n": 0, "pred": 0.0, "real": 0.0})
+            event = int(r["outcome"]) if str(r["side"]).upper() == "YES" \
+                else 1 - int(r["outcome"])
+            b["n"] += 1
+            b["pred"] += float(r["model_prob"])
+            b["real"] += event
+        out = []
+        for mtype, b in buckets.items():
+            if b["n"] < min_games:
+                continue
+            pred = b["pred"] / b["n"]
+            real = b["real"] / b["n"]
+            out.append({
+                "market_type": mtype, "games": b["n"],
+                "predicted": round(pred, 4), "actual": round(real, 4),
+                "gap": round(pred - real, 4),
+            })
+        out.sort(key=lambda d: d["games"], reverse=True)
         return out
 
     def settled_sample(self, limit: int = 400) -> list[dict]:

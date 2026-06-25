@@ -1018,6 +1018,23 @@ def _mem_031_mlb_thesis_training_features(conn: sqlite3.Connection) -> None:
             "ALTER TABLE mlb_thesis_ledger ADD COLUMN features_json TEXT")
 
 
+@MEMORY.register(32, "mlb_thesis_bet_outcome")
+def _mem_032_mlb_thesis_bet_outcome(conn: sqlite3.Connection) -> None:
+    """First-class betting columns so an angle's QUALITY is measured by money, not
+    raw win rate. ``market_prob`` (the consensus implied probability of the event),
+    ``edge_vs_market`` (model minus market for the side bet), and ``bet_recommended``
+    (cleared the +EV bar) make realized ROI and calibration queryable in SQL — the
+    honest scoreboard for asymmetric props, where a low win rate on a longshot can
+    still be a winning bet. PRAGMA-guarded for idempotency."""
+    existing = {row[1] for row in
+                conn.execute("PRAGMA table_info(mlb_thesis_ledger)").fetchall()}
+    for col, decl in (("market_prob", "REAL"), ("edge_vs_market", "REAL"),
+                      ("bet_recommended", "INTEGER")):
+        if col not in existing:
+            conn.execute(
+                f"ALTER TABLE mlb_thesis_ledger ADD COLUMN {col} {decl}")
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================
