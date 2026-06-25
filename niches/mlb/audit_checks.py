@@ -44,11 +44,11 @@ def mlb_audit_heuristics(memory, ledger, config=None) -> list[Suggestion]:
         except Exception:  # noqa: BLE001
             recent = []
         try:
-            winrates = repo.type_winrates(min_games=1)
+            roi_rows = repo.type_roi(min_bets=1)
         except Exception:  # noqa: BLE001
-            winrates = []
+            roi_rows = []
         findings += _angle_calibration(settled)
-        findings += _low_accuracy_angle_types(winrates)
+        findings += _unprofitable_angle_types(roi_rows)
         findings += _angles_on_thin_data(recent)
         findings += _angles_unresolved_player(recent)
 
@@ -139,28 +139,33 @@ def _angle_calibration(settled: list[dict]) -> list[Suggestion]:
     return out
 
 
-def _low_accuracy_angle_types(winrates: list[dict]) -> list[Suggestion]:
-    """A (type, side) angle bucket that loses clearly more than it wins over a real
-    sample — the leans for it are pointing the wrong way."""
-    bad = [w for w in winrates
-           if (w.get("games") or 0) >= 20 and (w.get("win_rate") or 1.0) < 0.40]
+def _unprofitable_angle_types(roi_rows: list[dict]) -> list[Suggestion]:
+    """A (type, side) angle bucket that LOSES money over a real priced sample. This
+    is the honest 'wrong-way' signal: raw win rate is meaningless for asymmetric
+    props (a 16% home-run longshot bought cheap is fine), so a bucket is only
+    flagged when its realized ROI is clearly negative — it's actually bleeding
+    money, not just hitting rarely."""
+    bad = [r for r in roi_rows
+           if (r.get("bets") or 0) >= 30 and (r.get("roi") if r.get("roi")
+                                              is not None else 0.0) < -0.10]
     if not bad:
         return []
-    worst = ", ".join(f"{w['market_type']}/{w['side']} "
-                      f"{w['win_rate']:.0%} ({w['games']})" for w in bad[:5])
+    worst = ", ".join(f"{r['market_type']}/{r['side']} ROI {r['roi']:+.0%} "
+                      f"({r['bets']} bets, {r['win_rate']:.0%} win)"
+                      for r in bad[:5])
     return [Suggestion.create(
         category="architecture", severity=3,
-        title="MLB angle type(s) winning well under half the time",
+        title="MLB angle type(s) losing money over a real sample",
         description=(
-            f"{len(bad)} angle bucket(s) settled below 40% accuracy over 20+ "
-            f"games: {worst}. The lean direction or threshold for these is "
-            "systematically wrong — the conviction tilt fades them, but the "
-            "underlying model/baseline should be revisited."),
+            f"{len(bad)} angle bucket(s) settled with negative ROI (under -10% per "
+            f"unit) over 30+ priced bets: {worst}. These leans are genuinely "
+            "unprofitable at the prices offered — not just low-hit-rate longshots — "
+            "so the model/baseline or the edge bar for them should be revisited."),
         evidence_summary=worst,
         suggested_action=(
-            "Revisit the baseline/min_edge for these prop types in thesis.py, or "
-            "the model's rate inputs; the reliability tilt only dampens, never "
-            "fixes, a wrong-way lean."),
+            "Revisit the baseline/min_edge for these prop types in thesis.py or "
+            "the model's rate inputs; the ROI tilt dampens but never fixes a "
+            "fundamentally -EV lean."),
         affected_niche="mlb", affected_module=_ANGLE_MODULE)]
 
 

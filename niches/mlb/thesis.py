@@ -197,10 +197,10 @@ def generate_theses(game_book: GameBook, models: dict, context: dict,
     clear their type's edge bar — so the card covers the whole cast without
     flooding it with marginal secondary angles.
 
-    ``reliability_fn(market_type, side) -> {games, win_rate}`` is optional: when
-    given, each thesis's conviction is tilted toward the proven win-rate of its
-    type (shrunk by sample size), so types that actually win rank higher and
-    types that don't fade — v1 baselines self-correcting from real outcomes.
+    ``reliability_fn(market_type, side) -> {bets, roi}`` is optional: when given,
+    each thesis's conviction is tilted toward the proven ROI of its type (shrunk by
+    sample size), so types that actually MAKE MONEY rank higher and types that lose
+    fade — measured by EV, not raw win rate, so a +EV longshot isn't suppressed.
 
     ``enrich_fn(meta) -> meta | None`` is optional: the niche injects the full
     game-time enrichment stack (lineup PA, platoon, rolling form, Statcast, pitch
@@ -262,19 +262,23 @@ def _select_leans(candidates: list[Thesis]) -> list[Thesis]:
 
 
 def _reliability_mult(reliability_fn, thesis: Thesis) -> float:
-    """A conviction multiplier in [0.5, 1.5] from a thesis type's settled
-    win-rate, shrunk toward 1.0 (neutral) until the sample is meaningful. A 70%
-    type lifts conviction, a 30% type shrinks it, an unproven type is unchanged."""
+    """A conviction multiplier in [0.5, 1.5] from a thesis type's realized ROI,
+    shrunk toward 1.0 (neutral) until the priced sample is meaningful. A bucket
+    that MAKES money lifts conviction, one that LOSES money fades it, and an
+    unproven (or un-priced) bucket is unchanged — so a low-win-rate longshot that
+    is nonetheless +EV is rewarded, not suppressed."""
     try:
         rel = reliability_fn(thesis.market_type, thesis.side) or {}
     except Exception:  # noqa: BLE001 — learning tilt is best-effort
         return 1.0
-    games = rel.get("games") or 0
-    win_rate = rel.get("win_rate")
-    if not games or win_rate is None:
+    bets = rel.get("bets") or 0
+    roi = rel.get("roi")
+    if not bets or roi is None:
         return 1.0
-    weight = games / (games + _RELIABILITY_K)
-    return max(0.5, min(1.5, 1.0 + weight * (float(win_rate) - 0.5)))
+    weight = bets / (bets + _RELIABILITY_K)
+    # ROI is centered on 0 (break-even); clamp the per-bucket pull so one wild
+    # longshot bucket can't dominate the ranking.
+    return max(0.5, min(1.5, 1.0 + weight * max(-0.5, min(0.5, float(roi)))))
 
 
 # ------------------------------------------------------------------ pitchers

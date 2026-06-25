@@ -148,6 +148,23 @@ class MLBThesisRepo:
         out.sort(key=lambda d: d["bets"], reverse=True)
         return out
 
+    def roi_reliability(self, market_type: str, side: str) -> dict:
+        """``{bets, roi}`` for one (market_type, side) bucket — the conviction
+        tilt's money signal. ``roi`` is None until the bucket has settled angles
+        that carried a market price, so the generator leaves an unproven (or
+        un-priced) type neutral instead of fading a longshot for its low win
+        rate."""
+        rows = self._db.query(
+            "SELECT outcome, market_prob FROM mlb_thesis_ledger "
+            "WHERE market_type=? AND side=? AND outcome IS NOT NULL "
+            "AND market_prob IS NOT NULL AND market_prob > 0",
+            (market_type, side))
+        if not rows:
+            return {"bets": 0, "roi": None}
+        ret = sum((1.0 / float(r["market_prob"]) - 1.0)
+                  if int(r["outcome"]) == 1 else -1.0 for r in rows)
+        return {"bets": len(rows), "roi": round(ret / len(rows), 4)}
+
     def type_calibration(self, min_games: int = 1) -> list[dict]:
         """Per-market_type calibration: the model's average probability of the
         EVENT vs how often the event actually happened (recovered per-row from the

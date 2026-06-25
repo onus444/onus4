@@ -381,10 +381,11 @@ class MLBNiche(Niche):
             return meta
 
     def _thesis_reliability(self, market_type: str, side: str):
-        """A thesis type's settled win-rate for the generator's conviction tilt,
-        or None when the store isn't wired."""
+        """A thesis type's realized ROI for the generator's conviction tilt (the
+        money signal — a +EV longshot lifts, a -EV bucket fades), or None when the
+        store isn't wired."""
         repo = getattr(self.memory, "mlb_thesis", None)
-        return repo.type_reliability(market_type, side) if repo else None
+        return repo.roi_reliability(market_type, side) if repo else None
 
     def _thesis_prob_shifts(self) -> dict:
         """Learned per-type probability corrections from settled angles (holdout-

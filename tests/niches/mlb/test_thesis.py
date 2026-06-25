@@ -108,7 +108,7 @@ def test_theses_ranked_by_conviction_desc():
     assert len(theses) >= 4
 
 
-def test_reliability_fn_tilts_conviction_by_proven_winrate():
+def test_reliability_fn_tilts_conviction_by_proven_roi():
     mem = MarketMemory(":memory:")
     ctx = {"memory": mem, "mlb_stats_api": _FakeAPI(), "pybaseball_source": None}
     game = {"game_id": 99, "away_id": 10, "home_id": 20, "venue": "Park",
@@ -120,19 +120,23 @@ def test_reliability_fn_tilts_conviction_by_proven_winrate():
         gb = build_game_book(game, ctx)
         base = {t.market_type + t.player: t.conviction
                 for t in generate_theses(gb, _models(), ctx)}
-        # A strong, well-sampled win-rate for HR theses lifts their conviction;
-        # everything else stays put.
+        # A profitable, well-sampled ROI for HR theses lifts their conviction; a
+        # losing bucket would fade it; everything un-priced stays put.
         def rel(mt, side):
             if mt == "player_home_run":
-                return {"games": 50, "win_rate": 0.9}
-            return {"games": 0, "win_rate": None}
+                return {"bets": 50, "roi": 0.30}
+            if mt == "player_hits":
+                return {"bets": 50, "roi": -0.30}
+            return {"bets": 0, "roi": None}
         tilted = generate_theses(gb, _models(), ctx, reliability_fn=rel)
         for t in tilted:
             key = t.market_type + t.player
             if t.market_type == "player_home_run":
-                assert t.conviction > base[key]      # proven winner lifted
+                assert t.conviction > base[key]      # profitable bucket lifted
+            elif t.market_type == "player_hits":
+                assert t.conviction < base[key]      # losing bucket faded
             else:
-                assert t.conviction == base[key]     # unproven unchanged
+                assert t.conviction == base[key]     # un-priced unchanged
     finally:
         mem.close()
 

@@ -60,6 +60,22 @@ def test_flags_overconfident_angle_type():
         mem.close()
 
 
+def test_unprofitable_check_flags_money_losers_not_low_winrate():
+    from niches.mlb.audit_checks import _unprofitable_angle_types
+    rows = [
+        # A 16%-win home-run longshot that's +22% ROI — a GOOD bet, must NOT flag.
+        {"market_type": "player_home_run", "side": "YES", "bets": 50,
+         "roi": 0.22, "win_rate": 0.16},
+        # A higher win rate but negative ROI — genuinely losing money, MUST flag.
+        {"market_type": "player_hits", "side": "YES", "bets": 50,
+         "roi": -0.18, "win_rate": 0.45},
+    ]
+    out = _unprofitable_angle_types(rows)
+    assert len(out) == 1
+    assert "player_hits" in out[0].evidence_summary
+    assert "player_home_run" not in out[0].evidence_summary
+
+
 def test_flags_angles_made_without_player_id():
     mem = _mem()
     try:
