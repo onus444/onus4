@@ -225,6 +225,26 @@ def test_learned_baseline_flips_back_fade_direction():
         mem.close()
 
 
+def test_batting_order_slot_flows_to_card():
+    # The slot from the posted lineup rides onto the angle and renders 'bats 3rd'.
+    from niches.mlb.thesis import _batting_slot_label
+    t = _find(_theses(), "player_home_run", "Big Slugger")  # away order 3
+    assert t.batting_order_slot == 3
+    assert t.to_dict()["batting_order_display"] == "bats 3rd"
+    # Ordinals + the not-posted (None) case.
+    assert _batting_slot_label(1) == "bats 1st"
+    assert _batting_slot_label(2) == "bats 2nd"
+    assert _batting_slot_label(9) == "bats 9th"
+    assert _batting_slot_label(None) is None
+
+
+def test_total_bases_conservative_pa_when_slot_unknown():
+    # With no expected_pa (lineup not posted) the TB model uses a conservative
+    # 3.9 PA, not 4.1 — so total bases isn't overstated for an unknown slot.
+    from niches.mlb.models.player_total_bases import DEFAULT_PA_PER_GAME
+    assert DEFAULT_PA_PER_GAME == 3.9
+
+
 def test_no_thesis_when_models_missing():
     # An empty model registry yields no theses (nothing to drive), no crash.
     mem = MarketMemory(":memory:")

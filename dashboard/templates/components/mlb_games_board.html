@@ -15,7 +15,7 @@
       {% if t.player_team %}<span class="badge" title="player's team" style="background:var(--edge,#9B59B6); color:#fff; font-size:.62rem; padding:.02rem .35rem; border-radius:5px; letter-spacing:.02em;">{{ t.player_team }}</span>{% endif %}
       {% if t.strength == 'strong' %}<span class="badge" style="background:#2E7D32; color:#fff; font-size:.62rem; padding:.02rem .3rem; border-radius:5px;">STRONG</span>{% endif %}
     </span>
-    {% if t.confidence_pct is not none %}<span class="muted-note" style="font-size:.76rem;">conf {{ t.confidence_pct }}%</span>{% endif %}
+    <span class="muted-note" style="font-size:.76rem;">{% if t.batting_order_display %}{{ t.batting_order_display }} · {% endif %}{% if t.confidence_pct is not none %}conf {{ t.confidence_pct }}%{% endif %}</span>
   </div>
   <div style="font-size:.83rem; margin-top:.15rem;">
     {% if t.expected_display %}Exp <strong>{{ t.expected_display }}</strong> · {% endif %}line {{ t.line_label or '—' }}

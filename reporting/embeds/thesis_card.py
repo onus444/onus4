@@ -44,7 +44,10 @@ def _thesis_block(t: dict) -> str:
     if exp:
         conf = t.get("confidence_pct")
         conf_note = f"  ·  confidence {conf}%" if conf is not None else ""
-        bits.append(f"📊 Expected **{exp}**  ·  line {_line_str(t)}{conf_note}")
+        slot = t.get("batting_order_display")
+        slot_note = f"  ·  {slot}" if slot else ""
+        bits.append(
+            f"📊 Expected **{exp}**  ·  line {_line_str(t)}{slot_note}{conf_note}")
     summary = t.get("summary_line")
     if summary:
         bits.append(summary)

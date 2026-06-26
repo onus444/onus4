@@ -32,7 +32,12 @@ from niches.mlb.rolling_form import blend_rate
 log = logging.getLogger(__name__)
 
 MODEL_NAME = "mlb_player_total_bases_v1"
-DEFAULT_PA_PER_GAME = 4.1
+# When the batting-order slot is UNKNOWN (lineup not posted), assume a
+# conservative bottom-of-order PA rather than a mid-order one — so a total-bases
+# over isn't overstated for a hitter who might be batting 8th. Once the lineup
+# posts, the real slot's PA (4.8 leadoff … 3.9 ninth) supersedes this. Total bases
+# only: HR/hits are well-calibrated at the neutral default, so they keep it.
+DEFAULT_PA_PER_GAME = 3.9
 
 
 class MLBPlayerTotalBasesModel(QuantModel):

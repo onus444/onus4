@@ -157,6 +157,7 @@ def test_board_shows_roi_calibration_and_team_chip(tmp_path):
                     "side": "YES", "line": 1, "threshold_mode": "at_least",
                     "expected_display": "0.4 HR", "expected_stat": "HR",
                     "model_prob": 0.18, "confidence_pct": 60, "strength": "lean",
+                    "batting_order_display": "bats 2nd",
                     "market_type": "player_home_run"}],
             }],
         })
@@ -177,6 +178,8 @@ def test_board_shows_roi_calibration_and_team_chip(tmp_path):
     assert "Model calibration" in html
     # The team chip is on the angle card so cross-team props are obvious.
     assert "TOR" in html and "George Springer" in html
+    # And the batting-order slot rides alongside.
+    assert "bats 2nd" in html
 
 
 def test_angles_split_into_back_and_fade_columns(tmp_path):

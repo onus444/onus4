@@ -87,6 +87,9 @@ class Thesis:
     # out, you can tell which side a prop is on (books that need cross-team props
     # care). None when the team can't be resolved.
     player_team: str | None = None
+    # Batting-order slot (1–9) from the posted lineup, or None when not posted yet
+    # — surfaced on the card so you can favor top-of-order total-base/hit bets.
+    batting_order_slot: int | None = None
     # True when |edge| clears the type's min_edge bar — a high-conviction angle.
     # A player's strongest lean is always delivered (so every player gets a prop
     # idea); ``convincing`` distinguishes the standout angles from the modest
@@ -120,6 +123,8 @@ class Thesis:
         d["line_label"] = prop_line_label(self.line, self.threshold_mode, stat)
         d["strength"] = "strong" if self.convincing else "lean"
         d["confidence_pct"] = round(self.confidence * 100)
+        # 'bats 3rd' when the lineup's posted — only meaningful for batter props.
+        d["batting_order_display"] = _batting_slot_label(self.batting_order_slot)
         # The enrichment layers that were ABSENT when this angle was priced — the
         # data that, if present, would sharpen it (surfaced as a wishlist).
         d["missing_layers"] = missing_layers(self.evidence)
@@ -156,6 +161,19 @@ _EXPECTED_METRIC: dict[str, tuple[str, str]] = {
     "player_stolen_bases": ("expected_stolen_bases", "SB"),
     "player_hits_runs_rbis": ("expected_hrr", "H+R+RBI"),
 }
+
+
+def _batting_slot_label(slot) -> str | None:
+    """A batting-order slot as 'bats 3rd' / 'bats 1st', or None when not posted."""
+    try:
+        n = int(slot)
+    except (TypeError, ValueError):
+        return None
+    if not 1 <= n <= 9:
+        return None
+    suffix = "th" if 11 <= n <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10,
+                                                                        "th")
+    return f"bats {n}{suffix}"
 
 
 def missing_layers(evidence: dict) -> list[str]:
@@ -342,6 +360,10 @@ def _batter_theses(spec, model, gb: GameBook, context,
                 "probable_pitcher_opponent_id": opp.player_id,
                 "park_factor": gb.park_factor,
                 "weather_hr_factor": gb.weather_hr_factor,
+                # The batting-order slot from the posted lineup (None until it's
+                # posted) — more PA up top means more total-base/hit chances, so
+                # it's shown on the card and drives expected PA.
+                "batting_order_slot": b.order,
                 "matched_game_pk": gb.game_pk,
             }
             extra = _batter_matchup_reasons(spec, opp, gb)
@@ -440,6 +462,7 @@ def _build(spec, model, gb, player, player_id, meta, context, extra_reasons,
         edge=round(edge, 4), conviction=round(conviction, 4),
         confidence=round(confidence, 3), opposing_pitcher=opposing_pitcher,
         player_team=SHORT_BY_ID.get(meta.get("subject_player_team_id")),
+        batting_order_slot=meta.get("batting_order_slot"),
         convincing=convincing, reasons=reasons, evidence=evidence,
         # The complete input vector (every enrichment signal) for retraining.
         features=build_training_features(meta, pred))
