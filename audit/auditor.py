@@ -32,6 +32,24 @@ from engine.llm_client import LLMClient
 log = logging.getLogger(__name__)
 
 
+def _dormant_prediction_niches(niche_registry) -> set[str]:
+    """Niches whose prediction ledger is frozen (their pipeline is off, so the
+    rows are stale). Each niche owns the fact via ``predictions_live``; we collect
+    the dormant ones so the auditor skips their dead predictions and judges them
+    only by ``audit_heuristics``. Missing property or registry → nothing excluded
+    (the default is 'live', the historical behavior)."""
+    if not niche_registry:
+        return set()
+    dormant: set[str] = set()
+    for name, niche in niche_registry.items():
+        try:
+            if not getattr(niche, "predictions_live", True):
+                dormant.add(name)
+        except Exception:  # noqa: BLE001 — never let this crash the cycle
+            continue
+    return dormant
+
+
 @dataclass
 class AuditCycleResult:
     audited: int = 0
@@ -70,10 +88,12 @@ class AuditorAI:
         respect_caps = cfg_get(self.config, "audit_sample_respect_capabilities",
                                True)
         phantom_hours = cfg_get(self.config, "audit_phantom_suppression_hours", 4)
+        dormant = _dormant_prediction_niches(niche_registry)
         try:
             sample = select_audit_sample(self.memory, self.ledger, niches,
                                          per_niche_n=per_niche_n,
-                                         respect_capabilities=respect_caps)
+                                         respect_capabilities=respect_caps,
+                                         exclude_niches=dormant)
         except Exception:  # noqa: BLE001 — sampling must not crash the cycle
             log.exception("auditor: sampling failed")
             sample = []
@@ -81,7 +101,8 @@ class AuditorAI:
             heuristics = find_heuristic_suggestions(
                 self.memory, self.ledger,
                 phantom_suppression_hours=phantom_hours,
-                niche_registry=niche_registry)
+                niche_registry=niche_registry,
+                exclude_niches=dormant)
         except Exception:  # noqa: BLE001
             log.exception("auditor: heuristic pass failed")
             heuristics = []
@@ -209,7 +230,8 @@ class AuditorAI:
                 for s in find_heuristic_suggestions(
                     self.memory, self.ledger,
                     phantom_suppression_hours=phantom_hours,
-                    niche_registry=niche_registry)]
+                    niche_registry=niche_registry,
+                    exclude_niches=_dormant_prediction_niches(niche_registry))]
         except Exception:  # noqa: BLE001
             heuristic_findings = []
         return build_audit_context_text(architecture, open_suggestions,

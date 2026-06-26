@@ -77,3 +77,18 @@ def test_control_sample_is_drawn(mem, led):
 
 def test_empty_when_no_recent_predictions(mem, led):
     assert select_audit_sample(mem, led, ["chess", "cs2"]) == []
+
+
+def test_excluded_niche_predictions_are_not_sampled(mem, led):
+    # A niche whose prediction ledger is dormant (pipeline off) is excluded: its
+    # stale predictions never reach the LLM auditor, while a live niche's do.
+    seed_prediction(mem, led, "MLB-1", niche="mlb", quant=0.7,
+                    confidence=0.62, subject="Judge")
+    seed_prediction(mem, led, "CHS-1", niche="chess", quant=0.7,
+                    confidence=0.62, subject="Carlsen")
+    sample = select_audit_sample(mem, led, ["mlb", "chess"], per_niche_n=5,
+                                 lookback_hours=24, rng=random.Random(7),
+                                 exclude_niches={"mlb"})
+    ids = {s["market_id"] for s in sample}
+    assert "CHS-1" in ids        # live niche still audited
+    assert "MLB-1" not in ids    # dormant niche's stale prediction skipped

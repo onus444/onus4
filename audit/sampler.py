@@ -190,7 +190,8 @@ def select_audit_sample(memory, ledger, niches: list[str],
                         per_niche_n: int = 5,
                         lookback_hours: int = 1,
                         rng: random.Random | None = None,
-                        respect_capabilities: bool = True) -> list[dict]:
+                        respect_capabilities: bool = True,
+                        exclude_niches: set[str] | None = None) -> list[dict]:
     """Choose interesting predictions for this audit cycle.
 
     For each niche, return up to ``per_niche_n`` predictions per heuristic
@@ -203,9 +204,15 @@ def select_audit_sample(memory, ledger, niches: list[str],
     most recent capability registered for that niche (when
     ``respect_capabilities`` is on). This prevents the auditor from re-finding
     bugs that a recent capability update already fixed — predictions generated
-    before the fix no longer represent the current system."""
+    before the fix no longer represent the current system.
+
+    ``exclude_niches`` are niches whose prediction ledger is dormant (their
+    pipeline is off, so the rows are frozen and stale). They are skipped here so
+    the LLM auditor never re-surfaces dead predictions; such a niche is judged
+    only by its ``audit_heuristics`` instead."""
     rng = rng or random.Random()
     now = time.time()
+    exclude_niches = exclude_niches or set()
     default_since = now - lookback_hours * 3600.0
     try:
         recently_audited = memory.recently_audited_market_ids(24.0)
@@ -215,6 +222,8 @@ def select_audit_sample(memory, ledger, niches: list[str],
     selected: dict[str, dict] = {}
 
     for niche in niches:
+        if niche in exclude_niches:
+            continue
         since = _niche_sample_floor(memory, niche, default_since,
                                     respect_capabilities)
         # Translate the (possibly capability-bounded) floor back into the
@@ -272,6 +281,8 @@ def select_audit_sample(memory, ledger, niches: list[str],
     # recent startup ritual deserve closer examination — they're the bot's
     # coherent best-guess view at session-start, not a rolling estimate.
     for c in _startup_decision_candidates(memory, ledger):
+        if c.get("niche") in exclude_niches:
+            continue
         _record(selected, c, "STARTUP_DECISIONS")
 
     return list(selected.values())
@@ -403,15 +414,25 @@ def _new_subject_flags(memory, niche: str, candidates: dict) -> dict:
 # ======================================================================
 def find_heuristic_suggestions(memory, ledger,
                                phantom_suppression_hours: float = 4.0,
-                               niche_registry=None) -> list[Suggestion]:
-    """Cheap, deterministic patterns that don't need an LLM call."""
+                               niche_registry=None,
+                               exclude_niches: set[str] | None = None
+                               ) -> list[Suggestion]:
+    """Cheap, deterministic patterns that don't need an LLM call.
+
+    ``exclude_niches`` are niches whose prediction ledger is dormant (pipeline
+    off). Their rows are dropped from the cross-niche prediction feed the global
+    heuristics (H1-H9) read, so stale predictions stop tripping them. The niche's
+    own ``audit_heuristics`` hook still runs — that's its live audit surface."""
     findings: list[Suggestion] = []
     now = time.time()
+    exclude_niches = exclude_niches or set()
     try:
         recent = ledger.recent_predictions_with_ai(
             None, since=now - 7 * 86400, limit=5000)
     except Exception:  # noqa: BLE001 — heuristics are best-effort
         recent = []
+    if exclude_niches:
+        recent = [r for r in recent if r.get("niche") not in exclude_niches]
 
     findings += _h1_model_cant_predict(recent, now)
     findings += _h2_ai_fighting_quant(recent)

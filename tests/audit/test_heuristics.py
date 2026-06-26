@@ -31,6 +31,20 @@ def test_h1_quiet_when_confidence_healthy(mem, led):
     assert not any("floors confidence" in t for t in _titles(findings))
 
 
+def test_excluded_niche_rows_dropped_from_global_heuristics(mem, led):
+    # 12 MLB predictions that would trip H1, but MLB's pipeline is dormant. With
+    # MLB excluded, its stale rows are dropped from the cross-niche feed, so H1
+    # stays quiet — the niche is judged by audit_heuristics instead, not here.
+    for i in range(12):
+        seed_prediction(mem, led, f"DEAD-{i}", niche="mlb", quant=0.5,
+                        confidence=0.02, subject=f"P{i}",
+                        market_type="player_home_run")
+    fires = find_heuristic_suggestions(mem, led)
+    assert any("floors confidence" in t for t in _titles(fires))
+    quiet = find_heuristic_suggestions(mem, led, exclude_niches={"mlb"})
+    assert not any("floors confidence" in t for t in _titles(quiet))
+
+
 def test_h2_ai_fighting_quant(mem, led):
     # >50 predictions with avg |final-quant| > 0.04.
     for i in range(60):

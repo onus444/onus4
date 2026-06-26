@@ -64,6 +64,37 @@ def test_auditor_sends_sample_and_system_prompt_in_context(mem, led, cfg):
     assert "SAMPLE OF" in user_msg
 
 
+class _FakeNiche:
+    """Minimal niche stand-in for the auditor: only the audit-facing surface."""
+
+    def __init__(self, predictions_live: bool):
+        self.predictions_live = predictions_live
+
+    def audit_heuristics(self, memory, ledger):
+        return []
+
+
+def test_auditor_excludes_dormant_niche_predictions_from_context(mem, led, cfg):
+    # MLB's pipeline is dormant (predictions_live=False): its stale predictions
+    # must not reach the LLM auditor, while the live chess niche's still do.
+    seed_prediction(mem, led, "MLB-DEAD", niche="mlb", quant=0.7,
+                    confidence=0.62, subject="Judge")
+    seed_prediction(mem, led, "CHS-LIVE", niche="chess", quant=0.7,
+                    confidence=0.62, subject="Carlsen")
+    client = FakeClient([
+        FakeResponse([FakeBlock("text", text="ok")], "end_turn"),
+    ])
+    auditor = AuditorAI(client, mem, led, web_search=None,
+                        llm_budget=_audit_budget(cfg), config=cfg)
+    registry = {"mlb": _FakeNiche(predictions_live=False),
+                "chess": _FakeNiche(predictions_live=True)}
+    auditor.run_audit_cycle(["mlb", "chess"], niche_registry=registry)
+
+    user_msg = client.calls[0]["messages"][0]["content"]
+    assert "CHS-LIVE" in user_msg      # live niche audited
+    assert "MLB-DEAD" not in user_msg  # dormant niche's stale prediction skipped
+
+
 def test_auditor_skips_when_budget_exhausted(mem, led, cfg):
     seed_prediction(mem, led, "B-1", niche="chess", quant=0.005, confidence=0.02)
     cfg.audit_llm_daily_budget_usd = 0.0   # exhausted from the start
