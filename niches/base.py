@@ -217,6 +217,16 @@ class Niche(abc.ABC):
         integrity rules (e.g. MLB player/team/game alignment)."""
         return []
 
+    @property
+    def predictions_live(self) -> bool:
+        """Whether this niche still writes fresh rows to the prediction ledger.
+        Default True. A niche whose prediction pipeline is off (e.g. MLB in
+        thesis-only mode, where the ledger is frozen) returns False so the
+        auditor skips its stale predictions and judges it only by its
+        ``audit_heuristics``. The niche owns this fact — the audit package never
+        branches on niche identity."""
+        return True
+
     def post_settlement_audit(self, market_id: str, outcome_yes: bool,
                               features: dict) -> None:
         """Hook fired once a market settles: compare what was priced (the

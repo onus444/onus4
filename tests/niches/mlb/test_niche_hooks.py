@@ -40,3 +40,18 @@ def test_standalone_always_refused_mlb_never_prices_from_scratch(config):
                         "subject_player_name": "Aaron Judge"})
     for m in (unparsed, no_type, legacy, strikeouts, home_run):
         assert niche.should_standalone_price(m) is False
+
+
+def test_predictions_live_false_in_thesis_only_mode(config):
+    # Thesis-only is the default (Kalshi pipeline off): the prediction ledger is
+    # frozen, so MLB reports its predictions as NOT live — the auditor will judge
+    # it by angles, not stale predictions.
+    config.kalshi_pipeline_enabled = False
+    assert MLBNiche(config).predictions_live is False
+
+
+def test_predictions_live_true_when_kalshi_pipeline_on(config):
+    # Flip the trading pipeline on and the ledger fills again — predictions are
+    # live and the auditor should sample them as usual.
+    config.kalshi_pipeline_enabled = True
+    assert MLBNiche(config).predictions_live is True

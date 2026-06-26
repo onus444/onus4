@@ -293,6 +293,14 @@ class MLBNiche(Niche):
         pipeline is enabled — passing config lets the heuristics decide."""
         return mlb_audit_heuristics(memory, ledger, self.config)
 
+    @property
+    def predictions_live(self) -> bool:
+        """The prediction ledger only fills while the Kalshi pipeline runs. In the
+        default thesis-only mode it's frozen, so its rows are stale — the auditor
+        should judge MLB by its angles (``audit_heuristics``), not by old
+        predictions. True only when that pipeline is explicitly enabled."""
+        return bool(cfg_get(self.config, "kalshi_pipeline_enabled", False))
+
     def post_settlement_audit(self, market_id: str, outcome_yes: bool,
                               features: dict) -> None:
         """Verify the settled prop's subject actually appeared in the box score
