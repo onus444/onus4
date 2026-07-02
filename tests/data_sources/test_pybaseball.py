@@ -101,6 +101,36 @@ def test_park_factors_returns_plain_dict(tmp_path):
     assert factors["SD"] == 92.0
 
 
+# --------------------------------------------------- sprint speed (Savant)
+class _FakePybSprint:
+    def __init__(self, counter):
+        self._counter = counter
+
+    def statcast_sprint_speed(self, season, min_opp=10):
+        self._counter["sprint"] += 1
+        return _FakeDF([
+            {"last_name, first_name": "Witt Jr., Bobby",
+             "sprint_speed": 30.4, "hp_to_1b": 4.11},
+            {"last_name, first_name": "Molina, Slow",
+             "sprint_speed": 24.9, "hp_to_1b": 4.9},
+        ])
+
+
+def test_sprint_speed_resolves_and_shares_the_board(tmp_path):
+    counter = {"sprint": 0}
+    src = _source(tmp_path, _FakePybSprint(counter))
+    out = src.get_sprint_speed("Bobby Witt Jr.", season=2026)
+    assert out["sprint_speed_fps"] == 30.4
+    assert out["hp_to_1b"] == 4.11
+    # Second player reads the SAME shared leaderboard — one fetch total.
+    assert src.get_sprint_speed("Slow Molina",
+                                season=2026)["sprint_speed_fps"] == 24.9
+    assert counter["sprint"] == 1
+    # Unknown runner (not on the board) degrades to empty.
+    assert src.get_sprint_speed("Nobody Fast", season=2026) == {}
+    assert src.get_sprint_speed("", season=2026) == {}
+
+
 # --------------------------------------------------- caching
 def test_caching_avoids_repeat_library_calls(tmp_path):
     counter = {"park": 0}

@@ -474,6 +474,33 @@ class PyBaseballSource(DataSource):
             "xera": _to_float(row.get("xera")),
         }
 
+    def get_sprint_speed(self, player_name: str,
+                         season: int | None = None) -> dict:
+        """A runner's Baseball Savant sprint speed (ft/s, ~27 = league average,
+        30+ elite) plus home-to-first time: ``{sprint_speed_fps, hp_to_1b}``, or
+        ``{}`` when unavailable. Sourced from the ``statcast_sprint_speed``
+        leaderboard, fetched once per season and shared across every player
+        (same shared-board caching as the expected-stats calls). A low
+        ``min_opp`` widens the board to part-time runners. Dumb pipe — the
+        stolen-base enrichment does the factor math."""
+        if not player_name:
+            return {}
+        season = season or self._current_season()
+        row = _find_savant_row(
+            self._savant_board("statcast_sprint_speed", season, min_opp=5),
+            player_name)
+        if not row:
+            return {}
+        speed = _to_float(row.get("sprint_speed"))
+        if speed is None:
+            return {}
+        return {
+            "player": player_name,
+            "season": season,
+            "sprint_speed_fps": speed,
+            "hp_to_1b": _to_float(row.get("hp_to_1b")),
+        }
+
     def _arsenal_records(self, season: int) -> list[dict]:
         """Every pitcher's per-pitch-type Statcast arsenal row for a season,
         cached once (the leaderboard is identical across players). Degrades to []

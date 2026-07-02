@@ -676,12 +676,53 @@ class MLBStatsAPISource(DataSource):
                 # models (KXMLBTB / KXMLBHRR). None when the line is missing.
                 "R": _to_int(stats.get("runs")),
                 "RBI": _to_int(stats.get("rbi")),
-                # Stolen bases + games feed the stolen-base prop's per-game rate.
+                # Stolen bases + games feed the stolen-base prop's per-game rate;
+                # caught-stealing rounds out the attempt/success picture the
+                # SB enrichment folds in (a 90% success burner ≠ a coin-flip
+                # runner with the same SB count).
                 "SB": _to_int(stats.get("stolenBases")),
+                "CS": _to_int(stats.get("caughtStealing")),
+                "SB_pct": _to_float(stats.get("stolenBasePercentage")),
                 "G": _to_int(stats.get("gamesPlayed")),
             }
 
         return self._cached(("batter_stats", player_id, season), _produce,
+                            self._stats_ttl)
+
+    def get_catcher_caught_stealing(self, player_id: int,
+                                    season: int | None = None
+                                    ) -> Optional[dict]:
+        """A catcher's season caught-stealing record: ``{CS, SB_allowed,
+        cs_pct}`` (cs_pct = CS / attempts against). None when no id is given or
+        the lookup fails — the stolen-base enrichment then skips the catcher
+        factor. Dumb pipe: no baseball logic, just the season catching line."""
+        if not player_id or statsapi is None:
+            return None
+        season = season or self._current_season()
+
+        def _produce() -> Optional[dict]:
+            try:
+                data = statsapi.player_stat_data(
+                    player_id, group="catching", type="season")
+            except Exception as exc:  # noqa: BLE001
+                log.info("mlb: catcher %s stat fetch failed: %s",
+                         player_id, exc)
+                return None
+            stats = self._first_stat_block(data)
+            if not stats:
+                return None
+            cs = _to_int(stats.get("caughtStealing"))
+            sb = _to_int(stats.get("stolenBases"))    # allowed, in this group
+            attempts = (cs or 0) + (sb or 0)
+            return {
+                "player_id": player_id,
+                "season": season,
+                "CS": cs,
+                "SB_allowed": sb,
+                "cs_pct": round((cs or 0) / attempts, 4) if attempts else None,
+            }
+
+        return self._cached(("catcher_stats", player_id, season), _produce,
                             self._stats_ttl)
 
     def get_batter_split_vs_hand(self, player_id: int, hand: str,

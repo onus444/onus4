@@ -2,11 +2,13 @@
 
 Single responsibility: estimate P(a specific batter records >= N stolen bases in a
 game). Models the count as Poisson over the player's season SB-per-game rate —
-the dominant signal for a speed prop, the same v1 philosophy the HR/hits/total-
-base models use (player rate first; matchup refinements are a later layer). A
-market consensus line, when present, blends in. Abstains when the line or the
-player's SB rate can't be resolved (most players never run, and the model should
-say nothing rather than invent a rate).
+the dominant signal for a speed prop — refined multiplicatively by the matchup
+layers the SB enrichment stamps when present (sprint speed, opposing catcher
+caught-stealing rate, the runner's own attempt success), the same shape the
+other prop models use for matchup factors, so confidence rises only when the
+layers are there. A market consensus line, when present, blends in. Abstains
+when the line or the player's SB rate can't be resolved (most players never
+run, and the model should say nothing rather than invent a rate).
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ class MLBPlayerStolenBasesModel(QuantModel):
 
     @property
     def optional_features(self) -> list[str]:
-        return ["consensus"]
+        return ["consensus", "sprint_speed", "opp_catcher", "success_rate"]
 
     def predict(self, market, metadata, context) -> Prediction | None:
         threshold = metadata.get("threshold")
@@ -61,7 +63,15 @@ class MLBPlayerStolenBasesModel(QuantModel):
                      "stealing threat (%r)", market.market_id, player)
             return None
 
+        # Matchup refinement: fold in whichever enrichment layers are present
+        # (each factor already bounded by the enrichment). Absent layers leave
+        # the season rate untouched — and are counted against confidence below.
         lam = max(1e-4, sb_per_game)
+        for key in ("sb_speed_factor", "sb_catcher_factor",
+                    "sb_success_factor"):
+            f = metadata.get(key)
+            if f is not None:
+                lam *= float(f)
         line_mode = metadata.get("threshold_mode", "at_least")
         prob = prob_for_threshold(lam, float(threshold), line_mode)
 
@@ -76,10 +86,20 @@ class MLBPlayerStolenBasesModel(QuantModel):
             "mlb", self.model_name, self.market_type) if memory else (None, 0))
         comps = compute_confidence(
             required_features_present={"player_sb_rate": True, "threshold": True},
-            optional_features_present={"consensus": consensus_info is not None},
+            optional_features_present={
+                "consensus": consensus_info is not None,
+                "sprint_speed": metadata.get("sb_speed_factor") is not None,
+                "opp_catcher": metadata.get("sb_catcher_factor") is not None,
+                "success_rate": metadata.get("sb_success_factor") is not None,
+            },
             historical_brier=brier, settled_sample_size=n)
 
         line = int(threshold) if float(threshold).is_integer() else threshold
+        rationale = (f"{player}: {sb_per_game:.3f} SB/game "
+                     f"= {lam:.3f} expected SB; P(>= {line}) = {prob:.3f}")
+        sb_reasons = metadata.get("sb_reasons") or []
+        if sb_reasons:
+            rationale += "; " + "; ".join(sb_reasons)
         return Prediction(
             niche="mlb", market_id=market.market_id, venue=market.venue,
             quant_prob=prob, model_name=self.model_name,
@@ -93,10 +113,18 @@ class MLBPlayerStolenBasesModel(QuantModel):
                 "threshold": threshold,
                 "sb_per_game": round(sb_per_game, 4),
                 "expected_stolen_bases": round(lam, 4),
+                # The matchup layers that refined the rate (absent when the
+                # enrichment couldn't resolve them) — the auditable WHY.
+                "sprint_speed_fps": metadata.get("sprint_speed_fps"),
+                "sb_speed_factor": metadata.get("sb_speed_factor"),
+                "opp_catcher_name": metadata.get("opp_catcher_name"),
+                "opp_catcher_cs_pct": metadata.get("opp_catcher_cs_pct"),
+                "sb_catcher_factor": metadata.get("sb_catcher_factor"),
+                "sb_success_rate": metadata.get("sb_success_rate"),
+                "sb_success_factor": metadata.get("sb_success_factor"),
                 "matched_game_pk": metadata.get("matched_game_pk"),
             },
-            rationale=(f"{player}: {sb_per_game:.3f} SB/game "
-                       f"= {lam:.3f} expected SB; P(>= {line}) = {prob:.3f}"),
+            rationale=rationale,
             data_as_of=time.time())
 
 

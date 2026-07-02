@@ -61,6 +61,34 @@ def test_gates_out_non_base_stealers(monkeypatch):
     assert pred is None
 
 
+def test_matchup_factors_refine_the_rate(monkeypatch):
+    # The same burner with elite speed + a weak-armed catcher + a strong green
+    # light prices HIGHER than on his season rate alone — and the factors land
+    # in the feature stamp for the audit trail.
+    import niches.mlb.models.player_stolen_bases as mod
+    monkeypatch.setattr(mod, "_knowledge", lambda ctx: _Know())
+    mem, ctx = _ctx()
+    try:
+        market = types.SimpleNamespace(market_id="SB-4", venue="thesis")
+        base_meta = {"subject_player_name": "Speedy Pete",
+                     "subject_player_id": 7, "threshold": 0.5,
+                     "threshold_mode": "over"}
+        plain = MLBPlayerStolenBasesModel().predict(market, base_meta, ctx)
+        enriched_meta = {**base_meta,
+                         "sprint_speed_fps": 30.0, "sb_speed_factor": 1.36,
+                         "opp_catcher_name": "Weak Arm",
+                         "opp_catcher_cs_pct": 0.10, "sb_catcher_factor": 1.12,
+                         "sb_success_rate": 0.9, "sb_success_factor": 1.09}
+        rich = MLBPlayerStolenBasesModel().predict(market, enriched_meta, ctx)
+        assert rich.quant_prob > plain.quant_prob
+        assert rich.features["sb_catcher_factor"] == 1.12
+        assert rich.features["sprint_speed_fps"] == 30.0
+        # Present layers count toward confidence (optional-feature coverage).
+        assert rich.confidence > plain.confidence
+    finally:
+        mem.close()
+
+
 def test_settlement_reads_stolen_bases_from_box():
     stats = {"batting": {"stolenBases": 2, "hits": 1}}
     assert actual_value("player_stolen_bases", stats) == 2.0

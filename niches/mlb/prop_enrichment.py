@@ -20,6 +20,7 @@ from niches.mlb.platoon import platoon_patch
 from niches.mlb.regression import regression_patch
 from niches.mlb.rolling_form import rolling_form_patch
 from niches.mlb.statcast_enrichment import statcast_patch
+from niches.mlb.stolen_base_enrichment import stolen_base_patch
 from niches.mlb.umpire_factors import umpire_patch
 from niches.mlb.workload import workload_patch
 
@@ -54,6 +55,9 @@ def build_prop_enrichment_patch(game: dict, meta: dict, context: dict) -> dict:
     patch = _merge(patch, "pitch_mix", pitch_mix_patch, m, context)
     patch = _merge(patch, "umpire", umpire_patch, game, context)
     patch = _merge(patch, "rolling", rolling_form_patch, m, context)
+    # Speed/catcher/attempt layers — a no-op for every non-SB prop type.
+    m = {**meta, **patch}
+    patch = _merge(patch, "stolen_base", stolen_base_patch, game, m, context)
     patch = _merge(patch, "live_state", live_state_patch, game, m, context)
     return patch
 
