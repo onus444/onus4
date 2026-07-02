@@ -49,6 +49,20 @@ PLAYER_PROP_TYPES = ("player_home_run", "player_hits", "player_strikeouts",
 # off this distinction.
 PITCHER_PROP_TYPES = ("player_strikeouts",)
 
+# market_type (our vocabulary) → The Odds API market key. The single crosswalk
+# between how the engine names a bet type and how the tracked books name it —
+# read by the prop-consensus fetch (which markets to request) and by the publish
+# gate's "is this prop actually offered" check. A type with no entry here cannot
+# be named on a tracked book, so it is unpublishable by definition.
+ODDS_API_MARKET_KEYS = {
+    "player_home_run": "batter_home_runs",
+    "player_hits": "batter_hits",
+    "player_total_bases": "batter_total_bases",
+    "player_stolen_bases": "batter_stolen_bases",
+    "player_hits_runs_rbis": "batter_hits_runs_rbis",
+    "player_strikeouts": "pitcher_strikeouts",
+}
+
 
 def bet_type_label(market_type: str | None) -> str:
     """Human-readable name for a market_type (e.g. 'Game Winner'). Falls back to

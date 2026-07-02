@@ -401,6 +401,22 @@ class GlobalConfig:
         # Cap on how many distinct games per day we'll spend event-odds credits
         # on, so the free 500/month budget comfortably survives a full season.
         self.the_odds_api_event_odds_max_games_per_day = 3
+        # Every MLB player-prop market key the tracked books are KNOWN to list —
+        # the publish gate's "is this bet actually placeable" reference. Broader
+        # than the requested set above (which is credit-capped): a prop can be
+        # offered by the books without us spending credits on its consensus.
+        # Sourced from The Odds API market list + the live probe
+        # (scripts/probe_mlb_data.py, which enumerates the available-but-
+        # unrequested markets). Operator-editable: drop a key here and the gate
+        # suppresses that bet type from publication the next scan.
+        self.the_odds_api_known_offered_markets = [
+            "batter_home_runs", "batter_hits", "batter_total_bases",
+            "batter_rbis", "batter_runs_scored", "batter_hits_runs_rbis",
+            "batter_singles", "batter_stolen_bases", "batter_walks",
+            "batter_strikeouts",
+            "pitcher_strikeouts", "pitcher_hits_allowed", "pitcher_walks",
+            "pitcher_outs",
+        ]
 
         # Staking (turning a priced angle into a sized bet). Fractional Kelly keeps
         # variance sane; the min edge is the +EV bar an angle must clear vs the

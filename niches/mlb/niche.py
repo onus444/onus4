@@ -361,11 +361,58 @@ class MLBNiche(Niche):
                      "kalshi_url": p.get("kalshi_url")}
                     for p in (game.get("props") or [])]
         cards = [m.to_dict() for m in match_markets(theses, refs)]
+        # The hard pre-publish gate: an angle that fails a correctness check
+        # (scratched subject, unmatched game, unresolved player, finaled game,
+        # unplaceable prop type) never reaches the cached board / feed. This is
+        # the single choke point every published surface flows through.
+        cards = self._gate_cards(cards)
         return classify_build(
             cards, lineups_confirmed=bool(book.lineups_confirmed),
             minutes_out=minutes_out,
             final_attempt_minutes=cfg_get(
                 self.config, "mlb_thesis_final_attempt_minutes", 20))
+
+    def _gate_cards(self, cards: list[dict]) -> list[dict]:
+        """Split the built cards into publishable vs disqualified, persisting
+        every rejection with its reason (the honest 'N angles suppressed'
+        counter). Advisory flags (thin enrichment, unposted lineup) pass through
+        — they downgrade confidence, not publication. Never raises."""
+        from niches.mlb.validation import angle_publishable, prop_type_offered
+        offered = self._offered_prop_markets()
+        kept: list[dict] = []
+        for card in cards:
+            ok, reason = angle_publishable(card.get("evidence") or {})
+            if ok and not prop_type_offered(card.get("market_type"), offered):
+                ok, reason = False, "prop_type_not_offered"
+            if ok:
+                kept.append(card)
+            else:
+                log.info("mlb: gate suppressed %s %s angle (%s)",
+                         card.get("player"), card.get("market_type"), reason)
+                self._record_rejection(card, reason)
+        return kept
+
+    def _offered_prop_markets(self) -> set:
+        """The Odds-API market keys the tracked books are known to list: the
+        credit-capped request set plus the curated known-offered list."""
+        configured = cfg_get(
+            self.config, "the_odds_api_player_prop_markets", []) or []
+        known = cfg_get(
+            self.config, "the_odds_api_known_offered_markets", []) or []
+        return {str(m) for m in (*configured, *known)}
+
+    def _record_rejection(self, card: dict, reason: str) -> None:
+        """Durably log one gate-suppressed angle. Best-effort — a logging
+        failure never blocks the rest of the build."""
+        repo = getattr(self.memory, "mlb_thesis", None) if self.memory else None
+        if repo is None:
+            return
+        from core.timefmt import now_utc, to_central
+        try:
+            repo.record_rejection(
+                card, reason, date_ct=to_central(now_utc()).date().isoformat())
+        except Exception:  # noqa: BLE001 — the gate must never crash the build
+            log.exception("mlb: rejection record failed")
 
     def _enrich_angle_meta(self, game: dict, meta: dict, ctx: dict):
         """Fold the full game-time enrichment into an angle's meta so it is priced

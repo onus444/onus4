@@ -1,6 +1,8 @@
-"""MLB prop validation stamps — all flag branches (#prior-work-audit)."""
+"""MLB prop validation stamps — all flag branches (#prior-work-audit) — and the
+hard publish-gate verdicts (angle_publishable / prop_type_offered)."""
 
-from niches.mlb.validation import build_validation_patch
+from niches.mlb.validation import (angle_publishable, build_validation_patch,
+                                   prop_type_offered)
 
 
 class _Slate:
@@ -118,6 +120,47 @@ def test_flags_thin_enrichment():
     patch = build_validation_patch({"game_id": 1}, meta, _Slate())
     assert any(f.startswith("thin_enrichment:") for f in
                patch["validation_flags"])
+
+
+# ------------------------------------------------------- the publish gate
+def test_publishable_with_no_flags():
+    assert angle_publishable({"validation_flags": []}) == (True, None)
+    assert angle_publishable({}) == (True, None)
+    assert angle_publishable(None) == (True, None)
+
+
+def test_disqualifying_flags_block_publication():
+    for flag in ("no_matched_game", "unresolved_player_id",
+                 "pitcher_not_listed_starter", "game_not_actionable:final",
+                 "scratched:not_in_confirmed_lineup", "scratched:unknown"):
+        ok, reason = angle_publishable({"validation_flags": [flag]})
+        assert ok is False and reason == flag
+
+
+def test_advisory_flags_do_not_block_publication():
+    # Data thinness downgrades confidence; it must NOT suppress the angle.
+    ok, reason = angle_publishable({"validation_flags": [
+        "thin_enrichment:statcast,umpire", "lineup_not_confirmed",
+        "lineup_missing_pa", "game_not_actionable:postponed"]})
+    assert ok is True and reason is None
+
+
+def test_mixed_flags_report_the_disqualifier():
+    ok, reason = angle_publishable({"validation_flags": [
+        "thin_enrichment:statcast", "scratched:injury"]})
+    assert ok is False and reason == "scratched:injury"
+
+
+def test_prop_type_offered_checks_the_books_vocabulary():
+    offered = {"batter_home_runs", "pitcher_strikeouts"}
+    assert prop_type_offered("player_home_run", offered) is True
+    assert prop_type_offered("player_strikeouts", offered) is True
+    # Mapped type, but the books don't list it → not placeable.
+    assert prop_type_offered("player_total_bases", offered) is False
+    # A type with no Odds-API name at all is unpublishable by definition.
+    assert prop_type_offered("player_made_up_prop", offered) is False
+    assert prop_type_offered(None, offered) is False
+    assert prop_type_offered("player_home_run", None) is False
 
 
 def test_pitcher_critical_set_excludes_lineup():

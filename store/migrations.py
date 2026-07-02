@@ -1035,6 +1035,33 @@ def _mem_032_mlb_thesis_bet_outcome(conn: sqlite3.Connection) -> None:
                 f"ALTER TABLE mlb_thesis_ledger ADD COLUMN {col} {decl}")
 
 
+@MEMORY.register(33, "mlb_angle_rejections")
+def _mem_033_mlb_angle_rejections(conn: sqlite3.Connection) -> None:
+    """The publish gate's audit trail — every angle the hard pre-publish gate
+    suppressed, with the disqualifying reason (``scratched:*``, ``no_matched_
+    game``, ``prop_type_not_offered``, ...). Lets the public track record say
+    honestly "N angles suppressed for data-integrity" and gives the operator a
+    durable debugging surface for what the gate is catching. UNIQUE per
+    (game_pk, player, market_type, reason) so scan retries of the same game
+    never double-count a rejection. MLB-only by design (no niche column)."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS mlb_angle_rejections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            game_pk INTEGER,
+            player TEXT,
+            player_id INTEGER,
+            market_type TEXT,
+            side TEXT,
+            reason TEXT NOT NULL,
+            date_ct TEXT,
+            created_at TEXT,
+            UNIQUE (game_pk, player, market_type, reason)
+        );
+        CREATE INDEX IF NOT EXISTS idx_mlb_angle_rejections_date
+            ON mlb_angle_rejections (date_ct, reason);
+    """)
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

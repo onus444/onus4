@@ -15,18 +15,10 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+from niches.mlb.labels import ODDS_API_MARKET_KEYS as _MARKET_KEY
 from niches.mlb.player_names import normalize_player_name
 
 log = logging.getLogger(__name__)
-
-# prop market_type (our vocabulary) -> The Odds API market key.
-_MARKET_KEY = {
-    "player_home_run": "batter_home_runs",
-    "player_hits": "batter_hits",
-    "player_total_bases": "batter_total_bases",
-    "player_stolen_bases": "batter_stolen_bases",
-    "player_strikeouts": "pitcher_strikeouts",
-}
 
 
 class MLBPropConsensus:

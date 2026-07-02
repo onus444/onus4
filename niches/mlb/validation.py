@@ -1,13 +1,15 @@
 """MLB prop validation stamps — player / team / game alignment at predict time.
 
 Single responsibility: after enrichment, produce a compact validation patch the
-models stamp into prediction features and the auditor re-checks post-hoc. Keeps
-integrity logic out of the Poisson models and out of the audit package.
+models stamp into prediction features and the auditor re-checks post-hoc, plus
+the pure publish-gate verdicts (``angle_publishable`` / ``prop_type_offered``)
+the niche applies at its single publication choke point. Keeps integrity logic
+out of the Poisson models and out of the audit package.
 """
 
 from __future__ import annotations
 
-from niches.mlb.labels import PITCHER_PROP_TYPES
+from niches.mlb.labels import ODDS_API_MARKET_KEYS, PITCHER_PROP_TYPES
 
 
 def build_validation_patch(game: dict | None, meta: dict, slate) -> dict:
@@ -70,6 +72,44 @@ def build_validation_patch(game: dict | None, meta: dict, slate) -> dict:
         "validation_flags": flags,
         "validation_ok": len(flags) == 0,
     }
+
+
+# The publish gate's split of the validation vocabulary: a DISQUALIFYING flag is
+# a correctness failure (wrong game, unknown player, a subject who isn't playing,
+# a game that's already over) — an angle carrying one must never reach a public
+# surface. Everything else (thin_enrichment, lineup_not_confirmed, ...) is
+# ADVISORY: real, but it downgrades confidence rather than suppressing the angle.
+_DISQUALIFYING_FLAGS = frozenset({
+    "no_matched_game",
+    "unresolved_player_id",
+    "pitcher_not_listed_starter",
+    "game_not_actionable:final",
+})
+_DISQUALIFYING_PREFIXES = ("scratched:",)
+
+
+def angle_publishable(patch: dict | None) -> tuple[bool, str | None]:
+    """The hard pre-publish verdict for one angle: ``(True, None)`` when no
+    disqualifying validation flag is present, else ``(False, flag)`` naming the
+    first correctness failure. Pure — reads only the stamped
+    ``validation_flags``; the niche applies it at the publication choke point."""
+    for flag in (patch or {}).get("validation_flags") or []:
+        f = str(flag)
+        if f in _DISQUALIFYING_FLAGS or f.startswith(_DISQUALIFYING_PREFIXES):
+            return False, f
+    return True, None
+
+
+def prop_type_offered(market_type: str | None, offered_markets) -> bool:
+    """Whether an angle's ``market_type`` maps to a prop the tracked books
+    actually list — the check that kills 'an angle for a bet nobody can place'.
+    ``offered_markets`` is the set of Odds-API market keys the books are known
+    to offer (the configured request set plus the curated known-offered list).
+    A type with no Odds-API name at all is never offered."""
+    key = ODDS_API_MARKET_KEYS.get(str(market_type or ""))
+    if not key:
+        return False
+    return key in set(offered_markets or ())
 
 
 def _enrichment_layers(meta: dict) -> list[str]:

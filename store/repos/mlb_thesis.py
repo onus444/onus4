@@ -56,6 +56,32 @@ class MLBThesisRepo:
              thesis.get("edge_vs_market"),
              1 if thesis.get("bet_recommended") else None))
 
+    def record_rejection(self, angle: dict, reason: str,
+                         date_ct: Optional[str] = None) -> None:
+        """Persist one gate-suppressed angle with its disqualifying reason.
+        Idempotent per (game_pk, player, market_type, reason) — a re-attempted
+        game never double-counts. Requires ``reason``; identity fields are
+        best-effort (a malformed card still leaves a trace)."""
+        if not reason:
+            return
+        self._db.execute(
+            "INSERT OR IGNORE INTO mlb_angle_rejections "
+            "(game_pk, player, player_id, market_type, side, reason, date_ct, "
+            "created_at) VALUES (?,?,?,?,?,?,?,?)",
+            (angle.get("game_pk"), angle.get("player"), angle.get("player_id"),
+             angle.get("market_type"), angle.get("side"), str(reason),
+             date_ct, now_iso()))
+
+    def rejection_counts(self) -> dict:
+        """``{"total", "by_reason"}`` over every gate-suppressed angle — the
+        "N angles suppressed for data-integrity" number the public track record
+        cites. Pure read."""
+        rows = self._db.query(
+            "SELECT reason, COUNT(*) AS n FROM mlb_angle_rejections "
+            "GROUP BY reason ORDER BY n DESC")
+        by_reason = {str(r["reason"]): int(r["n"]) for r in rows}
+        return {"total": sum(by_reason.values()), "by_reason": by_reason}
+
     def settle(self, thesis_id: int, outcome_won: bool,
                actual_value: Optional[float]) -> None:
         """Stamp a thesis's real outcome (1 = the lean was right). No-op if already
@@ -230,9 +256,11 @@ class MLBThesisRepo:
         return [dict(r) for r in rows]
 
     def purge_all(self) -> int:
-        """Delete every recorded thesis — the thesis-ledger half of a full MLB
-        wipe (the table is MLB-only, no niche column). Returns rows removed."""
+        """Delete every recorded thesis and gate rejection — the thesis-ledger
+        half of a full MLB wipe (both tables are MLB-only, no niche column).
+        Returns thesis rows removed."""
         n = self._db.query(
             "SELECT COUNT(*) AS c FROM mlb_thesis_ledger")[0]["c"]
         self._db.execute("DELETE FROM mlb_thesis_ledger")
+        self._db.execute("DELETE FROM mlb_angle_rejections")
         return int(n)
