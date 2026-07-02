@@ -20,6 +20,7 @@ _BATTING_KEYS = {
     "player_total_bases": ("totalBases",),
     "player_stolen_bases": ("stolenBases",),
     "player_hits_runs_rbis": ("hits", "runs", "rbi"),
+    "player_walks": ("baseOnBalls",),
 }
 
 

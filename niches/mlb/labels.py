@@ -35,6 +35,7 @@ _BET_TYPE_LABELS = {
     "player_total_bases": "Player Total Bases",
     "player_stolen_bases": "Player Stolen Bases",
     "player_hits_runs_rbis": "Player Hits+Runs+RBIs",
+    "player_walks": "Player Walks",
 }
 
 # market_type values that name a single PLAYER (not a team). Centralized so the
@@ -42,7 +43,7 @@ _BET_TYPE_LABELS = {
 # "player prop" is, and adding a prop type doesn't fan out edits.
 PLAYER_PROP_TYPES = ("player_home_run", "player_hits", "player_strikeouts",
                      "player_total_bases", "player_stolen_bases",
-                     "player_hits_runs_rbis")
+                     "player_hits_runs_rbis", "player_walks")
 
 # Of the player props, which name the PITCHER (opponent is a lineup) vs a batter
 # (opponent is a starting pitcher). The matchup layer keys opposing-side lookups
@@ -60,6 +61,7 @@ ODDS_API_MARKET_KEYS = {
     "player_total_bases": "batter_total_bases",
     "player_stolen_bases": "batter_stolen_bases",
     "player_hits_runs_rbis": "batter_hits_runs_rbis",
+    "player_walks": "batter_walks",
     "player_strikeouts": "pitcher_strikeouts",
 }
 
@@ -110,6 +112,7 @@ _PROP_STAT_NOUN = {
     "player_total_bases": "total bases",
     "player_stolen_bases": "stolen bases",
     "player_hits_runs_rbis": "hits+runs+RBIs",
+    "player_walks": "walks",
 }
 
 

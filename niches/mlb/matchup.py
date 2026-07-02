@@ -73,12 +73,15 @@ def _batter_subject_patch(meta: dict, context: dict) -> dict:
     opp_pitcher_name = meta.get("probable_pitcher_opponent")
     opp_pitcher_id = meta.get("probable_pitcher_opponent_id")
     if opp_pitcher_name or opp_pitcher_id:
-        hr9, k9 = _pitcher_hr9_k9(context, opp_pitcher_name, opp_pitcher_id,
-                                  meta.get("opponent_team_id"))
+        hr9, k9, bb9 = _pitcher_rates(context, opp_pitcher_name,
+                                      opp_pitcher_id,
+                                      meta.get("opponent_team_id"))
         if hr9 is not None:
             patch["opp_pitcher_hr9"] = hr9
         if k9 is not None:
             patch["opp_pitcher_k9"] = k9
+        if bb9 is not None:
+            patch["opp_pitcher_bb9"] = bb9
         if opp_pitcher_name:
             patch["opposing_pitcher_name"] = opp_pitcher_name
     pf = park_factor(context, meta)
@@ -117,26 +120,26 @@ def team_strikeout_rate(context, team_id) -> Optional[float]:
         return None
 
 
-def _pitcher_hr9_k9(context, name, mlb_id, team_id):
-    """``(hr9, k9)`` for the opposing starter from the id-keyed season line, or
-    ``(None, None)``. Reuses the player-knowledge resolver so a one-time name
+def _pitcher_rates(context, name, mlb_id, team_id):
+    """``(hr9, k9, bb9)`` for the opposing starter from the id-keyed season
+    line, or all-None. Reuses the player-knowledge resolver so a one-time name
     lookup is remembered."""
     api = context.get("mlb_stats_api")
     know = _knowledge(context)
     if know is None or api is None:
-        return None, None
+        return None, None, None
     resolved_id = know.resolve_id(name or "", mlb_id=mlb_id, team_id=team_id)
     if resolved_id is None:
-        return None, None
+        return None, None, None
     try:
         raw = api.get_pitcher_season_stats(resolved_id)
     except Exception as exc:  # noqa: BLE001 — optional refinement
         log.info("mlb matchup: opp pitcher stats id=%s failed: %s",
                  resolved_id, exc)
-        return None, None
+        return None, None, None
     if not isinstance(raw, dict):
-        return None, None
-    return raw.get("HR9"), raw.get("K9")
+        return None, None, None
+    return raw.get("HR9"), raw.get("K9"), raw.get("BB9")
 
 
 def park_factor(context, meta) -> Optional[float]:

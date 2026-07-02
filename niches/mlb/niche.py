@@ -41,6 +41,7 @@ from niches.mlb.models.player_hits_runs_rbis import MLBPlayerHitsRunsRBIsModel
 from niches.mlb.models.player_home_run import MLBPlayerHomeRunModel
 from niches.mlb.models.player_stolen_bases import MLBPlayerStolenBasesModel
 from niches.mlb.models.player_total_bases import MLBPlayerTotalBasesModel
+from niches.mlb.models.player_walks import MLBPlayerWalksModel
 from niches.mlb.research_tools import MLBResearchTools
 from niches.mlb.researcher_prompt import MLB_RESEARCHER_SYSTEM_PROMPT
 from niches.mlb.settlement_audit import run_settlement_audit
@@ -71,6 +72,7 @@ _TYPE_TO_MODEL = {
     "player_total_bases": "player_total_bases",
     "player_stolen_bases": "player_stolen_bases",
     "player_hits_runs_rbis": "player_hits_runs_rbis",
+    "player_walks": "player_walks",
 }
 
 # Every modeled market names a single player; game association is best-effort.
@@ -97,6 +99,7 @@ class MLBNiche(Niche):
             "player_total_bases": MLBPlayerTotalBasesModel(),
             "player_stolen_bases": MLBPlayerStolenBasesModel(),
             "player_hits_runs_rbis": MLBPlayerHitsRunsRBIsModel(),
+            "player_walks": MLBPlayerWalksModel(),
         }
         self._team_resolver: MLBTeamResolver | None = None
         self._discovery = MLBDiscovery()

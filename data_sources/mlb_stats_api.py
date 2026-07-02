@@ -231,6 +231,7 @@ def _batting_line(bat: dict) -> dict:
     return {"homeRuns": hr, "hits": hits, "totalBases": tb,
             "rbi": _to_int(bat.get("rbi")), "runs": _to_int(bat.get("runs")),
             "stolenBases": _to_int(bat.get("stolenBases")),
+            "baseOnBalls": _to_int(bat.get("baseOnBalls")),
             "strikeOuts": _to_int(bat.get("strikeOuts"))}
 
 
@@ -611,6 +612,11 @@ class MLBStatsAPISource(DataSource):
             # turns into an expected-K Poisson mean. None when innings are missing.
             k9 = round(strikeouts * 9.0 / innings, 3) \
                 if (strikeouts is not None and innings) else None
+            # Walks per 9 IP — the opposing-starter command signal the batter
+            # walks model lifts/shrinks a hitter's BB rate with.
+            walks = _to_int(stats.get("baseOnBalls"))
+            bb9 = round(walks * 9.0 / innings, 3) \
+                if (walks is not None and innings) else None
             # Games started — lets the strikeout model estimate IP-per-start
             # (workload) instead of assuming a flat league default.
             games_started = _to_int(stats.get("gamesStarted"))
@@ -623,7 +629,8 @@ class MLBStatsAPISource(DataSource):
                 "IP": _to_float(stats.get("inningsPitched")),
                 "K": strikeouts,
                 "K9": k9,
-                "BB": _to_int(stats.get("baseOnBalls")),
+                "BB": walks,
+                "BB9": bb9,
                 "HR": hr,
                 "HR9": hr9,
                 "games_started": games_started,
@@ -688,6 +695,48 @@ class MLBStatsAPISource(DataSource):
 
         return self._cached(("batter_stats", player_id, season), _produce,
                             self._stats_ttl)
+
+    def get_batter_vs_pitcher(self, batter_id: int,
+                              pitcher_id: int) -> Optional[dict]:
+        """A batter's CAREER line against one specific pitcher, at the
+        plate-appearance level: ``{PA, BB, SO, H, AB}``. None when either id is
+        missing or the pair has never met. This is the dense pair signal the
+        walks model reads (how often THIS pitcher walks THIS batter), far
+        cheaper than pitch-level Statcast logs — one hydrated people call,
+        cached long (a career pair record moves slowly)."""
+        if not batter_id or not pitcher_id or statsapi is None:
+            return None
+
+        def _produce() -> Optional[dict]:
+            try:
+                resp = statsapi.get("people", {
+                    "personIds": int(batter_id),
+                    "hydrate": (f"stats(group=[hitting],type=[vsPlayerTotal],"
+                                f"opposingPlayerId={int(pitcher_id)})")})
+            except Exception as exc:  # noqa: BLE001
+                log.info("mlb: vsPlayer %s vs %s failed: %s",
+                         batter_id, pitcher_id, exc)
+                return None
+            for person in (resp or {}).get("people") or []:
+                for block in person.get("stats") or []:
+                    for sp in block.get("splits") or []:
+                        st = sp.get("stat") or {}
+                        if not st:
+                            continue
+                        return {
+                            "batter_id": int(batter_id),
+                            "pitcher_id": int(pitcher_id),
+                            "PA": _to_int(st.get("plateAppearances")),
+                            "BB": _to_int(st.get("baseOnBalls")),
+                            "SO": _to_int(st.get("strikeOuts")),
+                            "H": _to_int(st.get("hits")),
+                            "AB": _to_int(st.get("atBats")),
+                        }
+            return None
+
+        ttl = cfg_get(self.config, "mlb_vs_pitcher_cache_seconds", 86400)
+        return self._cached(("vs_pitcher", int(batter_id), int(pitcher_id)),
+                            _produce, ttl)
 
     def get_catcher_caught_stealing(self, player_id: int,
                                     season: int | None = None

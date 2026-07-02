@@ -22,6 +22,7 @@ from niches.mlb.rolling_form import rolling_form_patch
 from niches.mlb.statcast_enrichment import statcast_patch
 from niches.mlb.stolen_base_enrichment import stolen_base_patch
 from niches.mlb.umpire_factors import umpire_patch
+from niches.mlb.walk_matchup import walk_pair_patch
 from niches.mlb.workload import workload_patch
 
 log = logging.getLogger(__name__)
@@ -58,6 +59,9 @@ def build_prop_enrichment_patch(game: dict, meta: dict, context: dict) -> dict:
     # Speed/catcher/attempt layers — a no-op for every non-SB prop type.
     m = {**meta, **patch}
     patch = _merge(patch, "stolen_base", stolen_base_patch, game, m, context)
+    # PA-level pair walk history — a no-op for every non-walks prop type.
+    m = {**meta, **patch}
+    patch = _merge(patch, "walk_pair", walk_pair_patch, m, context)
     patch = _merge(patch, "live_state", live_state_patch, game, m, context)
     return patch
 

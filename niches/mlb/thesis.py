@@ -63,6 +63,9 @@ DEFAULT_SPECS: tuple[ThesisSpec, ...] = (
                "should pile up total bases (2+)", "is capped at a single base"),
     ThesisSpec("player_stolen_bases", 0.5, "over", 0.15, 0.08, "batter",
                "is a threat to swipe a bag", "is unlikely to steal"),
+    # League ~8.2% BB/PA over ~4.2 PA → P(1+ walk) ≈ 0.30 for a typical batter.
+    ThesisSpec("player_walks", 0.5, "over", 0.30, 0.10, "batter",
+               "should draw a walk", "is unlikely to walk"),
 )
 
 
@@ -160,6 +163,7 @@ _EXPECTED_METRIC: dict[str, tuple[str, str]] = {
     "player_total_bases": ("expected_total_bases", "total bases"),
     "player_stolen_bases": ("expected_stolen_bases", "SB"),
     "player_hits_runs_rbis": ("expected_hrr", "H+R+RBI"),
+    "player_walks": ("expected_walks", "BB"),
 }
 
 

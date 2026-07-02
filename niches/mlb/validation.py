@@ -46,9 +46,9 @@ def build_validation_patch(game: dict | None, meta: dict, slate) -> dict:
     critical = {"lineup", "platoon", "rolling", "statcast"}
     if market_type in PITCHER_PROP_TYPES:
         critical = {"workload", "rolling", "statcast", "umpire"}
-    elif market_type == "player_stolen_bases":
-        # A speed prop: only lineup presence matters — contact-quality layers
-        # (platoon/rolling/statcast) don't drive stolen bases.
+    elif market_type in ("player_stolen_bases", "player_walks"):
+        # Speed / plate-discipline props: only lineup presence matters —
+        # contact-quality layers (platoon/rolling/statcast) don't drive them.
         critical = {"lineup"}
     missing = sorted(critical - set(present))
     if missing and pk:
