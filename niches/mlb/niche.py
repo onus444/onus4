@@ -366,6 +366,10 @@ class MLBNiche(Niche):
         # unplaceable prop type) never reaches the cached board / feed. This is
         # the single choke point every published surface flows through.
         cards = self._gate_cards(cards)
+        # Stamp each surviving angle with its type's structural-predictability
+        # tier so the board / feed can downweight low-predictability types.
+        from bet_priority import stamp_predictability
+        stamp_predictability(cards, ctx.get("mlb_bet_priority"))
         return classify_build(
             cards, lineups_confirmed=bool(book.lineups_confirmed),
             minutes_out=minutes_out,
@@ -456,6 +460,22 @@ class MLBNiche(Niche):
             return learn_shifts(repo.settled_sample(limit=600))
         except Exception:  # noqa: BLE001 — calibration is best-effort
             log.exception("mlb: thesis calibration failed")
+            return {}
+
+    def _bet_priority_scores(self) -> dict:
+        """Per-type predictability scores: structural priors, tilted toward the
+        realized per-type ROI + calibration once a type has settled angles.
+        Best-effort — pure structural priors when the store isn't wired, empty
+        (angles simply unstamped) on failure."""
+        from bet_priority import score_bet_types
+        repo = getattr(self.memory, "mlb_thesis", None)
+        try:
+            if repo is None:
+                return score_bet_types()
+            return score_bet_types(roi_rows=repo.type_roi(),
+                                   calibration_rows=repo.type_calibration())
+        except Exception:  # noqa: BLE001 — the tier is decoration, never fatal
+            log.exception("mlb: bet priority scoring failed")
             return {}
 
     def _injury_index(self) -> dict:
@@ -677,6 +697,10 @@ class MLBNiche(Niche):
             # against) from settled event rates, shrunk toward the v1 default.
             # Grounds back/fade direction in reality. Empty until enough settle.
             "mlb_thesis_baselines": self._thesis_baselines(),
+            # Per-bet-type structural-predictability scores (bet_priority),
+            # empirically tilted once a type has a settled track record.
+            # Computed once per scan; stamped onto every published angle.
+            "mlb_bet_priority": self._bet_priority_scores(),
             # Today's injury report (normalized name -> status), built once per
             # scan from ESPN. A player ruled OUT gets no angle; day-to-day warns.
             "mlb_injury_index": self._injury_index(),
