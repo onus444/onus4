@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 _MLB_STATE_KEYS = (
     "mlb_live_board", "mlb_game_alerts", "mlb_game_theses", "mlb_game_previews",
     "mlb_thesis_winrates", "mlb_game_signals", "mlb_repredict_queue",
-    "mlb_settlement_audit",
+    "mlb_settlement_audit", "output_feed_v1",
 )
 
 
@@ -45,10 +45,13 @@ def wipe_niche(memory, ledger, niche: str) -> dict:
 
     if niche == "mlb":
         mlb: dict = {}
+        # output_feed_angles goes too: the published rows reference the thesis
+        # ledger being purged, and a wipe means the public history restarts.
         for attr, table in (("mlb_players", "mlb_players"),
                             ("mlb_ticker_patterns", "mlb_ticker_patterns"),
                             ("mlb_matchup", "mlb_matchup_history"),
-                            ("mlb_thesis", "mlb_thesis_ledger")):
+                            ("mlb_thesis", "mlb_thesis_ledger"),
+                            ("output_feed", "output_feed_angles")):
             repo = getattr(memory, attr, None)
             if repo is not None and hasattr(repo, "purge_all"):
                 mlb[table] = repo.purge_all()

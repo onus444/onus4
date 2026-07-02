@@ -1062,6 +1062,55 @@ def _mem_033_mlb_angle_rejections(conn: sqlite3.Connection) -> None:
     """)
 
 
+@MEMORY.register(34, "output_feed_angles")
+def _mem_034_output_feed_angles(conn: sqlite3.Connection) -> None:
+    """The durable half of the ``output_feed`` publication contract — every
+    gate-passed angle the engine ever published, append-only, with a stable
+    ``angle_id`` a consumer product (Parlay Bay) can key reveal-state/billing to
+    and an honest history can be rebuilt from. ``thesis_ledger_id`` references
+    the mlb_thesis_ledger row that carries the full evidence + eventual settled
+    outcome; ``feed_version`` pins the schema the row was published under.
+    UNIQUE per (game_pk, player, market_type) mirrors the thesis ledger's
+    identity, so re-publishing a game's angles is a no-op — a published angle is
+    immutable. The engine writes; consumers only read."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS output_feed_angles (
+            angle_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            feed_version INTEGER NOT NULL,
+            game_pk INTEGER,
+            date_ct TEXT,
+            home_team TEXT,
+            away_team TEXT,
+            first_pitch TEXT,
+            player TEXT NOT NULL,
+            player_id INTEGER,
+            player_team TEXT,
+            market_type TEXT NOT NULL,
+            bet_type_label TEXT,
+            side TEXT NOT NULL,
+            line REAL,
+            threshold_mode TEXT,
+            line_label TEXT,
+            headline TEXT,
+            model_prob REAL,
+            confidence REAL,
+            confidence_tier TEXT,
+            strength TEXT,
+            predictability_tier TEXT,
+            predictability_score REAL,
+            reasons_json TEXT,
+            thesis_ledger_id INTEGER,
+            validation_gated INTEGER NOT NULL DEFAULT 1,
+            published_at TEXT NOT NULL,
+            UNIQUE (game_pk, player, market_type)
+        );
+        CREATE INDEX IF NOT EXISTS idx_output_feed_angles_date
+            ON output_feed_angles (date_ct);
+        CREATE INDEX IF NOT EXISTS idx_output_feed_angles_game
+            ON output_feed_angles (game_pk);
+    """)
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

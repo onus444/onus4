@@ -18,11 +18,11 @@ def _conn():
 def test_memory_migrations_apply_once():
     conn = _conn()
     n1 = MEMORY.ensure_schema(conn)
-    assert n1 == 33                      # all memory migrations applied
+    assert n1 == 34                      # all memory migrations applied
     n2 = MEMORY.ensure_schema(conn)
     assert n2 == 0                       # nothing re-applied on a second run
     versions = {r[0] for r in conn.execute("SELECT version FROM schema_versions")}
-    assert versions == set(range(1, 34))
+    assert versions == set(range(1, 35))
 
 
 def test_ledger_migrations_apply_once():
@@ -48,7 +48,7 @@ def test_rename_migration_converts_esports_rows():
     conn.commit()
 
     applied = MEMORY.ensure_schema(conn)
-    assert applied == 31                 # migrations 3-33 were pending
+    assert applied == 32                 # migrations 3-34 were pending
 
     dm = conn.execute("SELECT niche FROM discovered_markets "
                       "WHERE market_id='M1'").fetchone()

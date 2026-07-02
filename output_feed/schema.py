@@ -1,0 +1,104 @@
+"""The versioned shape of a published angle — output_feed contract v1.
+
+Single responsibility: turn an internal angle card (the thesis generator's
+dict) into the frozen, versioned row/record the publication contract promises.
+Pure functions, no I/O; the publisher persists what this shapes and the reader
+re-exposes it. Bump ``FEED_VERSION`` on any breaking field change so a consumer
+can pin.
+"""
+
+from __future__ import annotations
+
+import json
+
+FEED_VERSION = 1
+
+# The legal framing that must ride adjacent to every published angle, baked
+# into the contract itself so no consumer surface can forget it.
+DISCLAIMER = (
+    "Parlay Bay presents data-driven suggestions and historical statistical "
+    "analysis for entertainment. It does not give betting advice, does not "
+    "guarantee outcomes, and does not place bets on anyone's behalf.")
+
+# Confidence tier cutpoints (on the model's 0-1 confidence). Coarser than the
+# raw percentage on purpose: the public product speaks in tiers, the raw number
+# stays available beside it.
+_CONF_HIGH = 0.70
+_CONF_MEDIUM = 0.45
+
+
+def confidence_tier(confidence) -> str | None:
+    """``high`` / ``medium`` / ``low`` from a 0-1 confidence, None when the
+    angle carries no confidence at all."""
+    try:
+        c = float(confidence)
+    except (TypeError, ValueError):
+        return None
+    if c >= _CONF_HIGH:
+        return "high"
+    if c >= _CONF_MEDIUM:
+        return "medium"
+    return "low"
+
+
+def angle_row(card: dict, game: dict | None = None, *,
+              thesis_ledger_id: int | None = None,
+              date_ct: str | None = None,
+              published_at: str | None = None) -> dict:
+    """The durable v1 row for one gate-passed angle card (the shape
+    ``OutputFeedRepo.append`` persists). ``game`` is the slate game dict the
+    angle belongs to (teams + first pitch); identity fields degrade to None
+    rather than raising — the repo refuses rows missing the hard requireds."""
+    game = game or {}
+    reasons = [str(r) for r in (card.get("reasons") or []) if r]
+    return {
+        "feed_version": FEED_VERSION,
+        "game_pk": card.get("game_pk"),
+        "date_ct": date_ct,
+        "home_team": game.get("home_team"),
+        "away_team": game.get("away_team"),
+        "first_pitch": game.get("game_datetime"),
+        "player": card.get("player"),
+        "player_id": card.get("player_id"),
+        "player_team": card.get("player_team"),
+        "market_type": card.get("market_type"),
+        "bet_type_label": card.get("label") or _label(card.get("market_type")),
+        "side": card.get("side"),
+        "line": card.get("line"),
+        "threshold_mode": card.get("threshold_mode"),
+        "line_label": card.get("line_label"),
+        "headline": card.get("headline"),
+        "model_prob": card.get("model_prob"),
+        "confidence": card.get("confidence"),
+        "confidence_tier": confidence_tier(card.get("confidence")),
+        "strength": card.get("strength"),
+        "predictability_tier": card.get("predictability_tier"),
+        "predictability_score": card.get("predictability_score"),
+        "reasons_json": json.dumps(reasons) if reasons else None,
+        "thesis_ledger_id": thesis_ledger_id,
+        "validation_gated": 1,
+        "published_at": published_at,
+    }
+
+
+def angle_view(row: dict) -> dict:
+    """A stored row as the consumer-facing record: ``reasons`` back to a list,
+    ``validation_gated`` to a bool, internal linkage kept (a consumer may key
+    settled outcomes off ``thesis_ledger_id``)."""
+    out = dict(row)
+    raw = out.pop("reasons_json", None)
+    try:
+        out["reasons"] = json.loads(raw) if raw else []
+    except (TypeError, ValueError):
+        out["reasons"] = []
+    out["validation_gated"] = bool(out.get("validation_gated"))
+    return out
+
+
+def _label(market_type) -> str | None:
+    """The human bet-type label, from the niche's single source of truth."""
+    try:
+        from niches.mlb.labels import bet_type_label
+        return bet_type_label(market_type)
+    except Exception:  # noqa: BLE001 — a label must never block publication
+        return None

@@ -266,6 +266,14 @@ class MLBNiche(Niche):
                 self.memory.system.set_system_state(self._LIVE_BOARD_KEY, board)
             except Exception:  # noqa: BLE001 — board publish is best-effort
                 log.exception("mlb: failed to publish live board")
+            # Refresh the versioned output_feed snapshot (the ONLY surface a
+            # consumer product reads) from the board just assembled. Best-effort
+            # inside — a feed hiccup never touches the scan.
+            from output_feed import publish_feed_snapshot
+            publish_feed_snapshot(
+                self.memory, board=board,
+                scan_interval_seconds=cfg_get(self.config,
+                                              "scan_interval_seconds", None))
             return self._game_start_alerts(board, now)
         except Exception:  # noqa: BLE001 — notifications are best-effort
             log.exception("mlb: due_notifications failed")
@@ -592,6 +600,11 @@ class MLBNiche(Niche):
                     continue
                 if build.cards:
                     self._record_theses(build.cards)
+                    # Durably publish the gate-passed angles to the output_feed
+                    # contract (immutable angle_id per card). After
+                    # _record_theses so each row can reference its ledger id.
+                    from output_feed import publish_game_angles
+                    publish_game_angles(self.memory, g, build.cards)
                 store[str(int(pk))] = build.envelope(now)
                 changed = True
             except Exception:  # noqa: BLE001 — one game ≠ skip the rest

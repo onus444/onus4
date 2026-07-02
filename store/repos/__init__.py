@@ -22,6 +22,7 @@ from store.repos.mlb_matchup import MLBMatchupRepo
 from store.repos.mlb_players import MLBPlayerRepo
 from store.repos.mlb_thesis import MLBThesisRepo
 from store.repos.mlb_ticker_patterns import MLBTickerPatternRepo
+from store.repos.output_feed import OutputFeedRepo
 from store.repos.players import PlayerHandleRepo
 from store.repos.series import SeriesRepo
 from store.repos.startup import StartupRepo
@@ -34,7 +35,7 @@ __all__ = [
     "AIResearchCacheRepo", "ApiCreditRepo", "AuditRepo", "CalibrationRepo",
     "CapabilitiesRepo", "DataRequestsRepo", "DecisionsRepo", "LearningsRepo",
     "MemoryMaintenanceRepo", "MarketsRepo", "MLBMatchupRepo", "MLBPlayerRepo",
-    "MLBThesisRepo", "MLBTickerPatternRepo",
+    "MLBThesisRepo", "MLBTickerPatternRepo", "OutputFeedRepo",
     "PlayerHandleRepo", "SeriesRepo", "StartupRepo",
     "SuggestionsRepo", "SystemRepo", "TitledTuesdayRepo", "WebSearchRepo",
 ]

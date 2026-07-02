@@ -92,6 +92,18 @@ class MLBThesisRepo:
             (1 if outcome_won else 0, actual_value, now_iso(), int(thesis_id)))
 
     # --------------------------------------------------------------- reads
+    def ledger_id(self, game_pk, player: str,
+                  market_type: str) -> Optional[int]:
+        """The ledger row id for one recorded angle (its natural identity), or
+        None — the reference the published output_feed row carries so a public
+        angle links back to its full evidence + eventual settled outcome."""
+        if game_pk is None or not (player and market_type):
+            return None
+        rows = self._db.query(
+            "SELECT id FROM mlb_thesis_ledger WHERE game_pk=? AND player=? "
+            "AND market_type=? LIMIT 1", (int(game_pk), player, market_type))
+        return int(rows[0]["id"]) if rows else None
+
     def pending_game_pks(self, limit: int = 200) -> list[int]:
         """Distinct game_pks that still have unsettled theses — the caller decides
         which of those games are final before settling them."""
