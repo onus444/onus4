@@ -13,6 +13,7 @@ spent, or the player isn't quoted.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Optional
 
 from niches.mlb.labels import ODDS_API_MARKET_KEYS as _MARKET_KEY
@@ -23,12 +24,19 @@ log = logging.getLogger(__name__)
 
 class MLBPropConsensus:
     def __init__(self, normalizer, max_games: int = 3,
-                 markets: Optional[list] = None) -> None:
+                 markets: Optional[list] = None,
+                 window_hours: Optional[float] = None) -> None:
         self._normalizer = normalizer
         self._max_games = max(0, int(max_games))
         self._markets = markets
+        # Only spend credits on games within this many hours of first pitch (or
+        # already live) — the delivery window. None disables the filter (fetch
+        # the first ``max_games`` upcoming games regardless).
+        self._window_hours = (float(window_hours)
+                              if window_hours is not None else None)
         self._index: Optional[dict] = None   # name_key -> {market_key: record}
 
+    # ------------------------------------------------------------- module
     def for_player(self, player: str, market_type: str) -> Optional[dict]:
         """``{prob, point, books}`` consensus for a player's prop, or None."""
         if self._normalizer is None or self._max_games <= 0:
@@ -58,8 +66,10 @@ class MLBPropConsensus:
             self._index = index
             return index
         games = getattr(board, "games", []) or []
-        # Cap the number of credit-charged event fetches; the source budget is
-        # the absolute ceiling beneath this per-build cap.
+        # Concentrate spend on games in the delivery window (about to start /
+        # live), then cap the number of credit-charged event fetches; the source
+        # budget is the absolute ceiling beneath this per-build cap.
+        games = self._in_window(games)
         for g in games[:self._max_games]:
             event_id = getattr(g, "event_id", None) or getattr(g, "id", None)
             if not event_id:
@@ -77,3 +87,35 @@ class MLBPropConsensus:
                 index.setdefault(nk, {})[r.get("market_key")] = r
         self._index = index
         return index
+
+    def _in_window(self, games: list) -> list:
+        """Games within the delivery window (first pitch <= window_hours away, or
+        already started), soonest first, so credits go to games about to start —
+        not the whole day's board at once. Games with an unparseable start time
+        are kept (fail open). Returns all games unchanged when no window is set."""
+        if self._window_hours is None:
+            return games
+        now = time.time()
+        horizon = now + self._window_hours * 3600.0
+        keep: list = []
+        for g in games:
+            start = _commence_epoch(getattr(g, "commence_time", None))
+            # No parseable start → keep (don't silently drop a game we can't time).
+            if start is None or start <= horizon:
+                keep.append((start if start is not None else now, g))
+        keep.sort(key=lambda pair: pair[0])
+        return [g for _, g in keep]
+
+
+def _commence_epoch(commence_time) -> Optional[float]:
+    """Epoch seconds for an ISO-8601 commence time (``2026-07-02T23:07:00Z`` or
+    with an offset), or None when absent/unparseable. Tolerates the trailing
+    ``Z`` that ``datetime.fromisoformat`` rejects on older Pythons."""
+    if not commence_time:
+        return None
+    from datetime import datetime
+    s = str(commence_time).strip().replace("Z", "+00:00")
+    try:
+        return datetime.fromisoformat(s).timestamp()
+    except (ValueError, TypeError):
+        return None

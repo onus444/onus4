@@ -380,11 +380,15 @@ class GlobalConfig:
         # Featured markets only by default (cheap, all-games-in-one-call).
         self.the_odds_api_markets = ["h2h", "totals"]
         # Monthly credit budget — the source refuses calls once this many credits
-        # are spent in the current calendar month (free plan ceiling). Leaves a
-        # small safety margin under the real 500 so a miscount never overruns.
-        self.the_odds_api_monthly_credit_budget = 480
-        # Consensus is slow-moving relative to a scan; cache aggressively so the
-        # whole slate costs only a handful of credits per hour, not per scan.
+        # are spent in the current calendar month. Set for the $30 / 20,000-credit
+        # plan with headroom (the source stops at this ceiling and resumes next
+        # month). On the free tier drop this back to ~480.
+        self.the_odds_api_monthly_credit_budget = 19000
+        # Consensus is slow-moving relative to a scan; cache aggressively so a
+        # game's props cost credits at most once per this window, not per scan.
+        # With full prop coverage the cache is what keeps the budget safe: a
+        # 15-game slate × 7 markets refreshed hourly over each game's ~4h window
+        # ≈ 12k credits/month, comfortably under 20k.
         self.the_odds_api_cache_seconds = 3600
         # --- Player props (event-odds) ----------------------------------------
         # Player-prop odds are fetched per-event (one call per game) and are far
@@ -394,13 +398,27 @@ class GlobalConfig:
         # source degrades to no prop consensus (models stand on their own) once
         # the cap or the monthly budget is hit.
         self.the_odds_api_event_odds_enabled = True
+        # The full set of prop markets we model — on the paid plan consensus is a
+        # first-class signal on every angle, not a rare prior, so every model gets
+        # its market anchor (real edge-vs-market + staking on every card, and a
+        # non-sparse per-type ROI track record). Order matches labels
+        # ODDS_API_MARKET_KEYS. Each market adds 1 credit per game per refresh;
+        # the cache window (above) is what keeps the total in budget.
         self.the_odds_api_player_prop_markets = ["batter_home_runs",
                                                  "batter_hits",
                                                  "batter_total_bases",
+                                                 "batter_stolen_bases",
+                                                 "batter_walks",
+                                                 "batter_hits_runs_rbis",
                                                  "pitcher_strikeouts"]
         # Cap on how many distinct games per day we'll spend event-odds credits
-        # on, so the free 500/month budget comfortably survives a full season.
-        self.the_odds_api_event_odds_max_games_per_day = 3
+        # on. On the paid plan this covers a full slate (max ~15 games); the
+        # delivery-window filter below concentrates spend on games about to start.
+        self.the_odds_api_event_odds_max_games_per_day = 20
+        # Only fetch a game's prop consensus once it's within this many hours of
+        # first pitch (or already live) — the "delivery window". Keeps credits off
+        # games many hours out; later games enter the window as the day advances.
+        self.the_odds_api_event_odds_window_hours = 4.0
         # Every MLB player-prop market key the tracked books are KNOWN to list —
         # the publish gate's "is this bet actually placeable" reference. Broader
         # than the requested set above (which is credit-capped): a prop can be

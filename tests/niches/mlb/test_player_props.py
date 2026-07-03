@@ -386,3 +386,50 @@ def test_prop_consensus_resolves_total_bases():
 def test_prop_consensus_disabled_when_no_cap():
     con = MLBPropConsensus(_PropNormalizer(), max_games=0)
     assert con.for_player("Aaron Judge", "player_home_run") is None
+
+
+class _TimedNormalizer:
+    """A board whose games carry commence times, for the delivery-window filter."""
+
+    def __init__(self):
+        import time as _t
+        now = _t.time()
+        # g_soon starts in 1h (in window), g_far in 10h (out), g_live 30m ago.
+        self._games = [
+            types.SimpleNamespace(event_id="g_far",
+                                  commence_time=_iso(now + 10 * 3600)),
+            types.SimpleNamespace(event_id="g_soon",
+                                  commence_time=_iso(now + 3600)),
+            types.SimpleNamespace(event_id="g_live",
+                                  commence_time=_iso(now - 1800)),
+        ]
+        self.prop_calls = []
+
+    def get_consensus_board(self):
+        return types.SimpleNamespace(games=self._games)
+
+    def get_player_props(self, event_id, markets=None):
+        self.prop_calls.append(event_id)
+        return []
+
+
+def _iso(epoch):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_delivery_window_filters_and_orders_by_start():
+    norm = _TimedNormalizer()
+    con = MLBPropConsensus(norm, max_games=20, window_hours=4.0)
+    con.for_player("Nobody", "player_home_run")   # triggers the index build
+    # The 10h-out game is skipped; the two in-window games are fetched, soonest
+    # (already-live) first — so credits go to games about to start / underway.
+    assert norm.prop_calls == ["g_live", "g_soon"]
+
+
+def test_no_window_keeps_all_games():
+    norm = _TimedNormalizer()
+    con = MLBPropConsensus(norm, max_games=20)   # window_hours=None
+    con.for_player("Nobody", "player_home_run")
+    assert set(norm.prop_calls) == {"g_far", "g_soon", "g_live"}

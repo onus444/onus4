@@ -741,7 +741,9 @@ class MLBNiche(Niche):
             max_games=cfg_get(
                 self.config, "the_odds_api_event_odds_max_games_per_day", 3),
             markets=cfg_get(self.config, "the_odds_api_player_prop_markets",
-                            None))
+                            None),
+            window_hours=cfg_get(
+                self.config, "the_odds_api_event_odds_window_hours", None))
 
     # --------------------------------------------------- one-time data builds
     def bootstrap_unfollow_kalshi_in_thesis_mode(self) -> dict:
