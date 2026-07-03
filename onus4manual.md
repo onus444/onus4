@@ -6,9 +6,9 @@ how to run the system
 
 
 
-1\. 
+1\.
 
-open two windows of 'Windows PowerShell' 
+open two windows of 'Windows PowerShell'
 
 
 
@@ -38,17 +38,37 @@ open two windows of 'Windows PowerShell'
 
 go here in any browser to see dashboard
 
-**http://127.0.0.1:8080/mlb/live** 
+**http://127.0.0.1:8080/mlb/live**
 
 
 
 **make sure tailscale is connected**
 
+\-----------------------------------------------------
+
+cd C:\\Users\\ayepl\\Documents\\parlay-bay
+
+
+
+npm run dev
+
+
+
+http://localhost:3000/
 
 
 
 
 
+git checkout main
+
+git pull origin main
+
+git log --oneline -3
+
+
+
+\--------------------------------------------------------------
 
 python cli.py wipe-niche --niche mlb --yes
 
@@ -79,16 +99,4 @@ git fetch origin
 git merge origin/claude/branch-name
 
 git push origin main
-
-
-
-
-
-
-
-
-
-
-
-
 
