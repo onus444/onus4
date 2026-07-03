@@ -257,3 +257,43 @@ def test_no_thesis_when_models_missing():
         assert generate_theses(gb, {}, ctx) == []
     finally:
         mem.close()
+
+
+# ------------------------------------------------- market-aware strength (WS-C2)
+from niches.mlb.thesis import market_verdict, recommendation_tier
+
+
+def test_recommendation_tier_demotes_negative_ev_leans():
+    # No market price → model conviction governs.
+    assert recommendation_tier(True, {}) == "strong"
+    assert recommendation_tier(False, {}) == "lean"
+    # Priced and +EV (bet_recommended) → strong.
+    assert recommendation_tier(
+        True, {"market_prob": 0.55, "edge_vs_market": 0.06,
+               "bet_recommended": True}) == "strong"
+    # Priced but -EV (the player_hits/YES leak): a model-strong lean the market
+    # fades is demoted to a lean, never featured as strong.
+    assert recommendation_tier(
+        True, {"market_prob": 0.70, "edge_vs_market": -0.12,
+               "bet_recommended": False}) == "lean"
+    # A model-weak angle is always a lean regardless of the market.
+    assert recommendation_tier(
+        False, {"market_prob": 0.40, "bet_recommended": True}) == "lean"
+
+
+def test_market_verdict_reads_the_edge_sign():
+    assert market_verdict({}) is None
+    assert market_verdict({"market_prob": 0.5, "edge_vs_market": 0.03}) == "+EV"
+    assert market_verdict({"market_prob": 0.5, "edge_vs_market": -0.03}) == "-EV"
+    assert market_verdict({"market_prob": 0.5, "edge_vs_market": 0.0}) == "fair"
+
+
+def test_to_dict_applies_the_market_gate():
+    t = _find(_theses(), "player_strikeouts", "Ace Kelvin")
+    # Force a convincing model but a -EV market read; the card must show a lean.
+    t.convincing = True
+    t.evidence.update({"market_prob": 0.72, "edge_vs_market": -0.10,
+                       "bet_recommended": False})
+    d = t.to_dict()
+    assert d["strength"] == "lean"
+    assert d["market_verdict"] == "-EV"

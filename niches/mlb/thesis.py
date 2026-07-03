@@ -124,7 +124,12 @@ class Thesis:
         # from the one canonical formatter, so what the operator sees is always the
         # line the model actually evaluated.
         d["line_label"] = prop_line_label(self.line, self.threshold_mode, stat)
-        d["strength"] = "strong" if self.convincing else "lean"
+        # Market-aware strength: a model-convincing lean is only featured as
+        # "strong" when the market either isn't priced or AGREES it's +EV. A
+        # model-strong but market-negative lean (the player_hits/YES ROI leak) is
+        # demoted to "lean" — never presented as a strong play the market fades.
+        d["strength"] = recommendation_tier(self.convincing, self.evidence)
+        d["market_verdict"] = market_verdict(self.evidence)
         d["confidence_pct"] = round(self.confidence * 100)
         # 'bats 3rd' when the lineup's posted — only meaningful for batter props.
         d["batting_order_display"] = _batting_slot_label(self.batting_order_slot)
@@ -165,6 +170,41 @@ _EXPECTED_METRIC: dict[str, tuple[str, str]] = {
     "player_hits_runs_rbis": ("expected_hrr", "H+R+RBI"),
     "player_walks": ("expected_walks", "BB"),
 }
+
+
+def recommendation_tier(convincing: bool, evidence: dict) -> str:
+    """The market-aware presentation tier for an angle: ``"strong"`` or
+    ``"lean"``.
+
+    A model that isn't convincing is always a lean. A convincing model is
+    ``strong`` only when the market agrees — i.e. there is no market price to
+    check (``strong`` on model conviction alone), OR a price exists and the angle
+    cleared the +EV bar (``bet_recommended``). A convincing model the market
+    prices as ``-EV`` is demoted to a lean, so a fundamentally unprofitable lean
+    is never surfaced as a strong play. Pure — reads only the staking stamp."""
+    if not convincing:
+        return "lean"
+    ev = evidence or {}
+    if ev.get("market_prob") is None:
+        return "strong"
+    return "strong" if ev.get("bet_recommended") else "lean"
+
+
+def market_verdict(evidence: dict) -> str | None:
+    """A one-word read of how the angle prices against the market: ``"+EV"`` /
+    ``"-EV"`` / ``"fair"`` when a line exists, else None. Lets a surface explain
+    WHY a model-strong lean was shown as a lean (the market fades it)."""
+    ev = evidence or {}
+    if ev.get("market_prob") is None:
+        return None
+    edge = ev.get("edge_vs_market")
+    if edge is None:
+        return None
+    if edge > 0.0:
+        return "+EV"
+    if edge < 0.0:
+        return "-EV"
+    return "fair"
 
 
 def _batting_slot_label(slot) -> str | None:
