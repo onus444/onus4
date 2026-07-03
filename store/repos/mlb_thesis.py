@@ -43,8 +43,9 @@ class MLBThesisRepo:
             "(game_pk, player, player_id, market_type, line, threshold_mode, "
             "side, model_prob, baseline, conviction, date_ct, created_at, "
             "edge, confidence, opposing_pitcher, kalshi_market_id, evidence_json, "
-            "features_json, market_prob, edge_vs_market, bet_recommended) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "features_json, market_prob, edge_vs_market, bet_recommended, "
+            "expected_value, expected_stat) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (thesis.get("game_pk"), thesis.get("player"), thesis.get("player_id"),
              thesis.get("market_type"), thesis.get("line"),
              thesis.get("threshold_mode"), thesis.get("side"),
@@ -54,7 +55,10 @@ class MLBThesisRepo:
              thesis.get("opposing_pitcher"), thesis.get("kalshi_market_id"),
              evidence_json, features_json, thesis.get("market_prob"),
              thesis.get("edge_vs_market"),
-             1 if thesis.get("bet_recommended") else None))
+             1 if thesis.get("bet_recommended") else None,
+             # The projection the card displayed ('expects 5.3 TB') — the other
+             # half of the accuracy receipt once actual_value settles.
+             thesis.get("expected_value"), thesis.get("expected_stat")))
 
     def record_rejection(self, angle: dict, reason: str,
                          date_ct: Optional[str] = None) -> None:
@@ -202,6 +206,38 @@ class MLBThesisRepo:
         ret = sum((1.0 / float(r["market_prob"]) - 1.0)
                   if int(r["outcome"]) == 1 else -1.0 for r in rows)
         return {"bets": len(rows), "roi": round(ret / len(rows), 4)}
+
+    def type_projection_accuracy(self, min_games: int = 1) -> list[dict]:
+        """Per-market_type POINT-ESTIMATE accuracy over settled angles that
+        carried a projection: mean signed error (``bias`` — positive means the
+        projections run HIGH) and mean absolute error (``mae`` — how far off a
+        typical projection lands). The receipts' aggregate ('TB projections run
+        ~1.5 high') and the memory signal a future de-bias reads. Distinct from
+        ``type_calibration``, which grades the PROBABILITY, not the projected
+        count. Pure read + arithmetic."""
+        rows = self._db.query(
+            "SELECT market_type, expected_value, actual_value "
+            "FROM mlb_thesis_ledger WHERE outcome IS NOT NULL "
+            "AND expected_value IS NOT NULL AND actual_value IS NOT NULL")
+        buckets: dict[str, dict] = {}
+        for r in rows:
+            b = buckets.setdefault(r["market_type"],
+                                   {"n": 0, "err": 0.0, "abs": 0.0})
+            err = float(r["expected_value"]) - float(r["actual_value"])
+            b["n"] += 1
+            b["err"] += err
+            b["abs"] += abs(err)
+        out = []
+        for mtype, b in buckets.items():
+            if b["n"] < min_games:
+                continue
+            out.append({
+                "market_type": mtype, "games": b["n"],
+                "bias": round(b["err"] / b["n"], 3),
+                "mae": round(b["abs"] / b["n"], 3),
+            })
+        out.sort(key=lambda d: d["games"], reverse=True)
+        return out
 
     def type_calibration(self, min_games: int = 1) -> list[dict]:
         """Per-market_type calibration: the model's average probability of the

@@ -1124,6 +1124,22 @@ def _mem_035_output_feed_market_verdict(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE output_feed_angles ADD COLUMN market_verdict TEXT")
 
 
+@MEMORY.register(36, "mlb_thesis_projection")
+def _mem_036_mlb_thesis_projection(conn: sqlite3.Connection) -> None:
+    """First-class projection columns on the angle ledger — the 'receipts'
+    substrate. Every angle already computes its expected metric (e.g. 5.3 total
+    bases) for the card; persisting it as ``expected_value``/``expected_stat``
+    makes 'projected 5.3, got 3' a clean SQL read (receipts, per-type projection
+    bias/accuracy) instead of a JSON parse of evidence. Additive + PRAGMA-guarded;
+    old rows simply have NULLs and receipts degrade to line-only wording."""
+    existing = {row[1] for row in
+                conn.execute("PRAGMA table_info(mlb_thesis_ledger)").fetchall()}
+    if "expected_value" not in existing:
+        conn.execute("ALTER TABLE mlb_thesis_ledger ADD COLUMN expected_value REAL")
+    if "expected_stat" not in existing:
+        conn.execute("ALTER TABLE mlb_thesis_ledger ADD COLUMN expected_stat TEXT")
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================
