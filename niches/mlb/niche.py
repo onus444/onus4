@@ -242,6 +242,7 @@ class MLBNiche(Niche):
     _THESIS_ROI_KEY = "mlb_thesis_roi"            # settled per-type realized ROI
     _THESIS_CALIBRATION_KEY = "mlb_thesis_calibration"  # model P vs realized
     _GAME_PREVIEWS_KEY = "mlb_game_previews"    # light early reads, keyed by pk
+    _ANGLE_METRICS_KEY = "mlb_angle_metrics"    # per-scan angle throughput
 
     def due_notifications(self, now: float) -> list[dict]:
         """Once per scan: (1) publish today's live board (games + identified
@@ -277,6 +278,12 @@ class MLBNiche(Niche):
                 self.memory.system.set_system_state(self._LIVE_BOARD_KEY, board)
             except Exception:  # noqa: BLE001 — board publish is best-effort
                 log.exception("mlb: failed to publish live board")
+            # Publish per-scan angle throughput so an empty/degraded cycle is
+            # visible (an angle-mode niche makes angles, not predictions — so
+            # 'N angles across M in-window games' is its health number, not the
+            # meaningless 'zero predictions'). Before the feed snapshot so it can
+            # ride along.
+            self._publish_angle_metrics(slate, now)
             # Refresh the versioned output_feed snapshot (the ONLY surface a
             # consumer product reads) from the board just assembled. Best-effort
             # inside — a feed hiccup never touches the scan.
@@ -480,6 +487,43 @@ class MLBNiche(Niche):
         except Exception:  # noqa: BLE001 — calibration is best-effort
             log.exception("mlb: thesis calibration failed")
             return {}
+
+    def _publish_angle_metrics(self, slate, now: float) -> None:
+        """Snapshot per-scan angle throughput to system_state for the dashboard +
+        feed. Best-effort — an observability write never affects the scan."""
+        try:
+            from niches.mlb.angle_metrics import compute_angle_metrics
+            from niches.mlb.game_schedule import in_delivery_window
+            from niches.mlb.slate import FINAL
+            from core.timefmt import now_utc, to_central
+            lead_min = cfg_get(self.config, "mlb_game_alert_lead_minutes", 60)
+            in_window = 0
+            for g in (slate.games() if slate else []):
+                try:
+                    if slate.game_state(g) == FINAL:
+                        continue
+                    if in_delivery_window(g.get("game_datetime"), now, lead_min):
+                        in_window += 1
+                except Exception:  # noqa: BLE001 — one game ≠ skip the count
+                    continue
+            raw = self.memory.system.get_system_state(self._GAME_THESES_KEY)
+            store = dict(raw) if isinstance(raw, dict) else {}
+            repo = getattr(self.memory, "mlb_thesis", None)
+            feed = getattr(self.memory, "output_feed", None)
+            date_ct = to_central(now_utc()).date().isoformat()
+            metrics = compute_angle_metrics(
+                store, games_in_window=in_window,
+                published_today=(len(feed.angles_for_date(date_ct))
+                                 if feed else 0),
+                rejection_counts=(repo.rejection_counts() if repo else {}),
+                recent_angles=(repo.recent_angles(limit=200) if repo else []),
+                updated_at=now)
+            if metrics.get("empty_cycle"):
+                log.warning("mlb: empty angle cycle — %d in-window games, 0 "
+                            "angles built", in_window)
+            self.memory.system.set_system_state(self._ANGLE_METRICS_KEY, metrics)
+        except Exception:  # noqa: BLE001 — metrics are best-effort
+            log.exception("mlb: publish_angle_metrics failed")
 
     def _warm_statcast_once(self, ctx: dict) -> None:
         """Pre-fetch the shared Statcast leaderboards on the first scan of a

@@ -159,3 +159,17 @@ def test_snapshot_publishes_to_the_versioned_key():
 
 def test_snapshot_never_raises_without_memory():
     publish_feed_snapshot(None)          # must be a silent no-op
+
+
+def test_feed_surfaces_angle_throughput():
+    mem = MarketMemory(":memory:")
+    try:
+        mem.system.set_system_state("mlb_angle_metrics", {
+            "games_in_window": 6, "angles_published_today": 11,
+            "empty_cycle": False, "angles_suppressed_total": 2})
+        feed = build_feed(mem, board={})
+        assert feed["throughput"]["games_in_window"] == 6
+        assert feed["throughput"]["angles_published_today"] == 11
+        assert feed["throughput"]["empty_cycle"] is False
+    finally:
+        mem.close()

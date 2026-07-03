@@ -33,6 +33,7 @@ def build_feed(memory, board: dict | None = None,
         "date_ct": date_ct,
         "disclaimer": DISCLAIMER,
         "scan": _scan_block(board, scan_interval_seconds),
+        "throughput": _throughput(memory),
         "games": [_free_game_view(g) for g in (board or {}).get("games") or []],
         "angles": _published_angles(memory, date_ct),
         "track_record": _track_record(memory),
@@ -60,6 +61,18 @@ def _scan_block(board: dict | None, scan_interval_seconds) -> dict:
         "last_scan_at": (board or {}).get("as_of"),
         "scan_interval_seconds": scan_interval_seconds,
     }
+
+
+def _throughput(memory) -> dict:
+    """The per-scan angle-throughput summary (games in window, angles built
+    today, gate suppressions, the empty-cycle flag) — the free-tier 'how much
+    have we analyzed today' signal and the operator's health check. Empty when
+    the niche hasn't published metrics yet."""
+    try:
+        raw = memory.system.get_system_state("mlb_angle_metrics") or {}
+    except Exception:  # noqa: BLE001
+        return {}
+    return raw if isinstance(raw, dict) else {}
 
 
 def _free_game_view(game: dict) -> dict:
