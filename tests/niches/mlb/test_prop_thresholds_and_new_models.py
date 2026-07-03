@@ -10,7 +10,7 @@ from niches.mlb.models.pitcher_strikeouts import MLBPitcherStrikeoutsModel
 from niches.mlb.models.player_hits_runs_rbis import MLBPlayerHitsRunsRBIsModel
 from niches.mlb.models.player_total_bases import MLBPlayerTotalBasesModel
 from niches.mlb.models.poisson import (poisson_at_least, poisson_over,
-                                       prob_for_threshold)
+                                       prob_for_threshold, tail_family)
 from store.market_memory import MarketMemory
 
 
@@ -20,6 +20,28 @@ def test_poisson_at_least_matches_one_minus_exp():
     # P(X >= 1) for the HR yes/no event must equal 1 - e^-lambda exactly.
     assert poisson_at_least(lam, 1) == pytest.approx(1 - math.exp(-lam))
     assert poisson_at_least(lam, 0) == 1.0
+
+
+def test_tail_family_is_monotone_and_distinct():
+    # The bug this guards: for lambda=1.43, P(>=5)=0.030 and P(>=6)=0.008 — nested
+    # lines read off ONE distribution must stay strictly ordered, not collapse to
+    # an identical floored value.
+    fam = tail_family(1.43, [5, 6, 7], mode="at_least")
+    assert fam[5] > fam[6] > fam[7] > 0.0
+    assert fam[5] == pytest.approx(prob_for_threshold(1.43, 5, "at_least"))
+    # Even a fatter mean stays monotone across the whole family.
+    fam2 = tail_family(6.0, [1, 2, 5, 9], mode="at_least")
+    vals = [fam2[t] for t in (1, 2, 5, 9)]
+    assert vals == sorted(vals, reverse=True)
+
+
+def test_total_bases_floor_keeps_nested_tails_distinct():
+    # The TB model floor must not collapse a genuine 6+ tail into the 5+ tail.
+    from niches.mlb.models.player_total_bases import _PROB_FLOOR
+    p5 = max(_PROB_FLOOR, prob_for_threshold(1.43, 5, "at_least"))
+    p6 = max(_PROB_FLOOR, prob_for_threshold(1.43, 6, "at_least"))
+    assert p6 < p5                        # distinct, not both floored to 0.03
+    assert _PROB_FLOOR < 0.03
 
 
 def test_at_least_is_one_higher_than_over():

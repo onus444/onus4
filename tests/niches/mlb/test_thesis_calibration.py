@@ -55,3 +55,14 @@ def test_no_side_inversion_bug():
     shifts = learn_shifts(_rows("player_home_run", 80, 0.10, 0.30, side="NO"))
     # Priced 10% but event happened 30% → positive shift.
     assert shifts.get("player_home_run", 0) > 0
+
+
+def test_total_bases_cap_is_wider_than_the_default():
+    # The real finding: TB ran ~+18% over-confident, more than the 0.10 default
+    # cap could correct. The per-type cap lets the holdout-validated shift close it
+    # while home runs stay capped at the conservative 0.10 default.
+    tb = learn_shifts(_rows("player_total_bases", 120, 0.44, 0.26))
+    hr = learn_shifts(_rows("player_home_run", 120, 0.44, 0.26))
+    assert tb["player_total_bases"] < -0.10          # exceeds the default cap
+    assert tb["player_total_bases"] >= -0.22         # but bounded by the TB cap
+    assert hr["player_home_run"] == -0.10            # HR still clamped at default

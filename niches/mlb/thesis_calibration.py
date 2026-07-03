@@ -18,10 +18,21 @@ from niches.mlb.thesis_outcomes import event_occurred
 
 # Below this many settled angles for a type, learn nothing (too noisy to trust).
 _MIN_SAMPLE = 40
-# The most a learned correction may move a probability (clamped both here and in
-# apply_shift). A calibration nudge, never a takeover of the model.
+# The most a learned correction may move a probability. A calibration nudge, never
+# a takeover of the model — and every shift is holdout-validated before it applies.
 _MAX_SHIFT = 0.10
+# Structurally-biased types whose PROVEN, holdout-validated calibration gap exceeds
+# the default cap earn a wider correction. Total bases forced this: a Poisson tail
+# under-models a stat one swing can move by 4, so it ran ~+18% over-confident over
+# 150+ settled angles — more than a 0.10 clamp could ever claw back. The holdout
+# Brier gate (below) is what keeps a wider cap safe: a larger shift still only
+# applies when it demonstrably improves out-of-sample calibration.
+_MAX_SHIFT_BY_TYPE = {"player_total_bases": 0.22}
 _PROB_FLOOR, _PROB_CEIL = 0.03, 0.97
+
+
+def _max_shift_for(market_type: str, default: float = _MAX_SHIFT) -> float:
+    return _MAX_SHIFT_BY_TYPE.get(market_type, default)
 
 
 def _clamp(p: float) -> float:
@@ -54,10 +65,12 @@ def learn_shifts(settled: list[dict], *, min_sample: int = _MIN_SAMPLE,
         train, test = rows[:mid], rows[mid:]
         if not train or not test:
             continue
-        # The mean calibration gap on TRAIN (realized − predicted), clamped.
+        # The mean calibration gap on TRAIN (realized − predicted), clamped to the
+        # per-type cap (wider for structurally-biased types like total bases).
+        cap = _max_shift_for(mtype, max_shift)
         gap = (sum(e for _, e in train) / len(train)
                - sum(p for p, _ in train) / len(train))
-        shift = max(-max_shift, min(max_shift, gap))
+        shift = max(-cap, min(cap, gap))
         if abs(shift) < 0.01:
             continue
         # Apply only if it helps on the held-out half.

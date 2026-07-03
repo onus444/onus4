@@ -40,6 +40,22 @@ def poisson_at_least(lam: float, n: int) -> float:
     return poisson_over(lam, int(n) - 1)
 
 
+def tail_family(lam: float, thresholds, mode: str = "at_least") -> dict:
+    """``{threshold: P(threshold)}`` for a family of nested lines read off the
+    SAME Poisson(lam), guaranteed monotonically non-increasing as the line rises
+    (P(>=6) <= P(>=5)). One distribution, computed once — so nested markets on a
+    player/game (5+, 6+ total bases) can never disagree. Callers that price each
+    threshold as a separate market should read from this instead of clamping each
+    tail independently (which can collapse distinct small tails to one value)."""
+    out: dict = {}
+    prev = 1.0
+    for t in sorted(thresholds, key=float):
+        p = min(prev, prob_for_threshold(lam, float(t), mode))
+        out[t] = p
+        prev = p
+    return out
+
+
 def prob_for_threshold(lam: float, threshold: float,
                        mode: str = "over") -> float:
     """YES probability for a count prop, honoring how the market is quoted.
