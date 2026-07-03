@@ -727,10 +727,39 @@ class MLBNiche(Niche):
                 return 0
             n = settle_due_theses(self.memory, slate, ctx)
             self._publish_thesis_winrates()
+            # Grade + publish receipts for any published angle whose ledger row
+            # has settled (idempotent join — runs every pass, not just when this
+            # scan settled something, so a lagging publish still catches up).
+            self._publish_receipts()
             return n
         except Exception:  # noqa: BLE001 — settlement is best-effort
             log.exception("mlb: settle_due_theses failed")
             return 0
+
+    def _publish_receipts(self) -> None:
+        """Grade every settled-but-unreceipted published angle (the accuracy
+        module owns the baseball wording; output_feed owns persistence) and
+        append the receipts to the contract. Idempotent per angle_id;
+        best-effort — a receipt failure never blocks settlement."""
+        repo = getattr(self.memory, "output_feed", None) if self.memory else None
+        if repo is None:
+            return
+        try:
+            from niches.mlb.accuracy import build_receipt
+            from output_feed import publish_results
+            receipts = []
+            for row in repo.pending_results(limit=300):
+                rec = build_receipt(row)
+                if rec is None:
+                    continue
+                receipts.append({**rec, "angle_id": row.get("angle_id"),
+                                 "thesis_ledger_id": row.get("thesis_ledger_id"),
+                                 "settled_at": row.get("settled_at")})
+            if receipts:
+                n = publish_results(self.memory, receipts)
+                log.info("mlb: published %d angle receipt(s)", n)
+        except Exception:  # noqa: BLE001 — receipts are best-effort
+            log.exception("mlb: publish_receipts failed")
 
     def _publish_thesis_winrates(self) -> None:
         """Snapshot the settled per-type ROI + calibration to system_state for the

@@ -26,6 +26,14 @@ COLUMNS = (
     "reasons_json", "thesis_ledger_id", "validation_gated", "published_at",
 )
 
+# The insertable receipt columns (see output_feed.schema.result_row).
+RESULT_COLUMNS = (
+    "angle_id", "thesis_ledger_id", "game_pk", "date_ct", "player",
+    "market_type", "side", "line", "line_label", "projected", "projected_stat",
+    "actual", "call_hit", "event_hit", "projection_error", "cleared_by",
+    "note", "model_prob", "confidence", "settled_at", "published_at",
+)
+
 
 class OutputFeedRepo:
     def __init__(self, db) -> None:
@@ -82,9 +90,66 @@ class OutputFeedRepo:
         return int(self._db.query(
             "SELECT COUNT(*) AS c FROM output_feed_angles")[0]["c"])
 
+    # ------------------------------------------------------------ receipts
+    def append_result(self, row: dict) -> None:
+        """Persist one settled receipt. Idempotent per angle_id (a published
+        angle has exactly one immutable result). Requires ``angle_id`` and
+        ``published_at``."""
+        if not row.get("angle_id") or not row.get("published_at"):
+            return
+        cols = ", ".join(RESULT_COLUMNS)
+        marks = ",".join("?" * len(RESULT_COLUMNS))
+        self._db.execute(
+            f"INSERT OR IGNORE INTO output_feed_results ({cols}) "
+            f"VALUES ({marks})",
+            tuple(row.get(c) for c in RESULT_COLUMNS))
+
+    def results_for_game(self, game_pk) -> list[dict]:
+        """Every settled receipt for one game, publication order. Pure read."""
+        if game_pk is None:
+            return []
+        rows = self._db.query(
+            "SELECT * FROM output_feed_results WHERE game_pk=? "
+            "ORDER BY result_id", (int(game_pk),))
+        return [dict(r) for r in rows]
+
+    def recent_results(self, limit: int = 150) -> list[dict]:
+        """Most recently settled receipts, newest first — the feed's rolling
+        'receipts' block. Pure read."""
+        rows = self._db.query(
+            "SELECT * FROM output_feed_results ORDER BY result_id DESC LIMIT ?",
+            (int(max(1, limit)),))
+        return [dict(r) for r in rows]
+
+    def result_count(self) -> int:
+        return int(self._db.query(
+            "SELECT COUNT(*) AS c FROM output_feed_results")[0]["c"])
+
+    def pending_results(self, limit: int = 300) -> list[dict]:
+        """Published angles whose ledger row has SETTLED but that have no
+        receipt yet — the join that decides what the receipt publisher still
+        owes the feed. Carries everything the receipt builder needs (the ledger
+        grading fields + the angle's stable id). Idempotent by construction:
+        once a receipt row exists the angle drops out. Pure read."""
+        rows = self._db.query(
+            "SELECT a.angle_id AS angle_id, "
+            "       a.thesis_ledger_id AS thesis_ledger_id, "
+            "       t.game_pk, t.date_ct, t.player, t.market_type, t.side, "
+            "       t.line, t.threshold_mode, t.model_prob, t.confidence, "
+            "       t.expected_value, t.expected_stat, t.outcome, "
+            "       t.actual_value, t.settled_at "
+            "FROM output_feed_angles a "
+            "JOIN mlb_thesis_ledger t ON t.id = a.thesis_ledger_id "
+            "LEFT JOIN output_feed_results r ON r.angle_id = a.angle_id "
+            "WHERE t.outcome IS NOT NULL AND r.result_id IS NULL "
+            "ORDER BY t.settled_at, a.angle_id LIMIT ?",
+            (int(max(1, limit)),))
+        return [dict(r) for r in rows]
+
     def purge_all(self) -> int:
-        """Delete every published angle — the feed half of a full MLB wipe.
-        Returns rows removed."""
+        """Delete every published angle and receipt — the feed half of a full
+        MLB wipe. Returns angle rows removed."""
         n = self.count()
         self._db.execute("DELETE FROM output_feed_angles")
+        self._db.execute("DELETE FROM output_feed_results")
         return n

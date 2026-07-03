@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 
 from output_feed.reader import build_feed
-from output_feed.schema import angle_row
+from output_feed.schema import angle_row, result_row
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +47,34 @@ def publish_game_angles(memory, game: dict, cards: list[dict]) -> int:
         except Exception:  # noqa: BLE001 — one bad card ≠ skip the rest
             log.exception("output_feed: angle append failed for %s",
                           card.get("player"))
+    return n
+
+
+def publish_results(memory, receipts: list[dict]) -> int:
+    """Durably append settled receipts to the contract. Each receipt dict is
+    the niche's accuracy receipt plus its ``angle_id`` (and optionally
+    ``thesis_ledger_id`` / ``settled_at``). Idempotent per angle_id — a receipt
+    is immutable, published once. Returns rows processed. Never raises."""
+    repo = getattr(memory, "output_feed", None) if memory else None
+    if repo is None or not receipts:
+        return 0
+    from core.timefmt import now_utc
+    published_at = now_utc().isoformat()
+    n = 0
+    for rec in receipts:
+        try:
+            angle_id = rec.get("angle_id")
+            if not angle_id:
+                continue
+            repo.append_result(result_row(
+                rec, angle_id=int(angle_id),
+                thesis_ledger_id=rec.get("thesis_ledger_id"),
+                settled_at=rec.get("settled_at"),
+                published_at=published_at))
+            n += 1
+        except Exception:  # noqa: BLE001 — one bad receipt ≠ skip the rest
+            log.exception("output_feed: result append failed for angle %s",
+                          rec.get("angle_id"))
     return n
 
 

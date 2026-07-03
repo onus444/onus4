@@ -9,13 +9,13 @@ there is no write path from a consumer. See README.md for the v1 contract.
 
 from output_feed.schema import DISCLAIMER, FEED_VERSION
 from output_feed.publisher import (FEED_STATE_KEY, publish_feed_snapshot,
-                                   publish_game_angles)
+                                   publish_game_angles, publish_results)
 from output_feed.reader import build_feed
 from output_feed.store import FeedReadStore
 
 __all__ = ["DISCLAIMER", "FEED_VERSION", "FEED_STATE_KEY", "build_feed",
-           "publish_feed_snapshot", "publish_game_angles", "FeedReadStore",
-           "create_app"]
+           "publish_feed_snapshot", "publish_game_angles", "publish_results",
+           "FeedReadStore", "create_app"]
 
 
 def create_app(memory_db_path: str):

@@ -21,6 +21,7 @@ engine DB **read-only** — there is no write path. Endpoints:
 |---|---|
 | `GET /feed` | The current `output_feed_v1` document (below). |
 | `GET /games/{game_pk}/angles` | One game's published angles — the token-unlock unit: `{ "game_pk", "disclaimer", "angles": [Angle, …] }`. 404 when the game has no published angles. |
+| `GET /games/{game_pk}/results` | One game's settled RECEIPTS (accuracy grading): `{ "game_pk", "disclaimer", "results": [Result, …] }`. An empty list is meaningful (game not settled yet) — always 200. |
 | `GET /health` | `{ "ok", "feed_version", "generated_at", "n_games" }` — liveness + freshness. |
 
 The consumer's backend fetches these server-side, caches them, and overlays its
@@ -46,10 +47,16 @@ See `feed.example.json` for a full realistic instance. Shape:
   },
   "games": [ Game, … ],               // FREE tier
   "angles": [ Angle, … ],             // PAID tier (gate by entitlement per game_pk)
+  "results": [ Result, … ],           // FREE tier — rolling settled receipts,
+                                      // newest first (capped ~150)
   "track_record": {                   // FREE tier — the trust hook
     "winrates":    [ {market_type, side, games, wins, win_rate}, … ],
     "roi":         [ {market_type, side, bets, wins, win_rate, roi}, … ],
     "calibration": [ {market_type, games, predicted, actual, gap}, … ],
+    "projection_accuracy": [          // point-estimate accuracy per type:
+      {market_type, games,            //   bias > 0 = projections run HIGH,
+       bias, mae}, …                  //   mae = typical miss distance
+    ],
     "suppressed":  { total, by_reason: {reason: n} }
   },
   "bet_type_predictability": [        // what the product leads with
@@ -65,10 +72,33 @@ See `feed.example.json` for a full realistic instance. Shape:
   "home_pitcher", "away_pitcher",
   "intel": ["plain-language what-we-gathered bullets"],
   "n_angles",                         // the TEASE — count only, never the angles
-  "angles_status", "angles_reason" }  // ready / empty ("why not") verdicts
+  "angles_status", "angles_reason",   // ready / empty ("why not") verdicts
+  "purchasable",                      // true = ready angles to sell RIGHT NOW —
+                                      //   render the unlock button off this one bool
+  "results_available" }               // true = settled receipts exist for this game
 ```
 A game never contains the angles themselves or any internal prop rows — only the
 count. The angles come from `GET /games/{game_pk}/angles` after a token unlock.
+
+### Result (the receipt — free tier; the trust mechanism)
+Accuracy framing, not win/loss bragging: what we projected, the safe line we
+called, what actually happened, and how far off the point estimate was.
+```
+{ "result_id", "angle_id",            // joins 1:1 to the published Angle
+  "thesis_ledger_id", "game_pk", "date_ct", "player",
+  "market_type", "side", "line", "line_label",
+  "projected", "projected_stat",      // e.g. 5.3 "total bases" (null on old rows)
+  "actual",                           // the box-score number
+  "call_hit",                         // did OUR call (back or fade) win
+  "event_hit",                        // did the over/at-least itself happen
+  "projection_error",                 // signed: + = projection ran high
+  "cleared_by",                       // actual minus the number that settles the
+                                      //   bet: + = landed clear of the line
+  "note",                             // one readable sentence: "Projected 5.3
+                                      //   total bases; called 2+ total bases;
+                                      //   he got 3 — cleared by 1."
+  "model_prob", "confidence", "settled_at", "published_at" }
+```
 
 ### Angle (paid tier — behind the token unlock)
 ```

@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import time
 
-from output_feed.schema import DISCLAIMER, FEED_VERSION, angle_view
+from output_feed.schema import (DISCLAIMER, FEED_VERSION, angle_view,
+                                result_view)
 
 
 def build_feed(memory, board: dict | None = None,
@@ -34,8 +35,10 @@ def build_feed(memory, board: dict | None = None,
         "disclaimer": DISCLAIMER,
         "scan": _scan_block(board, scan_interval_seconds),
         "throughput": _throughput(memory),
-        "games": [_free_game_view(g) for g in (board or {}).get("games") or []],
+        "games": [_free_game_view(g, memory)
+                  for g in (board or {}).get("games") or []],
         "angles": _published_angles(memory, date_ct),
+        "results": _recent_results(memory),
         "track_record": _track_record(memory),
         "bet_type_predictability": _predictability(memory),
     }
@@ -75,11 +78,16 @@ def _throughput(memory) -> dict:
     return raw if isinstance(raw, dict) else {}
 
 
-def _free_game_view(game: dict) -> dict:
+def _free_game_view(game: dict, memory=None) -> dict:
     """One game's free-tier entry: who plays, when, the starters, the
     plain-language 'what we've gathered' bullets — and how many published
-    angles it supports (the tease), never the angles themselves."""
+    angles it supports (the tease), never the angles themselves.
+
+    ``purchasable`` is the one boolean the consumer renders its unlock button
+    off: this game has ready angles to sell right now. ``results_available``
+    says the game has settled receipts to show (the post-game trust view)."""
     theses = game.get("theses") or []
+    purchasable = bool(game.get("theses_status") == "ready" and theses)
     return {
         "game_pk": game.get("game_pk"),
         "home_team": game.get("home_team"),
@@ -92,7 +100,32 @@ def _free_game_view(game: dict) -> dict:
         "n_angles": len(theses),
         "angles_status": game.get("theses_status"),
         "angles_reason": game.get("theses_reason"),
+        "purchasable": purchasable,
+        "results_available": _has_results(memory, game.get("game_pk")),
     }
+
+
+def _has_results(memory, game_pk) -> bool:
+    repo = getattr(memory, "output_feed", None) if memory else None
+    if repo is None or game_pk is None:
+        return False
+    try:
+        return bool(repo.results_for_game(game_pk))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _recent_results(memory, limit: int = 150) -> list[dict]:
+    """The rolling receipts block: the most recently settled published angles,
+    graded for accuracy (projected vs actual + the plain-language note). Free
+    tier by design — the receipts ARE the trust mechanism."""
+    repo = getattr(memory, "output_feed", None) if memory else None
+    if repo is None:
+        return []
+    try:
+        return [result_view(r) for r in repo.recent_results(limit=limit)]
+    except Exception:  # noqa: BLE001 — an empty block beats a broken feed
+        return []
 
 
 def _published_angles(memory, date_ct: str) -> list[dict]:
@@ -111,11 +144,13 @@ def _track_record(memory) -> dict:
     repo = getattr(memory, "mlb_thesis", None) if memory else None
     if repo is None:
         return {"winrates": [], "roi": [], "calibration": [],
+                "projection_accuracy": [],
                 "suppressed": {"total": 0, "by_reason": {}}}
     out = {}
     for key, fn in (("winrates", repo.type_winrates),
                     ("roi", repo.type_roi),
-                    ("calibration", repo.type_calibration)):
+                    ("calibration", repo.type_calibration),
+                    ("projection_accuracy", repo.type_projection_accuracy)):
         try:
             out[key] = fn()
         except Exception:  # noqa: BLE001

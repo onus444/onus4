@@ -84,6 +84,56 @@ def angle_row(card: dict, game: dict | None = None, *,
     }
 
 
+def result_row(receipt: dict, *, angle_id: int,
+               thesis_ledger_id: int | None = None,
+               settled_at: str | None = None,
+               published_at: str | None = None) -> dict:
+    """The durable v1 receipt row for one settled published angle (the shape
+    ``OutputFeedRepo.append_result`` persists). ``receipt`` is the niche's
+    accuracy receipt (projected vs actual, projection_error, cleared_by, note);
+    this only maps it onto the contract columns and stamps identity."""
+    receipt = receipt or {}
+    return {
+        "angle_id": int(angle_id),
+        "thesis_ledger_id": thesis_ledger_id,
+        "game_pk": receipt.get("game_pk"),
+        "date_ct": receipt.get("date_ct"),
+        "player": receipt.get("player"),
+        "market_type": receipt.get("market_type"),
+        "side": receipt.get("side"),
+        "line": receipt.get("line"),
+        "line_label": receipt.get("line_label"),
+        "projected": receipt.get("projected"),
+        "projected_stat": receipt.get("projected_stat"),
+        "actual": receipt.get("actual"),
+        "call_hit": _int_bool(receipt.get("call_hit")),
+        "event_hit": _int_bool(receipt.get("event_hit")),
+        "projection_error": receipt.get("projection_error"),
+        "cleared_by": receipt.get("cleared_by"),
+        "note": receipt.get("note"),
+        "model_prob": receipt.get("model_prob"),
+        "confidence": receipt.get("confidence"),
+        "settled_at": settled_at,
+        "published_at": published_at,
+    }
+
+
+def result_view(row: dict) -> dict:
+    """A stored receipt row as the consumer-facing record: SQLite ints back to
+    booleans, nothing else transformed — receipts are already plain."""
+    out = dict(row)
+    for key in ("call_hit", "event_hit"):
+        if out.get(key) is not None:
+            out[key] = bool(out[key])
+    return out
+
+
+def _int_bool(v) -> int | None:
+    if v is None:
+        return None
+    return 1 if v else 0
+
+
 def angle_view(row: dict) -> dict:
     """A stored row as the consumer-facing record: ``reasons`` back to a list,
     ``validation_gated`` to a bool, internal linkage kept (a consumer may key

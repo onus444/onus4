@@ -17,7 +17,7 @@ import sqlite3
 from contextlib import contextmanager
 
 from output_feed.publisher import FEED_STATE_KEY
-from output_feed.schema import FEED_VERSION, angle_view
+from output_feed.schema import FEED_VERSION, angle_view, result_view
 
 
 class FeedReadStore:
@@ -69,3 +69,18 @@ class FeedReadStore:
         except (sqlite3.Error, ValueError, TypeError):
             return []
         return [angle_view(dict(r)) for r in rows]
+
+    def results_for_game(self, game_pk) -> list[dict]:
+        """Every settled receipt for one game (projected vs actual + the
+        accuracy note), as consumer-facing records. Empty until the game
+        settles. Read-only."""
+        if game_pk is None:
+            return []
+        try:
+            with self._ro() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM output_feed_results WHERE game_pk=? "
+                    "ORDER BY result_id", (int(game_pk),)).fetchall()
+        except (sqlite3.Error, ValueError, TypeError):
+            return []
+        return [result_view(dict(r)) for r in rows]

@@ -52,6 +52,14 @@ def create_app(memory_db_path: str):
                                 detail="no published angles for this game")
         return {"game_pk": game_pk, "disclaimer": DISCLAIMER, "angles": angles}
 
+    @app.get("/games/{game_pk}/results")
+    def game_results(game_pk: int) -> dict:
+        """One game's settled receipts — projected vs actual + the accuracy
+        note, keyed by the same angle_id the consumer holds. An empty list is
+        meaningful (game not settled yet), so this is a 200, not a 404."""
+        return {"game_pk": game_pk, "disclaimer": DISCLAIMER,
+                "results": store.results_for_game(game_pk)}
+
     @app.get("/health")
     def health() -> JSONResponse:
         """Liveness + feed freshness (the snapshot's generated_at), so the

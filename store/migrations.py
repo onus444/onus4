@@ -1140,6 +1140,48 @@ def _mem_036_mlb_thesis_projection(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE mlb_thesis_ledger ADD COLUMN expected_stat TEXT")
 
 
+@MEMORY.register(37, "output_feed_results")
+def _mem_037_output_feed_results(conn: sqlite3.Connection) -> None:
+    """The receipts half of the output_feed contract — one immutable settled
+    RESULT per published angle, keyed by the same stable ``angle_id`` the
+    consumer already holds. A published angle never mutates; when its game
+    finals, the engine appends the graded receipt here (projected vs actual,
+    signed projection error, distance from the called line, the plain-language
+    accuracy note) and the consumer joins the two by angle_id. UNIQUE(angle_id)
+    + INSERT OR IGNORE keeps re-publication a no-op. The engine writes;
+    consumers only read."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS output_feed_results (
+            result_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            angle_id INTEGER NOT NULL UNIQUE,
+            thesis_ledger_id INTEGER,
+            game_pk INTEGER,
+            date_ct TEXT,
+            player TEXT,
+            market_type TEXT,
+            side TEXT,
+            line REAL,
+            line_label TEXT,
+            projected REAL,
+            projected_stat TEXT,
+            actual REAL,
+            call_hit INTEGER,
+            event_hit INTEGER,
+            projection_error REAL,
+            cleared_by REAL,
+            note TEXT,
+            model_prob REAL,
+            confidence REAL,
+            settled_at TEXT,
+            published_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_output_feed_results_game
+            ON output_feed_results (game_pk);
+        CREATE INDEX IF NOT EXISTS idx_output_feed_results_date
+            ON output_feed_results (date_ct);
+    """)
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================
