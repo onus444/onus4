@@ -110,6 +110,36 @@ def test_normalize_event_odds_devigs_props():
     assert src.normalize(one_sided) == []
 
 
+def test_normalize_event_odds_covers_every_requested_prop_market():
+    # The paid plan requests 7 markets; the parser must not silently drop the
+    # ones outside the original 3-market whitelist (total bases, stolen bases,
+    # walks, H+R+RBI). Generic two-way de-vig covers them all; non-prop keys
+    # (h2h) are still ignored.
+    src = TheOddsAPISource(_cfg(the_odds_api_event_odds_enabled=True))
+
+    def _ou(key, player, point):
+        return {"key": key, "outcomes": [
+            {"description": player, "name": "Over", "price": 2.1, "point": point},
+            {"description": player, "name": "Under", "price": 1.75,
+             "point": point}]}
+
+    raw = {"backend": "api", "kind": "event_odds", "data": {
+        "id": "g3", "bookmakers": [{"markets": [
+            _ou("batter_total_bases", "Aaron Judge", 1.5),
+            _ou("batter_stolen_bases", "Speedy Pete", 0.5),
+            _ou("batter_walks", "Patient Pete", 0.5),
+            _ou("batter_hits_runs_rbis", "Bo Bichette", 2.5),
+            {"key": "h2h", "outcomes": [
+                {"name": "Home", "price": 1.8}, {"name": "Away", "price": 2.0}]},
+        ]}]}}
+    recs = src.normalize(raw)
+    keys = {r["market_key"] for r in recs}
+    assert keys == {"batter_total_bases", "batter_stolen_bases",
+                    "batter_walks", "batter_hits_runs_rbis"}
+    for r in recs:
+        assert 0.40 < r["prob"] < 0.50          # de-vig of (2.1, 1.75) ≈ 0.454
+
+
 def test_estimated_cost_is_markets_times_regions():
     src = TheOddsAPISource(_cfg(the_odds_api_markets=["h2h", "totals"],
                                 the_odds_api_regions="us"))

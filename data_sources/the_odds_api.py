@@ -242,8 +242,9 @@ class TheOddsAPISource(DataSource):
         event-odds payload groups player props under each bookmaker's markets,
         with the player in each outcome's ``description``:
 
-          - ``batter_home_runs`` is a Yes/No two-way → ``prob`` = P(hits a HR).
-          - ``batter_hits`` is Over/Under at a ``point`` → ``prob`` = P(over).
+          - Yes/No props (``batter_home_runs``) → ``prob`` = P(yes).
+          - Over/Under props at a ``point`` (``batter_hits``,
+            ``pitcher_strikeouts``, total bases, walks, ...) → ``prob`` = P(over).
 
         Prices are de-vigged two-way per book, then the median across books is
         the consensus. Empty list when the payload has no usable props."""
@@ -255,9 +256,13 @@ class TheOddsAPISource(DataSource):
         points: dict[tuple, float] = {}
         for bk in event.get("bookmakers", []) or []:
             for mkt in bk.get("markets", []) or []:
-                key = mkt.get("key")
-                if key not in ("batter_home_runs", "batter_hits",
-                               "pitcher_strikeouts"):
+                key = str(mkt.get("key") or "")
+                # Any player-prop market (batter_*/pitcher_*): the de-vig is
+                # generic over the two complementary sides (Yes/No or
+                # Over/Under), so a newly REQUESTED market works without a
+                # whitelist edit here — the credit-capped request list decides
+                # what's fetched, not this parser.
+                if not key.startswith(("batter_", "pitcher_")):
                     continue
                 # Group this book's outcomes by player so we can de-vig the
                 # two complementary sides (Yes/No or Over/Under) together.
@@ -332,29 +337,21 @@ def _as_float(val) -> float | None:
 
 def _devig_prop(market_key: str, slot: dict) -> tuple[float | None, float | None]:
     """De-vig one book's two-way player-prop prices into the probability of the
-    positive side (Yes for home runs, Over for hits) and the line ``point``.
+    positive side (Yes for a yes/no prop, Over for an over/under one) and the
+    line ``point``. Generic across prop markets: whichever complementary pair
+    the book posted decides the shape, so every requested market (home runs,
+    hits, total bases, strikeouts, stolen bases, walks, H+R+RBI, ...) de-vigs
+    through this one rule.
 
     Returns ``(None, None)`` when the complementary side is missing, so a
     one-sided quote never produces a vig-inflated probability."""
     point = slot.get("point")
-    if market_key == "batter_home_runs":
-        yes, no = slot.get("yes"), slot.get("no")
-        if not yes or not no:
-            return None, None
-        pos = 1.0 / yes
-        return pos / (pos + 1.0 / no), point
-    if market_key == "batter_hits":
-        over, under = slot.get("over"), slot.get("under")
-        if not over or not under:
-            return None, None
-        pos = 1.0 / over
-        return pos / (pos + 1.0 / under), point
-    if market_key == "pitcher_strikeouts":
-        over, under = slot.get("over"), slot.get("under")
-        if not over or not under:
-            return None, None
-        pos = 1.0 / over
-        return pos / (pos + 1.0 / under), point
+    for pos_side, neg_side in (("yes", "no"), ("over", "under")):
+        pos_price, neg_price = slot.get(pos_side), slot.get(neg_side)
+        if not pos_price or not neg_price:
+            continue
+        pos = 1.0 / pos_price
+        return pos / (pos + 1.0 / neg_price), point
     return None, None
 
 
