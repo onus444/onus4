@@ -12,11 +12,24 @@ consumer product (Parlay Bay). The rule is non-negotiable:
 
 `CONTRACT.md` (the frozen v1 spec) + `feed.example.json` (a full realistic
 sample) are self-sufficient: copy both into the consumer repo and it can build
-mock-first with no engine access. `output_feed.create_app(memory_db_path)`
-serves the contract over a small read-only FastAPI route (`GET /feed`,
-`GET /games/{game_pk}/angles`, `GET /health`) — run it as its own process on the
-engine box. `feed.example.json` is generated from `build_feed`, so it can never
-drift from the real shape.
+mock-first with no engine access. `feed.example.json` is generated from
+`build_feed`, so it can never drift from the real shape.
+
+## Serving the feed (the engine-side process)
+
+`output_feed.create_app(memory_db_path)` builds the read-only FastAPI route
+(`GET /feed`, `GET /games/{game_pk}/angles`, `GET /health`). Run it as its own
+long-lived process on the engine box, behind a reverse proxy that terminates
+TLS, pointed at the same memory DB the orchestrator writes:
+
+    # via the package entrypoint (reads ONUS4_MEMORY, like the orchestrator/dashboard):
+    ONUS4_MEMORY=onus4_memory.sqlite python -m output_feed --port 8090
+
+    # or the installed console command (after `pip install -e '.[dashboard]'`):
+    onus4-feed --port 8090
+
+It opens the DB `mode=ro` and has no write path — the consumer's `FEED_BASE_URL`
+points at wherever the proxy exposes this (e.g. `https://feed.yourdomain.com`).
 
 ## The two read surfaces
 
