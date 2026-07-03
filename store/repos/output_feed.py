@@ -22,8 +22,8 @@ COLUMNS = (
     "first_pitch", "player", "player_id", "player_team", "market_type",
     "bet_type_label", "side", "line", "threshold_mode", "line_label",
     "headline", "model_prob", "confidence", "confidence_tier", "strength",
-    "predictability_tier", "predictability_score", "reasons_json",
-    "thesis_ledger_id", "validation_gated", "published_at",
+    "market_verdict", "predictability_tier", "predictability_score",
+    "reasons_json", "thesis_ledger_id", "validation_gated", "published_at",
 )
 
 
@@ -60,6 +60,16 @@ class OutputFeedRepo:
             "SELECT * FROM output_feed_angles WHERE angle_id=? LIMIT 1",
             (int(angle_id),))
         return dict(rows[0]) if rows else None
+
+    def angles_for_game(self, game_pk) -> list[dict]:
+        """Every published angle for one game (the token-unlock unit), publication
+        order. Empty for an unknown/None game. Pure read."""
+        if game_pk is None:
+            return []
+        rows = self._db.query(
+            "SELECT * FROM output_feed_angles WHERE game_pk=? ORDER BY angle_id",
+            (int(game_pk),))
+        return [dict(r) for r in rows]
 
     def recent(self, limit: int = 200) -> list[dict]:
         """Most recently published angles, newest first. Pure read."""

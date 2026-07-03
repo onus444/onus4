@@ -72,6 +72,9 @@ def angle_row(card: dict, game: dict | None = None, *,
         "confidence": card.get("confidence"),
         "confidence_tier": confidence_tier(card.get("confidence")),
         "strength": card.get("strength"),
+        # +EV / -EV / fair vs the market line (None when unpriced) — lets the paid
+        # reveal explain a model-strong lean the market fades (strength='lean').
+        "market_verdict": card.get("market_verdict"),
         "predictability_tier": card.get("predictability_tier"),
         "predictability_score": card.get("predictability_score"),
         "reasons_json": json.dumps(reasons) if reasons else None,

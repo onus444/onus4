@@ -11,6 +11,15 @@ from output_feed.schema import DISCLAIMER, FEED_VERSION
 from output_feed.publisher import (FEED_STATE_KEY, publish_feed_snapshot,
                                    publish_game_angles)
 from output_feed.reader import build_feed
+from output_feed.store import FeedReadStore
 
 __all__ = ["DISCLAIMER", "FEED_VERSION", "FEED_STATE_KEY", "build_feed",
-           "publish_feed_snapshot", "publish_game_angles"]
+           "publish_feed_snapshot", "publish_game_angles", "FeedReadStore",
+           "create_app"]
+
+
+def create_app(memory_db_path: str):
+    """Lazy factory for the public read-only feed app (imports FastAPI only when
+    called) — the network seam a consumer product reads. See output_feed.server."""
+    from output_feed.server import create_app as _create_app
+    return _create_app(memory_db_path)

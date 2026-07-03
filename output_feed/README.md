@@ -8,6 +8,16 @@ consumer product (Parlay Bay). The rule is non-negotiable:
 > from a consumer. The engine is free to change internals at will as long as
 > this contract holds, and a consumer bug can never touch the engine.
 
+## The portable contract package (what the consumer repo gets)
+
+`CONTRACT.md` (the frozen v1 spec) + `feed.example.json` (a full realistic
+sample) are self-sufficient: copy both into the consumer repo and it can build
+mock-first with no engine access. `output_feed.create_app(memory_db_path)`
+serves the contract over a small read-only FastAPI route (`GET /feed`,
+`GET /games/{game_pk}/angles`, `GET /health`) — run it as its own process on the
+engine box. `feed.example.json` is generated from `build_feed`, so it can never
+drift from the real shape.
+
 ## The two read surfaces
 
 1. **`output_feed_angles` (SQLite table, durable, append-only).** Every

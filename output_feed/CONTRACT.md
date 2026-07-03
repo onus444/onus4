@@ -1,0 +1,111 @@
+# output_feed contract — v1 (FROZEN)
+
+This is the portable interface between the onus4 engine and a consumer product
+(Parlay Bay). **Copy this file and `feed.example.json` into the consumer repo**;
+together they are the complete, self-sufficient spec — the consumer needs no
+engine code and no running engine to build against them (develop against the
+example JSON, then point `FEED_BASE_URL` at the live route at deploy).
+
+The golden rule: **a consumer reads this contract and nothing else.** It never
+imports an engine module and never opens the engine database. The engine pushes;
+the consumer reads. The engine may change any internal at will as long as this
+contract holds.
+
+## Transport — the read-only HTTP route
+
+Run `output_feed.create_app(memory_db_path)` (a small FastAPI app) as its own
+process on the engine box, behind the operator's reverse proxy. It opens the
+engine DB **read-only** — there is no write path. Endpoints:
+
+| Method & path | Returns |
+|---|---|
+| `GET /feed` | The current `output_feed_v1` document (below). |
+| `GET /games/{game_pk}/angles` | One game's published angles — the token-unlock unit: `{ "game_pk", "disclaimer", "angles": [Angle, …] }`. 404 when the game has no published angles. |
+| `GET /health` | `{ "ok", "feed_version", "generated_at", "n_games" }` — liveness + freshness. |
+
+The consumer's backend fetches these server-side, caches them, and overlays its
+own token/entitlement layer. The reveal/billing unit is `game_pk`; individual
+angle provenance is `angle_id` (stable + immutable).
+
+## The `output_feed_v1` document (`GET /feed`)
+
+See `feed.example.json` for a full realistic instance. Shape:
+
+```
+{
+  "feed_version": 1,                  // pin this; see Versioning
+  "generated_at": <epoch seconds>,
+  "date_ct": "YYYY-MM-DD",            // Central-time slate date
+  "disclaimer": "...",                // MUST render adjacent to every angle
+  "scan": { "last_scan_at": <epoch|null>, "scan_interval_seconds": <int|null> },
+  "throughput": {                     // free-tier "how much analyzed today" + health
+    "games_in_window", "games_with_angles", "games_no_angles",
+    "games_finalized", "angles_cached", "angles_published_today",
+    "angles_suppressed_total", "angles_suppressed_by_reason": {reason: n},
+    "thin_recent", "thin_recent_sample", "empty_cycle": bool, "updated_at"
+  },
+  "games": [ Game, … ],               // FREE tier
+  "angles": [ Angle, … ],             // PAID tier (gate by entitlement per game_pk)
+  "track_record": {                   // FREE tier — the trust hook
+    "winrates":    [ {market_type, side, games, wins, win_rate}, … ],
+    "roi":         [ {market_type, side, bets, wins, win_rate, roi}, … ],
+    "calibration": [ {market_type, games, predicted, actual, gap}, … ],
+    "suppressed":  { total, by_reason: {reason: n} }
+  },
+  "bet_type_predictability": [        // what the product leads with
+    { market_type, score, tier, structural, empirical, bets }, …
+  ]
+}
+```
+
+### Game (free tier — always visible)
+```
+{ "game_pk", "home_team", "away_team", "first_pitch",
+  "state",                            // pregame | live | final | scheduled
+  "home_pitcher", "away_pitcher",
+  "intel": ["plain-language what-we-gathered bullets"],
+  "n_angles",                         // the TEASE — count only, never the angles
+  "angles_status", "angles_reason" }  // ready / empty ("why not") verdicts
+```
+A game never contains the angles themselves or any internal prop rows — only the
+count. The angles come from `GET /games/{game_pk}/angles` after a token unlock.
+
+### Angle (paid tier — behind the token unlock)
+```
+{ "angle_id",                         // stable, immutable — key reveals to this
+  "feed_version", "game_pk", "date_ct", "home_team", "away_team", "first_pitch",
+  "player", "player_id", "player_team",
+  "market_type", "bet_type_label", "side", "line", "threshold_mode", "line_label",
+  "headline", "model_prob",
+  "confidence", "confidence_tier",    // high | medium | low
+  "strength",                         // strong | lean  (market-aware — see below)
+  "market_verdict",                   // +EV | -EV | fair | null (no line)
+  "predictability_tier",              // bet-TYPE tier: high | medium | low
+  "predictability_score",
+  "reasons": ["reasoning bullets"],
+  "thesis_ledger_id",
+  "validation_gated": true,           // always true — see Guarantees
+  "published_at" }
+```
+
+`strength` is market-aware: a model-convincing lean is `strong` only when the
+market has no line to check OR agrees it's `+EV`. A model-strong lean the market
+prices as `-EV` is shown as `strength: "lean"` with `market_verdict: "-EV"` — so
+the product never features a play the market fades as "strong."
+
+## Guarantees the engine makes
+- Every angle in `angles` (and every `GET /games/{pk}/angles` row) passed the
+  hard pre-publish gate — `validation_gated` is always `true`. The angles the
+  gate suppressed are counted honestly in `track_record.suppressed` /
+  `throughput.angles_suppressed_*`.
+- A published angle is **immutable** and unique per `(game_pk, player,
+  market_type)`. Its `angle_id` never changes or is reused — safe to key reveals
+  and billing to it.
+- Angles are only frozen into the feed once **final** (lineups confirmed, or
+  first pitch imminent), so a revealed angle is the best read, not a thin
+  pre-lineup placeholder.
+
+## Versioning
+Pin `feed_version`. Additive fields (new keys) do NOT bump the version — tolerate
+unknown keys. Renames, removals, or semantic changes bump it, and a v2 publishes
+under a new `output_feed_v2` state key + route alongside v1 during migration.

@@ -1111,6 +1111,19 @@ def _mem_034_output_feed_angles(conn: sqlite3.Connection) -> None:
     """)
 
 
+@MEMORY.register(35, "output_feed_market_verdict")
+def _mem_035_output_feed_market_verdict(conn: sqlite3.Connection) -> None:
+    """Carry the market read onto each published angle so the paid reveal can
+    explain a demotion honestly: ``market_verdict`` is ``+EV`` / ``-EV`` /
+    ``fair`` (or NULL when no line was available). A model-strong lean the market
+    fades shows as ``strength='lean'`` with ``market_verdict='-EV'``. Additive +
+    PRAGMA-guarded — published rows are immutable, never recreated."""
+    existing = {row[1] for row in
+                conn.execute("PRAGMA table_info(output_feed_angles)").fetchall()}
+    if "market_verdict" not in existing:
+        conn.execute("ALTER TABLE output_feed_angles ADD COLUMN market_verdict TEXT")
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

@@ -1,0 +1,181 @@
+{
+  "feed_version": 1,
+  "generated_at": 1751577640.0,
+  "date_ct": "2026-07-02",
+  "disclaimer": "Parlay Bay presents data-driven suggestions and historical statistical analysis for entertainment. It does not give betting advice, does not guarantee outcomes, and does not place bets on anyone's behalf.",
+  "scan": {
+    "last_scan_at": 1751577600.0,
+    "scan_interval_seconds": 300
+  },
+  "throughput": {
+    "updated_at": 1751577600.0,
+    "games_in_window": 6,
+    "games_with_angles": 5,
+    "games_no_angles": 1,
+    "games_finalized": 4,
+    "angles_cached": 14,
+    "angles_published_today": 11,
+    "angles_suppressed_total": 3,
+    "angles_suppressed_by_reason": {
+      "scratched:injury": 2,
+      "prop_type_not_offered": 1
+    },
+    "thin_recent": 4,
+    "thin_recent_sample": 40,
+    "empty_cycle": false
+  },
+  "games": [
+    {
+      "game_pk": 776541,
+      "home_team": "Toronto Blue Jays",
+      "away_team": "New York Yankees",
+      "first_pitch": "2026-07-03T23:07:00Z",
+      "state": "pregame",
+      "home_pitcher": "Jose Berrios",
+      "away_pitcher": "Carlos Rodon",
+      "intel": [
+        "Lineups confirmed — Judge batting 2nd, Bichette 3rd",
+        "Hitter-friendly park and wind blowing out"
+      ],
+      "n_angles": 2,
+      "angles_status": "ready",
+      "angles_reason": ""
+    }
+  ],
+  "angles": [
+    {
+      "angle_id": 1,
+      "feed_version": 1,
+      "game_pk": 776541,
+      "date_ct": "2026-07-02",
+      "home_team": "Toronto Blue Jays",
+      "away_team": "New York Yankees",
+      "first_pitch": "2026-07-03T23:07:00Z",
+      "player": "Aaron Judge",
+      "player_id": 592450,
+      "player_team": "NYY",
+      "market_type": "player_home_run",
+      "bet_type_label": "Player Home Run",
+      "side": "YES",
+      "line": 1.0,
+      "threshold_mode": "at_least",
+      "line_label": "1+ HR",
+      "headline": "BACK — Aaron Judge is a real threat to homer",
+      "model_prob": 0.19,
+      "confidence": 0.74,
+      "confidence_tier": "high",
+      "strength": "strong",
+      "predictability_tier": "medium",
+      "predictability_score": 0.55,
+      "thesis_ledger_id": null,
+      "validation_gated": true,
+      "published_at": "2026-07-03T03:15:49.172373+00:00",
+      "market_verdict": "+EV",
+      "reasons": [
+        "hits a HR in 5.8% of PAs (well above league)",
+        "faces a starter allowing 1.6 HR/9",
+        "hitter-friendly park (factor 1.08)"
+      ]
+    },
+    {
+      "angle_id": 2,
+      "feed_version": 1,
+      "game_pk": 776541,
+      "date_ct": "2026-07-02",
+      "home_team": "Toronto Blue Jays",
+      "away_team": "New York Yankees",
+      "first_pitch": "2026-07-03T23:07:00Z",
+      "player": "Bo Bichette",
+      "player_id": 666182,
+      "player_team": "TOR",
+      "market_type": "player_hits",
+      "bet_type_label": "Player Hits",
+      "side": "YES",
+      "line": 0.5,
+      "threshold_mode": "over",
+      "line_label": "over 0.5 hits",
+      "headline": "BACK — Bo Bichette should record a hit",
+      "model_prob": 0.71,
+      "confidence": 0.6,
+      "confidence_tier": "medium",
+      "strength": "lean",
+      "predictability_tier": "medium",
+      "predictability_score": 0.5,
+      "thesis_ledger_id": null,
+      "validation_gated": true,
+      "published_at": "2026-07-03T03:15:49.172373+00:00",
+      "market_verdict": "-EV",
+      "reasons": [
+        "contact hitter (.291 AVG)",
+        "market prices this rich — no edge"
+      ]
+    }
+  ],
+  "track_record": {
+    "winrates": [],
+    "roi": [],
+    "calibration": [],
+    "suppressed": {
+      "total": 0,
+      "by_reason": {}
+    }
+  },
+  "bet_type_predictability": [
+    {
+      "market_type": "player_strikeouts",
+      "score": 0.9,
+      "tier": "high",
+      "structural": 0.9,
+      "empirical": null,
+      "bets": 0
+    },
+    {
+      "market_type": "player_walks",
+      "score": 0.7,
+      "tier": "high",
+      "structural": 0.7,
+      "empirical": null,
+      "bets": 0
+    },
+    {
+      "market_type": "player_stolen_bases",
+      "score": 0.675,
+      "tier": "high",
+      "structural": 0.675,
+      "empirical": null,
+      "bets": 0
+    },
+    {
+      "market_type": "player_hits",
+      "score": 0.62,
+      "tier": "medium",
+      "structural": 0.62,
+      "empirical": null,
+      "bets": 0
+    },
+    {
+      "market_type": "player_home_run",
+      "score": 0.62,
+      "tier": "medium",
+      "structural": 0.62,
+      "empirical": null,
+      "bets": 0
+    },
+    {
+      "market_type": "player_total_bases",
+      "score": 0.505,
+      "tier": "medium",
+      "structural": 0.505,
+      "empirical": null,
+      "bets": 0
+    },
+    {
+      "market_type": "player_hits_runs_rbis",
+      "score": 0.4375,
+      "tier": "low",
+      "structural": 0.4375,
+      "empirical": null,
+      "bets": 0
+    }
+  ]
+}
