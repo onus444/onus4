@@ -49,4 +49,17 @@ def test_envelope_is_json_able_record():
     env = classify_build([{"x": 1}], lineups_confirmed=True, minutes_out=30,
                          final_attempt_minutes=20).envelope(123.0)
     assert env == {"status": "ready", "cards": [{"x": 1}], "reason": "",
-                   "as_of": 123.0}
+                   "as_of": 123.0, "lineups_confirmed": True}
+
+
+def test_build_carries_lineup_confirmation_state():
+    # A confirmed-lineup READY build is marked final-worthy; a starters-only
+    # last-call build is READY but NOT lineup-confirmed (thin — the publish layer
+    # keeps it out of the immutable feed until first pitch).
+    confirmed = classify_build([{"x": 1}], lineups_confirmed=True,
+                               minutes_out=45, final_attempt_minutes=20)
+    assert confirmed.status == "ready" and confirmed.lineups_confirmed is True
+    thin = classify_build([{"x": 1}], lineups_confirmed=False,
+                          minutes_out=15, final_attempt_minutes=20)
+    assert thin.status == "ready" and thin.lineups_confirmed is False
+    assert thin.envelope(1.0)["lineups_confirmed"] is False

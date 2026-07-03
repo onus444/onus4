@@ -295,3 +295,34 @@ def test_pitcher_advanced_resolves_accented_name(tmp_path):
     stats = src.get_pitcher_advanced("Jose Berrios")
     assert stats is not None
     assert stats["FIP"] == 3.55
+
+
+class _WarmPyb:
+    """Fakes the four shared Savant leaderboards warm_leaderboards prefetches."""
+
+    def _board(self, season, **kwargs):
+        return _FakeDF([{"last_name, first_name": "A, B", "est_ba": 0.3,
+                         "sprint_speed": 28.0}])
+
+    statcast_batter_expected_stats = _board
+    statcast_batter_exitvelo_barrels = _board
+    statcast_pitcher_expected_stats = _board
+    statcast_sprint_speed = _board
+
+
+def test_warm_leaderboards_prefetches_the_shared_boards(tmp_path):
+    src = _source(tmp_path, _WarmPyb())
+    loaded = src.warm_leaderboards(season=2026)
+    assert set(loaded) == {"statcast_batter_expected_stats",
+                           "statcast_batter_exitvelo_barrels",
+                           "statcast_pitcher_expected_stats",
+                           "statcast_sprint_speed"}
+    assert all(v == 1 for v in loaded.values())
+
+
+def test_warm_leaderboards_degrades_without_library():
+    cold = PyBaseballSource(config=None)
+    if cold.available:
+        return
+    # No library → every board is 0, never raises.
+    assert all(v == 0 for v in cold.warm_leaderboards(2026).values())

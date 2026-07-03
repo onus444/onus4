@@ -31,6 +31,10 @@ class ThesisBuild:
     status: str
     cards: list = field(default_factory=list)
     reason: str = ""
+    # Whether the cast was resolved from CONFIRMED lineups (vs starters-only at
+    # last call). The publish layer reads this to keep a thin, pre-lineup build
+    # out of the immutable feed until lineups post or first pitch is imminent.
+    lineups_confirmed: bool = False
 
     @property
     def is_definitive(self) -> bool:
@@ -40,7 +44,8 @@ class ThesisBuild:
     def envelope(self, as_of: float) -> dict:
         """The JSON-able cache record the dashboard + delivery layer read."""
         return {"status": self.status, "cards": list(self.cards),
-                "reason": self.reason, "as_of": as_of}
+                "reason": self.reason, "as_of": as_of,
+                "lineups_confirmed": bool(self.lineups_confirmed)}
 
 
 def classify_build(cards: list, *, lineups_confirmed: bool, minutes_out: float,
@@ -61,12 +66,14 @@ def classify_build(cards: list, *, lineups_confirmed: bool, minutes_out: float,
     last_call = minutes_out <= final_attempt_minutes
     if cards:
         if lineups_confirmed or last_call:
-            return ThesisBuild(READY, cards)
+            return ThesisBuild(READY, cards,
+                               lineups_confirmed=lineups_confirmed)
         return ThesisBuild(PENDING, reason="starters priced; awaiting lineups "
                                            "for the full card")
     if lineups_confirmed:
         return ThesisBuild(EMPTY, reason="lineups posted, but no player has a "
-                                         "data-backed angle worth calling")
+                                         "data-backed angle worth calling",
+                           lineups_confirmed=True)
     if last_call:
         return ThesisBuild(EMPTY, reason="no lineups or usable data by first "
                                          "pitch — nothing to call")

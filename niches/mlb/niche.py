@@ -104,6 +104,10 @@ class MLBNiche(Niche):
         self._team_resolver: MLBTeamResolver | None = None
         self._discovery = MLBDiscovery()
         self._research_tools: MLBResearchTools | None = None
+        # One-shot guard so the shared Statcast leaderboards are warmed on the
+        # first scan of a session (hot data by the delivery window), not re-warmed
+        # every scan — the disk/memo cache carries them after that.
+        self._statcast_warmed = False
 
     @property
     def researcher_system_prompt(self) -> str:
@@ -253,6 +257,10 @@ class MLBNiche(Niche):
             slate = ctx.get("mlb_slate")
             if slate is None:
                 return []
+            # Warm the shared Statcast leaderboards once per session so the first
+            # angle build hits hot data instead of a cold scrape / open circuit —
+            # the primary cause of 'angles built on thin enrichment' at wake-up.
+            self._warm_statcast_once(ctx)
             # Light 'early read' per game — built once when the bot wakes so the
             # board is informative hours before first pitch (the thesis supersedes
             # it in the ~60-min window). Built BEFORE the board so it attaches.
@@ -473,6 +481,22 @@ class MLBNiche(Niche):
             log.exception("mlb: thesis calibration failed")
             return {}
 
+    def _warm_statcast_once(self, ctx: dict) -> None:
+        """Pre-fetch the shared Statcast leaderboards on the first scan of a
+        session so angle enrichment isn't thin at wake-up. Best-effort and
+        one-shot — the source's disk/memo cache carries the boards afterward."""
+        if self._statcast_warmed:
+            return
+        self._statcast_warmed = True   # set first: a dead warm shouldn't retry-storm
+        src = ctx.get("pybaseball_source")
+        if src is None or not hasattr(src, "warm_leaderboards"):
+            return
+        try:
+            loaded = src.warm_leaderboards()
+            log.info("mlb: warmed Statcast leaderboards %s", loaded)
+        except Exception:  # noqa: BLE001 — warming is best-effort
+            log.exception("mlb: Statcast warm failed")
+
     def _bet_priority_scores(self) -> dict:
         """Per-type predictability scores: structural priors, tilted toward the
         realized per-type ROI + calibration once a type has settled angles.
@@ -569,15 +593,20 @@ class MLBNiche(Niche):
         one-time Discord push. A fresh mid-day/morning start immediately backfills
         the games already inside the window.
 
-        Each scan re-attempts every game that hasn't reached a *definitive* verdict
-        yet: a ``ready`` build (full or, at last-call, best-effort) and an
-        ``empty`` build ("we tried, no data-backed angle — here's why") are cached
-        and recorded; a ``pending`` build (lineups/data not in yet) is left
-        uncached so the next scan keeps genuinely trying. Final / out-of-window
+        Each scan re-attempts every game that hasn't reached a *final* verdict
+        yet. The dashboard cache is refreshed with the best definitive build so
+        far every scan (so a starters-only read shows immediately), but the
+        **immutable output_feed is written only when the build is final** — the
+        lineups are confirmed (best data), or first pitch is imminent and they
+        never posted. This keeps thin, pre-lineup angles out of the public feed
+        (they can't be superseded once published) while the engine keeps trying
+        to upgrade a game to a lineup-confirmed build. Final / out-of-window
         games are skipped. Best-effort — never raises."""
         from niches.mlb.game_schedule import in_delivery_window
         from niches.mlb.slate import FINAL, game_start_epoch
         lead_min = cfg_get(self.config, "mlb_game_alert_lead_minutes", 60)
+        final_publish_min = cfg_get(
+            self.config, "mlb_thesis_final_publish_minutes", 5)
         try:
             games = slate.games()
         except Exception:  # noqa: BLE001 — empty slate is valid
@@ -587,9 +616,14 @@ class MLBNiche(Niche):
         changed = False
         for g in games:
             pk = g.get("game_id") or g.get("game_pk")
-            # Skip games that already reached a definitive verdict; pending ones
-            # are not cached, so they fall through and get re-attempted here.
-            if pk is None or str(int(pk)) in store:
+            if pk is None:
+                continue
+            key = str(int(pk))
+            cached = store.get(key)
+            # A game whose FINAL build we've already published needs no more
+            # work; a not-yet-final (thin, pre-lineup) build falls through so the
+            # next scan keeps trying to upgrade it once lineups post.
+            if isinstance(cached, dict) and cached.get("final"):
                 continue
             try:
                 if slate.game_state(g) == FINAL:
@@ -601,14 +635,26 @@ class MLBNiche(Niche):
                 build = self._build_thesis(g, ctx, minutes_out)
                 if not build.is_definitive:   # pending → retry next scan
                     continue
-                if build.cards:
+                # A build is FINAL — safe to freeze into the immutable feed — when
+                # its cast came from confirmed lineups, or first pitch is so close
+                # that lineups aren't coming and the best-effort read is all we'll
+                # get. Non-final definitive builds still refresh the dashboard
+                # cache, but are re-attempted next scan for the lineup upgrade.
+                final = bool(build.lineups_confirmed
+                             or minutes_out <= final_publish_min)
+                already_published = bool(cached and cached.get("feed_published"))
+                if build.cards and final and not already_published:
                     self._record_theses(build.cards)
-                    # Durably publish the gate-passed angles to the output_feed
-                    # contract (immutable angle_id per card). After
-                    # _record_theses so each row can reference its ledger id.
+                    # Freeze the gate-passed angles into the output_feed contract
+                    # (immutable angle_id per card). After _record_theses so each
+                    # row can reference its ledger id.
                     from output_feed import publish_game_angles
                     publish_game_angles(self.memory, g, build.cards)
-                store[str(int(pk))] = build.envelope(now)
+                    already_published = True
+                env = build.envelope(now)
+                env["final"] = final
+                env["feed_published"] = already_published
+                store[key] = env
                 changed = True
             except Exception:  # noqa: BLE001 — one game ≠ skip the rest
                 log.exception("mlb: thesis refresh failed for %s", pk)

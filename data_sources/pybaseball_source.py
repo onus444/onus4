@@ -474,6 +474,30 @@ class PyBaseballSource(DataSource):
             "xera": _to_float(row.get("xera")),
         }
 
+    def warm_leaderboards(self, season: int | None = None) -> dict:
+        """Pre-fetch the shared season leaderboards the prop enrichment reads
+        (batter/pitcher expected stats, exit-velo barrels, sprint speed) so the
+        first angle build of a session hits hot data instead of a cold 2-5s
+        scrape or an open circuit breaker. Each board is fetched once and shared
+        across every player. Returns ``{board_name: rows_loaded}``; a blocked or
+        missing board is simply 0 (never raises) — the models degrade per-call as
+        before. Idempotent and cheap after the first call (disk + memo cached)."""
+        season = season or self._current_season()
+        boards = {
+            "statcast_batter_expected_stats": {"minPA": 1},
+            "statcast_batter_exitvelo_barrels": {"minBBE": 1},
+            "statcast_pitcher_expected_stats": {"minPA": 1},
+            "statcast_sprint_speed": {"min_opp": 5},
+        }
+        loaded: dict[str, int] = {}
+        for name, kwargs in boards.items():
+            try:
+                loaded[name] = len(self._savant_board(name, season, **kwargs))
+            except Exception as exc:  # noqa: BLE001 — warming is best-effort
+                log.info("pybaseball warm: %s failed: %s", name, exc)
+                loaded[name] = 0
+        return loaded
+
     def get_sprint_speed(self, player_name: str,
                          season: int | None = None) -> dict:
         """A runner's Baseball Savant sprint speed (ft/s, ~27 = league average,

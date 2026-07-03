@@ -311,6 +311,15 @@ class GlobalConfig:
         # retried each scan — the system keeps genuinely trying rather than
         # declaring no-angles prematurely.
         self.mlb_thesis_final_attempt_minutes = 20
+        # Tighter threshold for FREEZING angles into the immutable output_feed: a
+        # game's angles are only published to the public contract once lineups are
+        # confirmed (best data) OR first pitch is within this many minutes (they
+        # never posted — best-effort is the final answer). Between the last-call
+        # threshold above and this one, a starters-only build still shows on the
+        # dashboard but is re-attempted each scan for the lineup upgrade, so thin
+        # pre-lineup angles don't get frozen into the feed they can't be replaced
+        # in. This is the structural fix for 'angles built on thin enrichment'.
+        self.mlb_thesis_final_publish_minutes = 5
         self.mlb_require_slate_game = True
         self.mlb_only_actionable_games = True
         # Confirmed lineups / officials cache (short — moves near first pitch).

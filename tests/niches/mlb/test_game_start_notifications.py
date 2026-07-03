@@ -107,9 +107,9 @@ def _fake_cards(player="Ace"):
              "side": "YES", "headline": f"BACK — {player}"}]
 
 
-def test_refresh_game_theses_caches_ready_and_builds_once(monkeypatch):
-    # A fresh start backfills a ready verdict for an in-window game into the
-    # dashboard cache (mlb_game_theses), and builds each game exactly once.
+def test_confirmed_lineup_build_is_final_published_and_built_once(monkeypatch):
+    # A confirmed-lineup ready build is FINAL: cached for the dashboard, frozen
+    # into the immutable output_feed, and not rebuilt again.
     from niches.mlb.thesis_build import ThesisBuild, READY
     now = 1_000_000.0
     mem = MarketMemory(":memory:")
@@ -117,15 +117,74 @@ def test_refresh_game_theses_caches_ready_and_builds_once(monkeypatch):
         slate = _Slate(_game(now))            # 30 min out → inside the window
         niche = _niche_with(slate, mem)
         calls = []
-        monkeypatch.setattr(niche, "_build_thesis",
-                            lambda g, ctx, mo: calls.append(g.get("game_id"))
-                            or ThesisBuild(READY, _fake_cards()))
+        monkeypatch.setattr(
+            niche, "_build_thesis",
+            lambda g, ctx, mo: calls.append(g.get("game_id"))
+            or ThesisBuild(READY, _fake_cards(), lineups_confirmed=True))
         niche._refresh_game_theses(slate, {"memory": mem}, now)
         env = mem.system.get_system_state("mlb_game_theses")["1"]
         assert env["status"] == "ready" and env["cards"][0]["player"] == "Ace"
-        # Definitive → the second pass skips the build.
+        assert env["final"] is True and env["feed_published"] is True
+        assert mem.output_feed.count() == 1        # frozen into the feed
+        # Final → the second pass skips the build.
         niche._refresh_game_theses(slate, {"memory": mem}, now)
         assert calls == [1]
+    finally:
+        mem.close()
+
+
+def test_thin_pre_lineup_build_is_not_frozen_and_retries(monkeypatch):
+    # A starters-only ready build (no confirmed lineups) 30 min out is shown on
+    # the dashboard but NOT frozen into the immutable feed — it's re-attempted
+    # each scan so it can upgrade to the full, lineup-confirmed card. This is the
+    # structural fix for 'angles built on thin enrichment'.
+    from niches.mlb.thesis_build import ThesisBuild, READY
+    now = 1_000_000.0
+    mem = MarketMemory(":memory:")
+    try:
+        slate = _Slate(_game(now))            # 30 min out, > final_publish (5m)
+        niche = _niche_with(slate, mem)
+        calls = []
+        monkeypatch.setattr(
+            niche, "_build_thesis",
+            lambda g, ctx, mo: calls.append(1)
+            or ThesisBuild(READY, _fake_cards(), lineups_confirmed=False))
+        niche._refresh_game_theses(slate, {"memory": mem}, now)
+        env = mem.system.get_system_state("mlb_game_theses")["1"]
+        assert env["status"] == "ready"        # dashboard shows the starters read
+        assert env["final"] is False and env["feed_published"] is False
+        assert mem.output_feed.count() == 0    # NOT frozen into the feed yet
+        # Re-attempted next scan (not final) — keeps trying for the lineup upgrade.
+        niche._refresh_game_theses(slate, {"memory": mem}, now)
+        assert calls == [1, 1]
+        # Lineups post → the build is final, published once, and stops rebuilding.
+        monkeypatch.setattr(
+            niche, "_build_thesis",
+            lambda g, ctx, mo: ThesisBuild(READY, _fake_cards(),
+                                           lineups_confirmed=True))
+        niche._refresh_game_theses(slate, {"memory": mem}, now)
+        assert mem.output_feed.count() == 1
+        assert mem.system.get_system_state("mlb_game_theses")["1"]["final"]
+    finally:
+        mem.close()
+
+
+def test_imminent_first_pitch_publishes_best_effort(monkeypatch):
+    # Within the tight final-publish window (<=5 min) with no lineups, the
+    # best-effort build IS frozen — first pitch is here and it's the final answer.
+    from niches.mlb.thesis_build import ThesisBuild, READY
+    now = 1_000_000.0
+    mem = MarketMemory(":memory:")
+    try:
+        slate = _Slate(_game(now, game_datetime=_iso(now + 120)))   # 2 min out
+        niche = _niche_with(slate, mem)
+        monkeypatch.setattr(
+            niche, "_build_thesis",
+            lambda g, ctx, mo: ThesisBuild(READY, _fake_cards(),
+                                           lineups_confirmed=False))
+        niche._refresh_game_theses(slate, {"memory": mem}, now)
+        env = mem.system.get_system_state("mlb_game_theses")["1"]
+        assert env["final"] is True and mem.output_feed.count() == 1
     finally:
         mem.close()
 
@@ -162,14 +221,19 @@ def test_refresh_game_theses_caches_empty_verdict_and_stops(monkeypatch):
         slate = _Slate(_game(now))
         niche = _niche_with(slate, mem)
         calls = []
-        monkeypatch.setattr(niche, "_build_thesis",
-                            lambda g, ctx, mo: calls.append(1)
-                            or ThesisBuild(EMPTY, reason="no usable data"))
+        # A lineups-confirmed empty verdict is FINAL — the cast resolved and
+        # nothing cleared, so it's cached and not retried.
+        monkeypatch.setattr(
+            niche, "_build_thesis",
+            lambda g, ctx, mo: calls.append(1)
+            or ThesisBuild(EMPTY, reason="no usable data",
+                           lineups_confirmed=True))
         niche._refresh_game_theses(slate, {"memory": mem}, now)
         env = mem.system.get_system_state("mlb_game_theses")["1"]
         assert env["status"] == "empty" and env["reason"] == "no usable data"
+        assert env["final"] is True
         niche._refresh_game_theses(slate, {"memory": mem}, now)
-        assert calls == [1]                   # definitive → not retried
+        assert calls == [1]                   # final → not retried
     finally:
         mem.close()
 
