@@ -1182,6 +1182,23 @@ def _mem_037_output_feed_results(conn: sqlite3.Connection) -> None:
     """)
 
 
+@MEMORY.register(38, "mlb_thesis_closing_line")
+def _mem_038_mlb_thesis_closing_line(conn: sqlite3.Connection) -> None:
+    """Closing-line grading columns on the angle ledger. ``closing_market_prob``
+    is the consensus probability of the EVENT at first pitch (from the Odds API
+    historical snapshot); ``clv`` is the closing-line value of OUR side — the
+    side's closing probability minus its probability when we published (positive
+    = the market moved toward our call after we made it, the sharpest 'was this
+    a good bet' signal, independent of the one-game outcome). NULL until the
+    once-daily grader reaches the row (or when no publish price existed).
+    Additive + PRAGMA-guarded."""
+    existing = {row[1] for row in
+                conn.execute("PRAGMA table_info(mlb_thesis_ledger)").fetchall()}
+    for col in ("closing_market_prob", "clv"):
+        if col not in existing:
+            conn.execute(f"ALTER TABLE mlb_thesis_ledger ADD COLUMN {col} REAL")
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

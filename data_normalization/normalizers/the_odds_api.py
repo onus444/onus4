@@ -83,6 +83,35 @@ class TheOddsAPINormalizer:
         except Exception:  # noqa: BLE001 — consensus is optional
             return []
 
+    def get_historical_events(self, date_iso: str) -> list[dict]:
+        """Event identities (id + teams + first pitch) as of a past instant —
+        how the CLV grader maps yesterday's games to Odds-API event ids. Empty
+        on any failure (grading simply skips). Costs ~1 credit per snapshot."""
+        if self.source is None or not date_iso:
+            return []
+        try:
+            return self.source.get({"kind": "historical_events",
+                                    "date": str(date_iso)}) or []
+        except Exception:  # noqa: BLE001 — historical reads are optional
+            return []
+
+    def get_player_props_at(self, event_id, date_iso: str,
+                            markets=None) -> list[dict]:
+        """De-vigged player-prop consensus for ONE game AS OF ``date_iso`` —
+        the closing line when the instant is first pitch. Same record shape as
+        ``get_player_props``. Costs 10 per market per region; callers scope
+        ``markets`` to what they actually need and cap their own daily spend."""
+        if self.source is None or not event_id or not date_iso:
+            return []
+        q = {"kind": "historical_event_odds", "event_id": event_id,
+             "date": str(date_iso)}
+        if markets:
+            q["markets"] = markets
+        try:
+            return self.source.get(q) or []
+        except Exception:  # noqa: BLE001 — historical reads are optional
+            return []
+
     # ----------------------------------------------------------- internals
     def _game(self, r: dict) -> ConsensusGame:
         h2h = r.get("h2h") or {}

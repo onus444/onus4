@@ -207,6 +207,38 @@ class MLBThesisRepo:
                   if int(r["outcome"]) == 1 else -1.0 for r in rows)
         return {"bets": len(rows), "roi": round(ret / len(rows), 4)}
 
+    def record_clv(self, thesis_id: int, closing_market_prob,
+                   clv) -> None:
+        """Stamp a row's closing-line grade. Only fills empty grades (a closing
+        line is a fact — never re-graded)."""
+        self._db.execute(
+            "UPDATE mlb_thesis_ledger SET closing_market_prob=?, clv=? "
+            "WHERE id=? AND closing_market_prob IS NULL",
+            (closing_market_prob, clv, int(thesis_id)))
+
+    def type_clv(self, min_bets: int = 1) -> list[dict]:
+        """Per-market_type closing-line value over graded angles: ``avg_clv``
+        (positive = our calls beat the close on average — the sharpest quality
+        signal) and ``beat_close_rate``. Pure read + arithmetic."""
+        rows = self._db.query(
+            "SELECT market_type, clv FROM mlb_thesis_ledger "
+            "WHERE clv IS NOT NULL")
+        buckets: dict[str, list[float]] = {}
+        for r in rows:
+            buckets.setdefault(r["market_type"], []).append(float(r["clv"]))
+        out = []
+        for mtype, vals in buckets.items():
+            if len(vals) < min_bets:
+                continue
+            out.append({
+                "market_type": mtype, "bets": len(vals),
+                "avg_clv": round(sum(vals) / len(vals), 4),
+                "beat_close_rate": round(
+                    sum(1 for v in vals if v > 0) / len(vals), 3),
+            })
+        out.sort(key=lambda d: d["bets"], reverse=True)
+        return out
+
     def type_projection_accuracy(self, min_games: int = 1) -> list[dict]:
         """Per-market_type POINT-ESTIMATE accuracy over settled angles that
         carried a projection: mean signed error (``bias`` — positive means the

@@ -86,6 +86,10 @@ class TheOddsAPISource(DataSource):
             return {"backend": "nokey", "data": []}
         if kind == "event_odds":
             return self._fetch_event_odds(query or {})
+        if kind == "historical_events":
+            return self._fetch_historical_events(query or {})
+        if kind == "historical_event_odds":
+            return self._fetch_historical_event_odds(query or {})
         if kind != "odds":
             # Only featured-market odds are supported in Phase A.
             return {"backend": "unsupported", "kind": kind, "data": []}
@@ -119,6 +123,69 @@ class TheOddsAPISource(DataSource):
         mkts = markets if isinstance(markets, (list, tuple)) else [markets]
         n_regions = len([r for r in str(self.regions).split(",") if r.strip()])
         return max(1, len(mkts)) * max(1, n_regions)
+
+    def historical_event_odds_cost(self, markets) -> int:
+        """Credits one HISTORICAL event-odds snapshot costs: The Odds API meters
+        historical odds at 10 per market per region per event. Public so the
+        caller (the CLV grader) can budget a day's grading before spending."""
+        return 10 * self._event_odds_cost(markets)
+
+    def _fetch_historical_events(self, query: dict) -> Any:
+        """The events snapshot at a past instant (``date`` ISO-8601) — used to
+        map yesterday's games to Odds-API event ids. Documented cost: 1 credit
+        (0 when no events). Budget-gated like everything else."""
+        date = query.get("date")
+        if not date:
+            return {"backend": "error", "kind": "historical_events",
+                    "data": [], "detail": "no date"}
+        if not self.budget.can_spend(1):
+            return {"backend": "rate_limited", "kind": "historical_events",
+                    "data": []}
+        url = f"{self.base_url}/historical/sports/{SPORT_KEY}/events"
+        params = {"date": str(date), "apiKey": self.api_key}
+        return self._get_and_record(url, params, "historical_events", 1)
+
+    def _fetch_historical_event_odds(self, query: dict) -> Any:
+        """One game's player-prop odds AS OF a past instant (``date`` ISO-8601)
+        — the closing-line read the CLV grader consumes. Costs 10 per market
+        per region; callers keep the market list to exactly the prop types they
+        published for the game, and enforce their own daily credit cap on top
+        of the shared monthly budget."""
+        event_id, date = query.get("event_id"), query.get("date")
+        if not event_id or not date:
+            return {"backend": "error", "kind": "historical_event_odds",
+                    "data": [], "detail": "need event_id + date"}
+        markets = query.get("markets") or self.player_prop_markets
+        cost = self.historical_event_odds_cost(markets)
+        if not self.budget.can_spend(cost):
+            log.warning("the_odds_api: budget exhausted — skipping historical "
+                        "odds for %s (used=%d/%d)", event_id,
+                        self.budget.used(), self.budget.budget)
+            return {"backend": "rate_limited", "kind": "historical_event_odds",
+                    "data": []}
+        mkts = ",".join(markets) if isinstance(markets, (list, tuple)) \
+            else str(markets)
+        url = (f"{self.base_url}/historical/sports/{SPORT_KEY}/events/"
+               f"{event_id}/odds")
+        params = {"date": str(date), "regions": self.regions, "markets": mkts,
+                  "oddsFormat": "decimal", "apiKey": self.api_key}
+        return self._get_and_record(url, params, "historical_event_odds", cost)
+
+    def _get_and_record(self, url: str, params: dict, kind: str,
+                        est_cost: int) -> Any:
+        """Shared GET + budget accounting for the historical endpoints."""
+        try:
+            resp = self._session.get(url, params=params, timeout=20.0)
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:  # noqa: BLE001 — a dead feed ≠ a crash
+            log.info("the_odds_api: %s fetch failed: %s", kind, exc)
+            return {"backend": "error", "kind": kind, "data": [],
+                    "detail": str(exc)[:200]}
+        last = _header_int(resp, "x-requests-last")
+        remaining = _header_int(resp, "x-requests-remaining")
+        self.budget.record(last if last is not None else est_cost, remaining)
+        return {"backend": "api", "kind": kind, "data": data}
 
     def _fetch_event_odds(self, query: dict) -> Any:
         """Player-prop odds for ONE game (event-scoped, credit-hungry). Gated by
@@ -161,6 +228,15 @@ class TheOddsAPISource(DataSource):
             return []
         if raw.get("kind") == "event_odds":
             return self._normalize_event_odds(raw.get("data"))
+        if raw.get("kind") == "historical_events":
+            return self._normalize_historical_events(raw.get("data"))
+        if raw.get("kind") == "historical_event_odds":
+            # Historical payloads wrap the event under snapshot metadata
+            # ({timestamp, previous_timestamp, ..., data: {event}}).
+            payload = raw.get("data")
+            inner = payload.get("data") if isinstance(payload, dict) else None
+            return self._normalize_event_odds(inner
+                                              if inner is not None else payload)
         now = time.time()
         out: list[dict] = []
         for game in raw.get("data", []) or []:
@@ -180,6 +256,25 @@ class TheOddsAPISource(DataSource):
                 "h2h": h2h,            # {home_dec, away_dec, books}
                 "totals": totals,      # {point, over_dec, under_dec, books}
                 "fetched_at": now,
+            })
+        return out
+
+    @staticmethod
+    def _normalize_historical_events(payload: Any) -> list[dict]:
+        """Flat event-identity records from a historical events snapshot
+        ({timestamp, ..., data: [events]} — or a bare list, tolerated)."""
+        events = payload.get("data") if isinstance(payload, dict) else payload
+        out: list[dict] = []
+        for e in events or []:
+            if not isinstance(e, dict) or not e.get("id"):
+                continue
+            out.append({
+                "source": "the_odds_api",
+                "record_type": "historical_event",
+                "event_id": e.get("id"),
+                "home_team": e.get("home_team"),
+                "away_team": e.get("away_team"),
+                "commence_time": e.get("commence_time"),
             })
         return out
 

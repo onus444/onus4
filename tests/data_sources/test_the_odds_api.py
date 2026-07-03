@@ -195,3 +195,54 @@ def test_normalizer_board_devigs_and_reports_empty():
 
     empty = TheOddsAPINormalizer(None).get_consensus_board()
     assert empty.meta.is_empty and empty.meta.empty_reason == "disabled"
+
+
+# ------------------------------------------------------- historical (CLV)
+def test_historical_event_odds_cost_is_10x():
+    src = TheOddsAPISource(_cfg(the_odds_api_regions="us"))
+    assert src.historical_event_odds_cost(["batter_total_bases"]) == 10
+    assert src.historical_event_odds_cost(
+        ["batter_total_bases", "pitcher_strikeouts"]) == 20
+
+
+def test_historical_fetches_are_budget_gated():
+    src = TheOddsAPISource(_cfg(the_odds_api_monthly_credit_budget=5))
+    src.budget.record(5)                       # budget spent
+    ev = src.fetch({"kind": "historical_events", "date": "2026-07-02T22:45:00Z"})
+    assert ev["backend"] == "rate_limited"
+    odds = src.fetch({"kind": "historical_event_odds", "event_id": "e1",
+                      "date": "2026-07-02T22:45:00Z",
+                      "markets": ["batter_total_bases"]})
+    assert odds["backend"] == "rate_limited"
+    # Missing params are errors, not spends.
+    assert src.fetch({"kind": "historical_events"})["backend"] == "error"
+    assert src.fetch({"kind": "historical_event_odds",
+                      "date": "x"})["backend"] == "error"
+
+
+def test_normalize_unwraps_historical_snapshots():
+    src = TheOddsAPISource(_cfg())
+    # Events snapshot: {timestamp, data: [events]} → flat identity records.
+    events = src.normalize({"backend": "api", "kind": "historical_events",
+                            "data": {"timestamp": "t", "data": [
+                                {"id": "ev1", "home_team": "H", "away_team": "A",
+                                 "commence_time": "c"}]}})
+    assert events == [{"source": "the_odds_api",
+                       "record_type": "historical_event", "event_id": "ev1",
+                       "home_team": "H", "away_team": "A",
+                       "commence_time": "c"}]
+    # Event-odds snapshot: {timestamp, data: {event}} → the same prop records
+    # the live event-odds path produces.
+    recs = src.normalize({"backend": "api", "kind": "historical_event_odds",
+                          "data": {"timestamp": "t", "data": {
+                              "id": "ev1", "bookmakers": [{"markets": [
+                                  {"key": "batter_total_bases", "outcomes": [
+                                      {"description": "Esmerlyn Valdez",
+                                       "name": "Over", "price": 2.6,
+                                       "point": 1.5},
+                                      {"description": "Esmerlyn Valdez",
+                                       "name": "Under", "price": 1.5,
+                                       "point": 1.5}]}]}]}}})
+    assert len(recs) == 1
+    assert recs[0]["market_key"] == "batter_total_bases"
+    assert recs[0]["point"] == 1.5 and 0.3 < recs[0]["prob"] < 0.42

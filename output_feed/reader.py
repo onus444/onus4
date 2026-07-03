@@ -144,13 +144,14 @@ def _track_record(memory) -> dict:
     repo = getattr(memory, "mlb_thesis", None) if memory else None
     if repo is None:
         return {"winrates": [], "roi": [], "calibration": [],
-                "projection_accuracy": [],
+                "projection_accuracy": [], "clv": [],
                 "suppressed": {"total": 0, "by_reason": {}}}
     out = {}
     for key, fn in (("winrates", repo.type_winrates),
                     ("roi", repo.type_roi),
                     ("calibration", repo.type_calibration),
-                    ("projection_accuracy", repo.type_projection_accuracy)):
+                    ("projection_accuracy", repo.type_projection_accuracy),
+                    ("clv", repo.type_clv)):
         try:
             out[key] = fn()
         except Exception:  # noqa: BLE001

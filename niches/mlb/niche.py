@@ -243,6 +243,7 @@ class MLBNiche(Niche):
     _THESIS_CALIBRATION_KEY = "mlb_thesis_calibration"  # model P vs realized
     _GAME_PREVIEWS_KEY = "mlb_game_previews"    # light early reads, keyed by pk
     _ANGLE_METRICS_KEY = "mlb_angle_metrics"    # per-scan angle throughput
+    _CLV_STATE_KEY = "mlb_clv_graded"           # once-daily closing-line dedup
 
     def due_notifications(self, now: float) -> list[dict]:
         """Once per scan: (1) publish today's live board (games + identified
@@ -731,6 +732,9 @@ class MLBNiche(Niche):
             # has settled (idempotent join — runs every pass, not just when this
             # scan settled something, so a lagging publish still catches up).
             self._publish_receipts()
+            # Once a day: grade yesterday's settled calls against the CLOSING
+            # market line (CLV) — credit-capped, paid-plan only.
+            self._grade_clv_once_daily()
             return n
         except Exception:  # noqa: BLE001 — settlement is best-effort
             log.exception("mlb: settle_due_theses failed")
@@ -760,6 +764,40 @@ class MLBNiche(Niche):
                 log.info("mlb: published %d angle receipt(s)", n)
         except Exception:  # noqa: BLE001 — receipts are best-effort
             log.exception("mlb: publish_receipts failed")
+
+    def _grade_clv_once_daily(self) -> None:
+        """Grade YESTERDAY's settled published angles against the closing
+        consensus, at most once per day (state-guarded), under the daily
+        historical-credit cap. Best-effort — a failed pass just retries on the
+        next date rollover; the join is idempotent so nothing double-grades."""
+        if not cfg_get(self.config, "the_odds_api_historical_enabled", True):
+            return
+        norm = (self.normalizers or {}).get("the_odds_api")
+        if norm is None or not hasattr(norm, "get_player_props_at"):
+            return
+        try:
+            from datetime import timedelta
+            from core.timefmt import now_utc, to_central
+            yesterday = (to_central(now_utc()).date()
+                         - timedelta(days=1)).isoformat()
+            state = self.memory.system.get_system_state(self._CLV_STATE_KEY)
+            if isinstance(state, dict) and state.get("date_ct") == yesterday:
+                return                       # already graded for this date
+            from niches.mlb.clv import grade_closing_lines
+            source = get_source("the_odds_api")
+            cost_fn = getattr(source, "historical_event_odds_cost", None) \
+                if source is not None else None
+            n = grade_closing_lines(
+                self.memory, norm, yesterday,
+                daily_credit_cap=cfg_get(
+                    self.config, "the_odds_api_historical_daily_credit_cap",
+                    250),
+                cost_fn=cost_fn)
+            self.memory.system.set_system_state(
+                self._CLV_STATE_KEY, {"date_ct": yesterday, "graded": n,
+                                      "at": time.time()})
+        except Exception:  # noqa: BLE001 — CLV grading is best-effort
+            log.exception("mlb: closing-line grading failed")
 
     def _publish_thesis_winrates(self) -> None:
         """Snapshot the settled per-type ROI + calibration to system_state for the

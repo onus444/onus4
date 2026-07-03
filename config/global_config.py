@@ -428,6 +428,16 @@ class GlobalConfig:
         # first pitch (or already live) — the "delivery window". Keeps credits off
         # games many hours out; later games enter the window as the day advances.
         self.the_odds_api_event_odds_window_hours = 4.0
+        # --- Closing-line grading (historical odds; paid plans only) -----------
+        # Once a day, grade yesterday's settled published angles against the
+        # closing consensus (the snapshot at first pitch): positive CLV = the
+        # market moved toward our call after we made it. Historical odds are
+        # metered at 10 credits per market per region per event, so the pass
+        # requests only the market types actually published per game and stops
+        # at this hard DAILY cap (250/day ≈ 7.5k/month on top of ~12k live use,
+        # inside the 20k plan). Set enabled=False on the free tier.
+        self.the_odds_api_historical_enabled = True
+        self.the_odds_api_historical_daily_credit_cap = 250
         # Every MLB player-prop market key the tracked books are KNOWN to list —
         # the publish gate's "is this bet actually placeable" reference. Broader
         # than the requested set above (which is credit-capped): a prop can be

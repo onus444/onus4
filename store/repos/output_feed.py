@@ -146,6 +146,26 @@ class OutputFeedRepo:
             (int(max(1, limit)),))
         return [dict(r) for r in rows]
 
+    def angles_needing_clv(self, date_ct: str) -> list[dict]:
+        """Published angles for one CT date whose ledger row settled but has no
+        closing-line grade yet — what the once-daily CLV grader still owes.
+        Carries the game identity (teams + first pitch, for the Odds-API event
+        match) and the grading inputs (side, line, publish-time market_prob).
+        Idempotent by construction: a graded row drops out. Pure read."""
+        if not date_ct:
+            return []
+        rows = self._db.query(
+            "SELECT a.angle_id, a.thesis_ledger_id, a.game_pk, a.home_team, "
+            "       a.away_team, a.first_pitch, a.player, a.market_type, "
+            "       a.side, a.line, t.threshold_mode, t.market_prob, "
+            "       t.model_prob "
+            "FROM output_feed_angles a "
+            "JOIN mlb_thesis_ledger t ON t.id = a.thesis_ledger_id "
+            "WHERE a.date_ct=? AND t.outcome IS NOT NULL "
+            "AND t.closing_market_prob IS NULL ORDER BY a.game_pk, a.angle_id",
+            (str(date_ct),))
+        return [dict(r) for r in rows]
+
     def purge_all(self) -> int:
         """Delete every published angle and receipt — the feed half of a full
         MLB wipe. Returns angle rows removed."""

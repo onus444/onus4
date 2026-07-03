@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 _MLB_STATE_KEYS = (
     "mlb_live_board", "mlb_game_alerts", "mlb_game_theses", "mlb_game_previews",
     "mlb_thesis_winrates", "mlb_game_signals", "mlb_repredict_queue",
-    "mlb_settlement_audit", "output_feed_v1",
+    "mlb_settlement_audit", "output_feed_v1", "mlb_clv_graded",
 )
 
 

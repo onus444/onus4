@@ -57,6 +57,10 @@ See `feed.example.json` for a full realistic instance. Shape:
       {market_type, games,            //   bias > 0 = projections run HIGH,
        bias, mae}, …                  //   mae = typical miss distance
     ],
+    "clv": [                          // closing-line value per type:
+      {market_type, bets, avg_clv,    //   avg_clv > 0 = our calls beat the
+       beat_close_rate}, …            //   market's closing price on average
+    ],
     "suppressed":  { total, by_reason: {reason: n} }
   },
   "bet_type_predictability": [        // what the product leads with
