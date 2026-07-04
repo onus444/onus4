@@ -32,13 +32,13 @@ open two windows of 'Windows PowerShell'
 
 5.paste this in the other one and press 'Enter'
 
-**python -m dashboard**
+**$env:ONUS4\_DASHBOARD\_PORT="8081"; python -m dashboard** 
 
 
 
 go here in any browser to see dashboard
 
-**http://127.0.0.1:8080/mlb/live**
+**http://127.0.0.1:8081/mlb/live**
 
 
 
