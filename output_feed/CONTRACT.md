@@ -15,7 +15,15 @@ contract holds.
 
 Run `output_feed.create_app(memory_db_path)` (a small FastAPI app) as its own
 process on the engine box, behind the operator's reverse proxy. It opens the
-engine DB **read-only** — there is no write path. Endpoints:
+engine DB **read-only** — there is no write path.
+
+**Auth.** When the engine sets `OUTPUT_FEED_API_KEY`, every route except
+`/health` requires a matching **`X-API-Key`** request header. The consumer sends
+this header on its server-side fetches; it is the shared secret that stops the
+world from fetching the **paid** angles directly and bypassing the paywall.
+(Entitlement — which *user* paid for which game — remains the consumer's job;
+this key only gates machine-to-machine access to the engine.) If the key is
+unset, the app is open (local/mock dev). Endpoints:
 
 | Method & path | Returns |
 |---|---|
@@ -61,6 +69,9 @@ See `feed.example.json` for a full realistic instance. Shape:
       {market_type, bets, avg_clv,    //   avg_clv > 0 = our calls beat the
        beat_close_rate}, …            //   market's closing price on average
     ],
+    "by_confidence": [                // hit-rate bucketed by confidence tier:
+      {tier, games, wins, hit_rate}   //   "HIGH-confidence calls hit N% over M"
+    ],                                //   tiers: high / medium / low
     "suppressed":  { total, by_reason: {reason: n} }
   },
   "bet_type_predictability": [        // what the product leads with
@@ -127,6 +138,19 @@ market has no line to check OR agrees it's `+EV`. A model-strong lean the market
 prices as `-EV` is shown as `strength: "lean"` with `market_verdict: "-EV"` — so
 the product never features a play the market fades as "strong."
 
+## Two surfaces, two lifetimes (important)
+- **`GET /feed` is a rolling, capped window** — today's games, `results` (≈150
+  newest), and `track_record` reflect a recent window and churn as time passes.
+  Its job is "the system is live and has been hitting lately," not an archive.
+- **`GET /games/{pk}/angles` and `GET /games/{pk}/results` are the PERMANENT
+  per-game record.** They read the durable append-only store, fully decoupled
+  from the `/feed` window: for **any** `game_pk` ever published they return the
+  angles + settled results **forever**, long after that game leaves `/feed`.
+  This is the "unlock once, yours forever" backbone — bind reveals to `game_pk`
+  / `angle_id` and re-fetch these routes at any time. Nothing but an operator's
+  explicit full niche wipe ever removes these rows; there is no time-based
+  pruning.
+
 ## Guarantees the engine makes
 - Every angle in `angles` (and every `GET /games/{pk}/angles` row) passed the
   hard pre-publish gate — `validation_gated` is always `true`. The angles the
@@ -138,6 +162,10 @@ the product never features a play the market fades as "strong."
 - Angles are only frozen into the feed once **final** (lineups confirmed, or
   first pitch imminent), so a revealed angle is the best read, not a thin
   pre-lineup placeholder.
+- `games[]` carries today's **full** slate at all hours (state `scheduled` early,
+  `pregame`/`live`/`final` later); `purchasable` is the single honest "ready to
+  sell right now" signal (false until angles freeze). `results_available` flips
+  true once a game's receipts exist.
 
 ## Versioning
 Pin `feed_version`. Additive fields (new keys) do NOT bump the version — tolerate

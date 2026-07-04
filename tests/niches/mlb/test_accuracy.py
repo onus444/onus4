@@ -108,3 +108,27 @@ def test_projection_bias_and_mae_accumulate_per_type():
                    for a in repo.type_projection_accuracy())
     finally:
         mem.close()
+
+
+# ------------------------------------------- confidence-tier hit rates (trust)
+def test_confidence_hit_rates_bucket_by_tier():
+    mem = MarketMemory(":memory:")
+    try:
+        repo = mem.mlb_thesis
+        # high (>=0.70): 2 settled, 2 wins; medium (>=0.45): 2 settled, 1 win.
+        cards = [(_thesis(1, 5.3, 3.0)[0], 0.80, 1),
+                 (_thesis(2, 4.0, 2.0)[0], 0.74, 1),
+                 (_thesis(3, 3.7, 2.0)[0], 0.55, 1),
+                 (_thesis(4, 3.7, 2.0)[0], 0.50, 0)]
+        for card, conf, won in cards:
+            card = {**card, "confidence": conf}
+            repo.record(card)
+            row = repo.pending_for_game(card["game_pk"])[0]
+            repo.settle(row["id"], bool(won), card["expected_value"])
+        rates = repo.confidence_hit_rates()
+        by_tier = {r["tier"]: r for r in rates}
+        assert [r["tier"] for r in rates] == ["high", "medium"]   # ordered
+        assert by_tier["high"]["games"] == 2 and by_tier["high"]["hit_rate"] == 1.0
+        assert by_tier["medium"]["games"] == 2 and by_tier["medium"]["hit_rate"] == 0.5
+    finally:
+        mem.close()

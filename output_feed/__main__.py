@@ -17,6 +17,10 @@ terminates TLS, pointed at the same memory DB the orchestrator writes.
     # or, after `pip install -e '.[dashboard]'`, the console command:
     onus4-feed --port 8090
 
+Set ``OUTPUT_FEED_API_KEY`` to require an ``X-API-Key`` header on every route but
+``/health`` — the shared secret the consumer sends so the paid angles can't be
+fetched around its paywall. Left unset, the app is open (local/mock dev).
+
 Requires the ``dashboard`` extra (fastapi + uvicorn): ``pip install -e '.[dashboard]'``.
 """
 

@@ -97,3 +97,43 @@ def test_feed_store_empty_db_returns_valid_v1(tmp_path):
 def fastapi_app(path):
     from output_feed import create_app
     return create_app(path)
+
+
+# ----------------------------------------------- API-key auth (paywall guard)
+def test_api_key_guards_every_route_but_health(tmp_path):
+    path = str(tmp_path / "mem.sqlite")
+    _seed(path)
+    from output_feed import create_app
+    client = TestClient(create_app(path, api_key="s3cret"))
+
+    # /health stays open (uptime probes / the proxy).
+    assert client.get("/health").status_code == 200
+    # Protected routes reject a missing or wrong key …
+    for p in ("/feed", "/games/776541/angles", "/games/776541/results"):
+        assert client.get(p).status_code == 401
+        assert client.get(p, headers={"X-API-Key": "nope"}).status_code == 401
+    # … and serve with the right key.
+    ok = {"X-API-Key": "s3cret"}
+    assert client.get("/feed", headers=ok).status_code == 200
+    assert client.get("/games/776541/angles", headers=ok).status_code == 200
+    assert client.get("/games/776541/results", headers=ok).status_code == 200
+
+
+def test_no_key_configured_leaves_everything_open(tmp_path):
+    # Local/mock dev: unset key → open app, so `npm run dev` needs no secret.
+    path = str(tmp_path / "mem.sqlite")
+    _seed(path)
+    from output_feed import create_app
+    client = TestClient(create_app(path))          # no api_key
+    assert client.get("/feed").status_code == 200
+    assert client.get("/games/776541/angles").status_code == 200
+
+
+def test_api_key_read_from_env(tmp_path, monkeypatch):
+    path = str(tmp_path / "mem.sqlite")
+    _seed(path)
+    monkeypatch.setenv("OUTPUT_FEED_API_KEY", "env-key")
+    from output_feed import create_app
+    client = TestClient(create_app(path))          # picks up the env key
+    assert client.get("/feed").status_code == 401
+    assert client.get("/feed", headers={"X-API-Key": "env-key"}).status_code == 200

@@ -18,8 +18,10 @@ __all__ = ["DISCLAIMER", "FEED_VERSION", "FEED_STATE_KEY", "build_feed",
            "FeedReadStore", "create_app"]
 
 
-def create_app(memory_db_path: str):
+def create_app(memory_db_path: str, api_key: str | None = None):
     """Lazy factory for the public read-only feed app (imports FastAPI only when
-    called) — the network seam a consumer product reads. See output_feed.server."""
+    called) — the network seam a consumer product reads. ``api_key`` (or the
+    ``OUTPUT_FEED_API_KEY`` env var) guards every route but /health. See
+    output_feed.server."""
     from output_feed.server import create_app as _create_app
-    return _create_app(memory_db_path)
+    return _create_app(memory_db_path, api_key=api_key)

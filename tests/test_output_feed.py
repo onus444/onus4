@@ -126,7 +126,7 @@ def test_build_feed_document_shape():
         # Trust hook: the track record + suppression + predictability blocks.
         assert set(feed["track_record"]) == {"winrates", "roi", "calibration",
                                              "projection_accuracy", "clv",
-                                             "suppressed"}
+                                             "by_confidence", "suppressed"}
         assert feed["bet_type_predictability"][0]["market_type"] \
             == "player_strikeouts"
     finally:

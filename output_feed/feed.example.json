@@ -61,139 +61,7 @@
       "results_available": true
     }
   ],
-  "angles": [
-    {
-      "angle_id": 1,
-      "feed_version": 1,
-      "game_pk": 776541,
-      "date_ct": "2026-07-03",
-      "home_team": "Toronto Blue Jays",
-      "away_team": "New York Yankees",
-      "first_pitch": "2026-07-03T23:07:00Z",
-      "player": "Aaron Judge",
-      "player_id": 592450,
-      "player_team": "NYY",
-      "market_type": "player_home_run",
-      "bet_type_label": "Player Home Run",
-      "side": "YES",
-      "line": 1.0,
-      "threshold_mode": "at_least",
-      "line_label": "1+ HR",
-      "headline": "BACK — Aaron Judge is a real threat to homer",
-      "model_prob": 0.19,
-      "confidence": 0.74,
-      "confidence_tier": "high",
-      "strength": "strong",
-      "predictability_tier": "medium",
-      "predictability_score": 0.55,
-      "thesis_ledger_id": 1,
-      "validation_gated": true,
-      "published_at": "2026-07-03T22:40:04.836283+00:00",
-      "market_verdict": "+EV",
-      "reasons": [
-        "hits a HR in 5.8% of PAs (well above league)",
-        "faces a starter allowing 1.6 HR/9",
-        "hitter-friendly park (factor 1.08)"
-      ]
-    },
-    {
-      "angle_id": 2,
-      "feed_version": 1,
-      "game_pk": 776541,
-      "date_ct": "2026-07-03",
-      "home_team": "Toronto Blue Jays",
-      "away_team": "New York Yankees",
-      "first_pitch": "2026-07-03T23:07:00Z",
-      "player": "Bo Bichette",
-      "player_id": 666182,
-      "player_team": "TOR",
-      "market_type": "player_hits",
-      "bet_type_label": "Player Hits",
-      "side": "YES",
-      "line": 0.5,
-      "threshold_mode": "over",
-      "line_label": "over 0.5 hits",
-      "headline": "BACK — Bo Bichette should record a hit",
-      "model_prob": 0.71,
-      "confidence": 0.6,
-      "confidence_tier": "medium",
-      "strength": "lean",
-      "predictability_tier": "medium",
-      "predictability_score": 0.5,
-      "thesis_ledger_id": 2,
-      "validation_gated": true,
-      "published_at": "2026-07-03T22:40:04.836283+00:00",
-      "market_verdict": "-EV",
-      "reasons": [
-        "contact hitter (.291 AVG)",
-        "market prices this rich — no edge"
-      ]
-    },
-    {
-      "angle_id": 3,
-      "feed_version": 1,
-      "game_pk": 776500,
-      "date_ct": "2026-07-03",
-      "home_team": "Washington Nationals",
-      "away_team": "Pittsburgh Pirates",
-      "first_pitch": "2026-07-02T22:45:00Z",
-      "player": "Esmerlyn Valdez",
-      "player_id": 700001,
-      "player_team": "PIT",
-      "market_type": "player_total_bases",
-      "bet_type_label": "Player Total Bases",
-      "side": "YES",
-      "line": 1.5,
-      "threshold_mode": "at_least",
-      "line_label": "2+ total bases",
-      "headline": "BACK — Esmerlyn Valdez should pile up total bases (2+)",
-      "model_prob": 0.71,
-      "confidence": 0.67,
-      "confidence_tier": "medium",
-      "strength": "strong",
-      "predictability_tier": "medium",
-      "predictability_score": 0.5,
-      "thesis_ledger_id": 3,
-      "validation_gated": true,
-      "published_at": "2026-07-03T22:40:04.836595+00:00",
-      "market_verdict": "+EV",
-      "reasons": [
-        "hot bat: .612 SLG over the last 15 games"
-      ]
-    },
-    {
-      "angle_id": 4,
-      "feed_version": 1,
-      "game_pk": 776500,
-      "date_ct": "2026-07-03",
-      "home_team": "Washington Nationals",
-      "away_team": "Pittsburgh Pirates",
-      "first_pitch": "2026-07-02T22:45:00Z",
-      "player": "Mitch Keller",
-      "player_id": 700002,
-      "player_team": "PIT",
-      "market_type": "player_strikeouts",
-      "bet_type_label": "Pitcher Strikeouts",
-      "side": "NO",
-      "line": 5.5,
-      "threshold_mode": "over",
-      "line_label": "over 5.5 strikeouts",
-      "headline": "FADE — Mitch Keller gets few strikeouts (under 5.5)",
-      "model_prob": 0.31,
-      "confidence": 0.62,
-      "confidence_tier": "medium",
-      "strength": "lean",
-      "predictability_tier": "high",
-      "predictability_score": 0.9,
-      "thesis_ledger_id": 4,
-      "validation_gated": true,
-      "published_at": "2026-07-03T22:40:04.836595+00:00",
-      "market_verdict": null,
-      "reasons": [
-        "7.0 K/9 vs a low-strikeout lineup (22% K)"
-      ]
-    }
-  ],
+  "angles": [],
   "results": [
     {
       "result_id": 2,
@@ -216,8 +84,8 @@
       "note": "Projected 4.6 strikeouts; faded over 5.5 strikeouts; he got 4 — the fade held.",
       "model_prob": 0.31,
       "confidence": 0.62,
-      "settled_at": "2026-07-03T22:40:04Z",
-      "published_at": "2026-07-03T22:40:04.837064+00:00"
+      "settled_at": "2026-07-04T07:56:18Z",
+      "published_at": "2026-07-04T07:56:18.406371+00:00"
     },
     {
       "result_id": 1,
@@ -239,9 +107,9 @@
       "cleared_by": 1.0,
       "note": "Projected 5.3 total bases; called 2+ total bases; he got 3 — cleared by 1.",
       "model_prob": 0.71,
-      "confidence": 0.67,
-      "settled_at": "2026-07-03T22:40:04Z",
-      "published_at": "2026-07-03T22:40:04.837064+00:00"
+      "confidence": 0.72,
+      "settled_at": "2026-07-04T07:56:18Z",
+      "published_at": "2026-07-04T07:56:18.406371+00:00"
     }
   ],
   "track_record": {
@@ -290,6 +158,21 @@
         "games": 1,
         "bias": 0.6,
         "mae": 0.6
+      }
+    ],
+    "clv": [],
+    "by_confidence": [
+      {
+        "tier": "high",
+        "games": 1,
+        "wins": 1,
+        "hit_rate": 1.0
+      },
+      {
+        "tier": "medium",
+        "games": 1,
+        "wins": 1,
+        "hit_rate": 1.0
       }
     ],
     "suppressed": {

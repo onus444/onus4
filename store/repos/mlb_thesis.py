@@ -239,6 +239,31 @@ class MLBThesisRepo:
         out.sort(key=lambda d: d["bets"], reverse=True)
         return out
 
+    def confidence_hit_rates(self, min_games: int = 1) -> list[dict]:
+        """Historical call hit-rate bucketed by CONFIDENCE tier over settled
+        angles — the 'do the confident calls actually hit more' trust stat. The
+        tier cutpoints mirror ``output_feed.schema.confidence_tier`` (high >=
+        0.70, medium >= 0.45, else low). Ordered high → low. Pure read."""
+        rows = self._db.query(
+            "SELECT CASE WHEN confidence >= 0.70 THEN 'high' "
+            "            WHEN confidence >= 0.45 THEN 'medium' "
+            "            ELSE 'low' END AS tier, "
+            "       COUNT(*) AS games, COALESCE(SUM(outcome),0) AS wins "
+            "FROM mlb_thesis_ledger "
+            "WHERE outcome IS NOT NULL AND confidence IS NOT NULL "
+            "GROUP BY tier")
+        order = {"high": 0, "medium": 1, "low": 2}
+        out = []
+        for r in rows:
+            games = int(r["games"])
+            if games < min_games:
+                continue
+            wins = int(r["wins"])
+            out.append({"tier": r["tier"], "games": games, "wins": wins,
+                        "hit_rate": round(wins / games, 3) if games else None})
+        out.sort(key=lambda d: order.get(d["tier"], 9))
+        return out
+
     def type_projection_accuracy(self, min_games: int = 1) -> list[dict]:
         """Per-market_type POINT-ESTIMATE accuracy over settled angles that
         carried a projection: mean signed error (``bias`` — positive means the
