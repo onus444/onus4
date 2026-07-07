@@ -165,12 +165,49 @@ def test_snapshot_never_raises_without_memory():
 def test_feed_surfaces_angle_throughput():
     mem = MarketMemory(":memory:")
     try:
+        # Scan-only fields (gate suppressions) pass through from the snapshot...
         mem.system.set_system_state("mlb_angle_metrics", {
-            "games_in_window": 6, "angles_published_today": 11,
-            "empty_cycle": False, "angles_suppressed_total": 2})
+            "angles_suppressed_total": 2,
+            "angles_suppressed_by_reason": {"scratched:injury": 2}})
         feed = build_feed(mem, board={})
-        assert feed["throughput"]["games_in_window"] == 6
-        assert feed["throughput"]["angles_published_today"] == 11
-        assert feed["throughput"]["empty_cycle"] is False
+        tp = feed["throughput"]
+        assert tp["angles_suppressed_total"] == 2
+        assert tp["angles_suppressed_by_reason"] == {"scratched:injury": 2}
+        # ...but the game/angle counters are DERIVED from the shipped arrays, so
+        # an empty board reports zeros regardless of any stale snapshot value.
+        assert tp["games_in_window"] == 0
+        assert tp["angles_published_today"] == 0
+        assert tp["empty_cycle"] is False
+    finally:
+        mem.close()
+
+
+def test_throughput_counters_match_the_games_and_angles_shipped():
+    # The counters must agree with games[]/angles[] in the SAME document — the
+    # drift bug where throughput reported 0 games while games[] had a full slate.
+    mem = MarketMemory(":memory:")
+    try:
+        publish_game_angles(mem, _game(777), [_card()])      # 1 angle, game 777
+        # A stale snapshot with contradictory counts must NOT win.
+        mem.system.set_system_state("mlb_angle_metrics", {
+            "games_in_window": 0, "games_with_angles": 8,
+            "angles_published_today": 0})
+        board = {"as_of": 1.0, "games": [
+            {"game_pk": 777, "state": "pregame",
+             "theses": [], "theses_status": "ready"},
+            {"game_pk": 778, "state": "pregame",
+             "theses": [], "theses_status": "empty"},
+            {"game_pk": 779, "state": "final",
+             "theses": [], "theses_status": None}]}
+        feed = build_feed(mem, board=board, now_fn=lambda: 1.0)
+        tp, games, angles = (feed["throughput"], feed["games"], feed["angles"])
+        # Every counter equals what the shipped arrays actually say.
+        assert tp["games_finalized"] == sum(
+            1 for g in games if g["state"] == "final") == 1
+        assert tp["games_in_window"] + tp["games_finalized"] == len(games) == 3
+        assert tp["games_with_angles"] == sum(
+            1 for g in games if g["n_angles"] > 0) == 1
+        assert tp["games_no_angles"] == 1                    # 778 cleared empty
+        assert tp["angles_published_today"] == len(angles) == 1
     finally:
         mem.close()

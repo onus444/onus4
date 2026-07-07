@@ -28,16 +28,21 @@ def build_feed(memory, board: dict | None = None,
     rather than raising — a partially-warm engine still produces a valid feed."""
     board = board if board is not None else _stored_board(memory)
     date_ct = _today_ct()
+    # Assemble the two shipped arrays FIRST, then derive the throughput game/angle
+    # counters from exactly these — so throughput can never contradict the game
+    # list in the same document (the counters are consistent by construction).
+    games = [_free_game_view(g, memory)
+             for g in (board or {}).get("games") or []]
+    angles = _published_angles(memory, date_ct)
     return {
         "feed_version": FEED_VERSION,
         "generated_at": now_fn(),
         "date_ct": date_ct,
         "disclaimer": DISCLAIMER,
         "scan": _scan_block(board, scan_interval_seconds),
-        "throughput": _throughput(memory),
-        "games": [_free_game_view(g, memory)
-                  for g in (board or {}).get("games") or []],
-        "angles": _published_angles(memory, date_ct),
+        "throughput": _throughput(memory, games, angles),
+        "games": games,
+        "angles": angles,
         "results": _recent_results(memory),
         "track_record": _track_record(memory),
         "bet_type_predictability": _predictability(memory),
@@ -66,16 +71,51 @@ def _scan_block(board: dict | None, scan_interval_seconds) -> dict:
     }
 
 
-def _throughput(memory) -> dict:
-    """The per-scan angle-throughput summary (games in window, angles built
-    today, gate suppressions, the empty-cycle flag) — the free-tier 'how much
-    have we analyzed today' signal and the operator's health check. Empty when
-    the niche hasn't published metrics yet."""
+def _throughput(memory, games: list, angles: list) -> dict:
+    """The free-tier angle-throughput summary. The game/angle counters are
+    derived HERE from the same ``games``/``angles`` shipped in this document, so
+    they can never contradict the game list. The scan-only fields (gate
+    suppressions, thin-enrichment rate, cached count) are carried over from the
+    per-scan snapshot the niche published. Empty when neither is available."""
     try:
         raw = memory.system.get_system_state("mlb_angle_metrics") or {}
     except Exception:  # noqa: BLE001
-        return {}
-    return raw if isinstance(raw, dict) else {}
+        raw = {}
+    stored = raw if isinstance(raw, dict) else {}
+    return _reconcile_throughput(stored, games, angles)
+
+
+def _reconcile_throughput(stored: dict, games: list, angles: list) -> dict:
+    """Overlay the game/angle counters — computed from the feed's own
+    ``games``/``angles`` — onto the scan-time snapshot's remaining fields. Pure;
+    the single place the throughput block is made self-consistent.
+
+    ``games_in_window`` is the non-final games actively worked (so
+    ``games_in_window + games_finalized == len(games)``); ``games_with_angles``
+    are games with at least one active angle; ``games_no_angles`` are non-final
+    games the engine has definitively cleared as 'no angles';
+    ``angles_published_today`` is the angle rows shipped in this document."""
+    games = games or []
+    angles = angles or []
+    finalized = sum(1 for g in games if g.get("state") == "final")
+    in_window = len(games) - finalized
+    with_angles = sum(1 for g in games if (g.get("n_angles") or 0) > 0)
+    no_angles = sum(1 for g in games
+                    if g.get("state") != "final"
+                    and g.get("angles_status") == "empty")
+    published_today = len(angles)
+    out = dict(stored)
+    out.update({
+        "games_in_window": in_window,
+        "games_with_angles": with_angles,
+        "games_no_angles": no_angles,
+        "games_finalized": finalized,
+        "angles_published_today": published_today,
+        # In-window games but nothing published is the honest 'empty cycle' bit.
+        "empty_cycle": bool(in_window > 0 and with_angles == 0
+                            and published_today == 0),
+    })
+    return out
 
 
 def _free_game_view(game: dict, memory=None) -> dict:
