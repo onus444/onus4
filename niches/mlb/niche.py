@@ -397,11 +397,14 @@ class MLBNiche(Niche):
         # tier so the board / feed can downweight low-predictability types.
         from bet_priority import stamp_predictability
         stamp_predictability(cards, ctx.get("mlb_bet_priority"))
+        starters = tuple(n for n in (book.away_starter.name,
+                                     book.home_starter.name) if n)
         return classify_build(
             cards, lineups_confirmed=bool(book.lineups_confirmed),
             minutes_out=minutes_out,
             final_attempt_minutes=cfg_get(
-                self.config, "mlb_thesis_final_attempt_minutes", 20))
+                self.config, "mlb_thesis_final_attempt_minutes", 20),
+            starters=starters)
 
     def _gate_cards(self, cards: list[dict]) -> list[dict]:
         """Split the built cards into publishable vs disqualified, persisting
@@ -632,26 +635,42 @@ class MLBNiche(Niche):
                 log.exception("mlb: cache game previews failed")
 
     def _refresh_game_theses(self, slate, ctx: dict, now: float) -> None:
-        """Drive each coming-up game toward a definitive angle verdict, caching it
-        to system_state (keyed by pk) so the dashboard shows angles — or a clear
-        "no angles" — for every game in the ~60-min window, independent of the
-        one-time Discord push. A fresh mid-day/morning start immediately backfills
-        the games already inside the window.
+        """Drive each coming-up game toward its angle verdict and publish on a
+        two-stage timeline, caching each to system_state (keyed by pk) so the
+        dashboard shows angles — or a clear "no angles" — for every in-window
+        game. A fresh mid-day/morning start immediately backfills the window.
 
-        Each scan re-attempts every game that hasn't reached a *final* verdict
-        yet. The dashboard cache is refreshed with the best definitive build so
-        far every scan (so a starters-only read shows immediately), but the
-        **immutable output_feed is written only when the build is final** — the
-        lineups are confirmed (best data), or first pitch is imminent and they
-        never posted. This keeps thin, pre-lineup angles out of the public feed
-        (they can't be superseded once published) while the engine keeps trying
-        to upgrade a game to a lineup-confirmed build. Final / out-of-window
-        games are skipped. Best-effort — never raises."""
+        Two publish stages, same good data — a timing decision, not a quality one:
+
+          * PRELIMINARY (the wide early window): a lineup-INDEPENDENT angle — a
+            pitcher-strikeout call, built entirely from the confirmed probable
+            starter — publishes early, honestly labelled ``preliminary``, so the
+            day's pitcher angles are live hours ahead. It is NOT recorded to the
+            graded ledger yet (grading purity: only final angles are graded and
+            sold as confident). Batter props stay lineup-gated — no early read is
+            fabricated for a hitter who may not start.
+          * FINAL (lineups confirmed, or first pitch imminent): the full card is
+            recorded to the ledger and published. Each preliminary angle MATURES
+            IN PLACE to final under the same ``angle_id`` — a buyer keeps the
+            exact angle they unlocked, now the confirmed call.
+
+        Buyer protection: a published pitcher angle whose starter is no longer
+        the listed starter (scratched / swapped) is invalidated, so a buyer is
+        told honestly rather than left holding a dead call. A game whose FINAL
+        build is already published needs no more work; everything else is
+        re-attempted each scan to mature / update. Final / out-of-window games
+        are skipped. Best-effort — never raises."""
         from niches.mlb.game_schedule import in_delivery_window
         from niches.mlb.slate import FINAL, game_start_epoch
-        lead_min = cfg_get(self.config, "mlb_game_alert_lead_minutes", 60)
+        from niches.mlb.staging import stage_cards
+        from output_feed import publish_game_angles
         final_publish_min = cfg_get(
             self.config, "mlb_thesis_final_publish_minutes", 5)
+        # The early window: how far ahead a lineup-independent (pitcher) angle may
+        # publish preliminary. Widens the old 60-min alert lead so pitcher angles
+        # are live hours ahead; batter props still only appear at the final call.
+        prelim_lead = cfg_get(
+            self.config, "mlb_thesis_preliminary_lead_minutes", 240)
         try:
             games = slate.games()
         except Exception:  # noqa: BLE001 — empty slate is valid
@@ -665,42 +684,45 @@ class MLBNiche(Niche):
                 continue
             key = str(int(pk))
             cached = store.get(key)
-            # A game whose FINAL build we've already published needs no more
-            # work; a not-yet-final (thin, pre-lineup) build falls through so the
-            # next scan keeps trying to upgrade it once lineups post.
+            # A game whose FINAL build we've already published is done; a not-yet-
+            # final (preliminary / pending) game falls through to be matured.
             if isinstance(cached, dict) and cached.get("final"):
                 continue
             try:
                 if slate.game_state(g) == FINAL:
                     continue
-                if not in_delivery_window(g.get("game_datetime"), now, lead_min):
+                if not in_delivery_window(g.get("game_datetime"), now,
+                                          prelim_lead):
                     continue
                 epoch = game_start_epoch(g.get("game_datetime"))
                 minutes_out = (epoch - now) / 60.0 if epoch is not None else 0.0
                 build = self._build_thesis(g, ctx, minutes_out)
-                if not build.is_definitive:   # pending → retry next scan
-                    continue
-                # A build is FINAL — safe to freeze into the immutable feed — when
-                # its cast came from confirmed lineups, or first pitch is so close
-                # that lineups aren't coming and the best-effort read is all we'll
-                # get. Non-final definitive builds still refresh the dashboard
-                # cache, but are re-attempted next scan for the lineup upgrade.
+                # FINAL when the cast is confirmed, or first pitch is so close the
+                # lineups aren't coming and the best-effort read is the answer.
                 final = bool(build.lineups_confirmed
                              or minutes_out <= final_publish_min)
-                already_published = bool(cached and cached.get("feed_published"))
-                if build.cards and final and not already_published:
-                    self._record_theses(build.cards)
-                    # Freeze the gate-passed angles into the output_feed contract
-                    # (immutable angle_id per card). After _record_theses so each
-                    # row can reference its ledger id.
-                    from output_feed import publish_game_angles
-                    publish_game_angles(self.memory, g, build.cards)
-                    already_published = True
-                env = build.envelope(now)
-                env["final"] = final
-                env["feed_published"] = already_published
-                store[key] = env
-                changed = True
+                # Stage the gate-passed cards for THIS publish: final → all cards;
+                # else only the lineup-independent (pitcher-K) cards, preliminary.
+                staged = stage_cards(build.all_cards, final=final)
+                pub_cards = [c for c, _, _ in staged]
+                if pub_cards:
+                    # Only the FINAL card enters the graded ledger; a preliminary
+                    # call is feed-only until it matures. _record_theses first so
+                    # a maturing row can link its ledger id.
+                    if final:
+                        self._record_theses(pub_cards)
+                    publish_game_angles(self.memory, g, build.all_cards,
+                                        final=final)
+                # Buyer protection: strike any published angle whose starter is
+                # no longer starting this game.
+                self._invalidate_dropped_angles(g, build)
+                # Cache when there's something to show (published cards) or a
+                # definitive verdict (a plain 'no angles'); a still-pending game
+                # with nothing yet caches nothing, so the next scan keeps trying.
+                if pub_cards or build.is_definitive:
+                    store[key] = self._theses_cache_entry(
+                        build, pub_cards, final, now)
+                    changed = True
             except Exception:  # noqa: BLE001 — one game ≠ skip the rest
                 log.exception("mlb: thesis refresh failed for %s", pk)
         if not changed:
@@ -712,6 +734,56 @@ class MLBNiche(Niche):
             self.memory.system.set_system_state(self._GAME_THESES_KEY, store)
         except Exception:  # noqa: BLE001 — dashboard cache is best-effort
             log.exception("mlb: cache game theses failed")
+
+    def _theses_cache_entry(self, build, pub_cards: list, final: bool,
+                            now: float) -> dict:
+        """The dashboard cache envelope for one game's build. Shows the published
+        cards (preliminary or final) as ``ready``; an EMPTY verdict as a plain
+        'no angles'; a still-pending game as neither (its early read carries the
+        board). ``final`` is set ONLY for the confirmed call, so a preliminary
+        game is re-attempted each scan to mature."""
+        if pub_cards:
+            status, cards, reason = "ready", list(pub_cards), build.reason
+        elif build.is_definitive:            # a genuine EMPTY verdict
+            status, cards, reason = build.status, [], build.reason
+        else:                                # still resolving — no verdict yet
+            status, cards, reason = None, [], build.reason
+        return {"status": status, "cards": cards, "reason": reason,
+                "as_of": now, "lineups_confirmed": bool(build.lineups_confirmed),
+                "final": final, "feed_published": bool(pub_cards),
+                "stage": ("final" if final else "preliminary") if pub_cards
+                else None}
+
+    def _invalidate_dropped_angles(self, game: dict, build) -> None:
+        """Buyer protection for the earlier publish: invalidate any already-
+        published, not-yet-matured pitcher angle whose starter is no longer one
+        of this game's listed starters (a scratched / swapped probable). Fires
+        ONLY on a positive signal — BOTH starters resolved and the angle's
+        pitcher isn't one of them — so a mere dip below the confidence bar or a
+        transient unresolved starter never invalidates a live call. Best-effort;
+        a final angle (already graded) is never touched."""
+        repo = getattr(self.memory, "output_feed", None) if self.memory else None
+        if repo is None:
+            return
+        starters = {s for s in build.starters if s}
+        if len(starters) < 2:            # incomplete picture — don't guess scratch
+            return
+        pk = game.get("game_id") or game.get("game_pk")
+        try:
+            from niches.mlb.staging import preliminary_eligible
+            from output_feed import invalidate_game_angles
+            published = repo.angles_for_game(pk)
+            dead = [r.get("angle_id") for r in published
+                    if not r.get("invalidated")
+                    and r.get("stage") != "final"
+                    and preliminary_eligible(r.get("market_type"))
+                    and r.get("player") not in starters]
+            if dead:
+                invalidate_game_angles(
+                    self.memory, dead,
+                    "starter scratched — no longer the game's listed starter")
+        except Exception:  # noqa: BLE001 — invalidation is best-effort
+            log.exception("mlb: dropped-angle invalidation failed for %s", pk)
 
     def settle_due_theses(self, now: float) -> int:
         """Per-scan housekeeping: settle delivered theses whose game has finaled,

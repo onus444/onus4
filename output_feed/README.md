@@ -34,13 +34,15 @@ points at wherever the proxy exposes this (e.g. `https://feed.yourdomain.com`).
 ## The two read surfaces
 
 1. **`output_feed_angles` (SQLite table, durable, append-only).** Every
-   gate-passed angle the engine ever published, one immutable row each, with a
-   stable `angle_id`. This is what reveal-state / billing keys against and what
-   honest history is rebuilt from. Rows are written INSERT-OR-IGNORE on the
-   `(game_pk, player, market_type)` identity — once published, never mutated.
-   `thesis_ledger_id` links to the engine's evidence + settled outcome for the
-   angle (exposed through the track-record block, not by letting consumers
-   join engine tables).
+   gate-passed angle the engine ever published, keyed on the `(game_pk, player,
+   market_type)` identity with a stable `angle_id` — what reveal-state / billing
+   keys against and what honest history is rebuilt from. A `final` angle is
+   immutable; a `preliminary` angle (a pitcher call published early) has exactly
+   one permitted transition — it matures in place to `final` under the same
+   `angle_id` (see `stage`/CONTRACT.md). `thesis_ledger_id` links to the engine's
+   evidence + settled outcome for the angle (exposed through the track-record
+   block, not by letting consumers join engine tables), and is set only once the
+   angle is `final` — preliminary calls are never graded.
 
 2. **`output_feed_v1` (system_state key, the current-feed snapshot).** A single
    versioned JSON document refreshed every scan. A consumer's thin API serves
@@ -62,11 +64,12 @@ points at wherever the proxy exposes this (e.g. `https://feed.yourdomain.com`).
     "game_pk", "home_team", "away_team", "first_pitch", "state",
     "home_pitcher", "away_pitcher",
     "intel": ["plain-language what-we-gathered bullets"],
-    "n_angles",                       // the tease — count only
-    "angles_status", "angles_reason"  // ready / empty ("why not") verdicts
+    "n_angles",                       // the tease — active count only
+    "angles_status", "angles_reason", // ready / empty ("why not") verdicts
+    "stage", "pending", "invalidated_angle_ids"  // two-stage timing (CONTRACT.md)
   } ],
   "angles": [ {                       // paid tier: the published angles
-    "angle_id",                       // stable, immutable — key reveals to this
+    "angle_id",                       // stable — key reveals to this
     "feed_version", "game_pk", "date_ct", "home_team", "away_team",
     "first_pitch", "player", "player_id", "player_team",
     "market_type", "bet_type_label", "side", "line", "threshold_mode",
@@ -76,7 +79,10 @@ points at wherever the proxy exposes this (e.g. `https://feed.yourdomain.com`).
     "predictability_tier",            // bet-TYPE tier (bet_priority)
     "predictability_score",
     "reasons": ["reasoning bullets"],
-    "thesis_ledger_id", "validation_gated": true, "published_at"
+    "thesis_ledger_id", "validation_gated": true, "published_at",
+    "stage",                          // "final" | "preliminary" (early call)
+    "pending", "caveat",              // what a preliminary call awaits + banner
+    "invalidated", "invalidated_reason", "invalidated_at"  // buyer protection
   } ],
   "track_record": {                   // free tier: the trust hook
     "winrates":    [per (market_type, side): games, wins, win_rate],

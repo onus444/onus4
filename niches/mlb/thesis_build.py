@@ -35,6 +35,24 @@ class ThesisBuild:
     # last call). The publish layer reads this to keep a thin, pre-lineup build
     # out of the immutable feed until lineups post or first pitch is imminent.
     lineups_confirmed: bool = False
+    # EVERY gate-passed card, regardless of the ready/pending/empty verdict — the
+    # substrate for the EARLY (preliminary) publish. When a game is still pending
+    # on lineups, ``cards`` is empty (the delivered card must be the complete set)
+    # but ``all_cards`` still carries the lineup-independent pitcher-strikeout
+    # angles, which are publishable early. Always equals ``cards`` for a ready
+    # build.
+    all_cards: list = field(default_factory=list)
+    # The game's resolved probable-starter names — the ground truth for buyer-
+    # protection invalidation (a published pitcher angle whose starter is no
+    # longer one of these was scratched / swapped).
+    starters: tuple = ()
+
+    def __post_init__(self) -> None:
+        # Invariant: ``all_cards`` carries at least what ``cards`` does. A build
+        # constructed directly with only ``cards`` (a ready build) back-fills it,
+        # so the early-publish path always sees the gate-passed cards.
+        if not self.all_cards and self.cards:
+            object.__setattr__(self, "all_cards", list(self.cards))
 
     @property
     def is_definitive(self) -> bool:
@@ -49,7 +67,8 @@ class ThesisBuild:
 
 
 def classify_build(cards: list, *, lineups_confirmed: bool, minutes_out: float,
-                   final_attempt_minutes: float) -> ThesisBuild:
+                   final_attempt_minutes: float,
+                   starters: tuple = ()) -> ThesisBuild:
     """Turn a raw build into a verdict.
 
     The rules, in order:
@@ -62,19 +81,30 @@ def classify_build(cards: list, *, lineups_confirmed: bool, minutes_out: float,
         gets and nothing cleared — a genuine "no angles", stated plainly.
       * No angles + last call reached → ``empty``: lineups/data never arrived in
         time; say so rather than retry forever.
-      * Otherwise → ``pending``: still early, still resolving."""
+      * Otherwise → ``pending``: still early, still resolving.
+
+    ``all_cards`` carries every gate-passed card on EVERY verdict (the early-
+    publish substrate) even when ``cards`` is withheld from a pending build;
+    ``starters`` rides through for buyer-protection invalidation."""
+    all_cards = list(cards or [])
+    starters = tuple(starters)
     last_call = minutes_out <= final_attempt_minutes
     if cards:
         if lineups_confirmed or last_call:
             return ThesisBuild(READY, cards,
-                               lineups_confirmed=lineups_confirmed)
+                               lineups_confirmed=lineups_confirmed,
+                               all_cards=all_cards, starters=starters)
         return ThesisBuild(PENDING, reason="starters priced; awaiting lineups "
-                                           "for the full card")
+                                           "for the full card",
+                           all_cards=all_cards, starters=starters)
     if lineups_confirmed:
         return ThesisBuild(EMPTY, reason="lineups posted, but no player has a "
                                          "data-backed angle worth calling",
-                           lineups_confirmed=True)
+                           lineups_confirmed=True, all_cards=all_cards,
+                           starters=starters)
     if last_call:
         return ThesisBuild(EMPTY, reason="no lineups or usable data by first "
-                                         "pitch — nothing to call")
-    return ThesisBuild(PENDING, reason="awaiting lineups / season data")
+                                         "pitch — nothing to call",
+                           all_cards=all_cards, starters=starters)
+    return ThesisBuild(PENDING, reason="awaiting lineups / season data",
+                       all_cards=all_cards, starters=starters)

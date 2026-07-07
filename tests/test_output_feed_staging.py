@@ -1,0 +1,166 @@
+"""output_feed staging: the earlier-publish lifecycle. A lineup-independent
+pitcher angle publishes EARLY as preliminary, matures IN PLACE to final under the
+same angle_id when lineups confirm, and can be invalidated for buyer protection —
+all additive to the frozen v1 contract (old rows read back as plain final)."""
+
+from output_feed import (build_feed, invalidate_game_angles,
+                         publish_game_angles)
+from output_feed.schema import angle_view
+from store.market_memory import MarketMemory
+
+
+def _k(game_pk=555, market_verdict="+EV"):
+    return {"game_pk": game_pk, "player": "Ace Starter", "player_id": 7,
+            "player_team": "TOR", "market_type": "player_strikeouts",
+            "line": 6.5, "threshold_mode": "at_least", "side": "OVER",
+            "headline": "OVER — Ace misses bats", "model_prob": 0.58,
+            "confidence": 0.74, "line_label": "6+ Ks", "strength": "strong",
+            "market_verdict": market_verdict, "reasons": ["29% K rate"]}
+
+
+def _hr(game_pk=555):
+    return {"game_pk": game_pk, "player": "Big Slugger", "player_id": 42,
+            "player_team": "NYY", "market_type": "player_home_run", "line": 1,
+            "threshold_mode": "at_least", "side": "YES", "confidence": 0.7,
+            "headline": "BACK Slugger", "model_prob": 0.19, "reasons": ["power"]}
+
+
+def _game(pk=555):
+    return {"game_id": pk, "home_team": "Toronto Blue Jays",
+            "away_team": "New York Yankees",
+            "game_datetime": "2026-07-07T23:07:00Z"}
+
+
+def _board(pk=555):
+    return {"as_of": 1000.0, "games": [{
+        "game_pk": pk, "home_team": "Toronto Blue Jays",
+        "away_team": "New York Yankees", "state": "pregame",
+        "game_datetime": "2026-07-07T23:07:00Z",
+        "home_pitcher": "Ace Starter", "away_pitcher": "Soft Tosser",
+        "intel": [], "theses": [], "theses_status": None, "theses_reason": ""}]}
+
+
+def test_preliminary_publish_marks_stage_and_withholds_batter_props():
+    mem = MarketMemory(":memory:")
+    try:
+        # Early window (final=False): only the pitcher-K angle publishes, as
+        # preliminary; the batter HR angle is withheld until lineups post.
+        assert publish_game_angles(mem, _game(), [_k(), _hr()], final=False) == 1
+        rows = mem.output_feed.angles_for_game(555)
+        assert len(rows) == 1
+        view = angle_view(rows[0])
+        assert view["market_type"] == "player_strikeouts"
+        assert view["stage"] == "preliminary"
+        assert view["pending"] == ["confirmed_lineup"]
+        assert view["caveat"] and "Preliminary" in view["caveat"]
+        assert view["invalidated"] is False
+    finally:
+        mem.close()
+
+
+def test_preliminary_matures_in_place_to_final_same_angle_id():
+    mem = MarketMemory(":memory:")
+    try:
+        publish_game_angles(mem, _game(), [_k(market_verdict=None)], final=False)
+        prelim = mem.output_feed.angles_for_game(555)[0]
+        assert prelim["stage"] == "preliminary"
+        # market_line pending too (no verdict priced yet).
+        assert angle_view(prelim)["pending"] == ["confirmed_lineup", "market_line"]
+        prelim_id = prelim["angle_id"]
+
+        # Lineups confirm (final=True): the K angle matures IN PLACE (same id,
+        # refreshed read), and the batter angle now enters as a fresh final.
+        assert publish_game_angles(mem, _game(), [_k(), _hr()], final=True) == 2
+        rows = {r["market_type"]: r for r in mem.output_feed.angles_for_game(555)}
+        assert rows["player_strikeouts"]["angle_id"] == prelim_id     # SAME id
+        assert rows["player_strikeouts"]["stage"] == "final"
+        assert angle_view(rows["player_strikeouts"])["pending"] == []
+        assert rows["player_strikeouts"]["caveat"] is None
+        assert rows["player_strikeouts"]["market_verdict"] == "+EV"    # refreshed
+        assert rows["player_home_run"]["stage"] == "final"
+    finally:
+        mem.close()
+
+
+def test_final_angle_is_immutable_never_downgraded():
+    mem = MarketMemory(":memory:")
+    try:
+        publish_game_angles(mem, _game(), [_k()], final=True)
+        first = mem.output_feed.angles_for_game(555)[0]
+        # A later preliminary re-attempt for the same identity is a no-op.
+        assert publish_game_angles(mem, _game(), [_k(market_verdict=None)],
+                                   final=False) == 1
+        after = mem.output_feed.angles_for_game(555)[0]
+        assert after == first                       # untouched, still final
+    finally:
+        mem.close()
+
+
+def test_append_or_mature_return_codes():
+    mem = MarketMemory(":memory:")
+    try:
+        repo = mem.output_feed
+        from output_feed.schema import angle_row
+        pre = angle_row(_k(), _game(), published_at="t", stage="preliminary",
+                        pending=["confirmed_lineup"])
+        fin = angle_row(_k(), _game(), published_at="t", stage="final")
+        assert repo.append_or_mature(pre) == "inserted"
+        assert repo.append_or_mature(pre) == "preliminary"   # stays stable
+        assert repo.append_or_mature(fin) == "matured"
+        assert repo.append_or_mature(fin) == "final"         # immutable
+    finally:
+        mem.close()
+
+
+def test_invalidate_is_idempotent_and_flags_buyer_protection():
+    mem = MarketMemory(":memory:")
+    try:
+        publish_game_angles(mem, _game(), [_k()], final=False)
+        angle_id = mem.output_feed.angles_for_game(555)[0]["angle_id"]
+        assert invalidate_game_angles(mem, [angle_id], "scratched") == 1
+        assert invalidate_game_angles(mem, [angle_id], "scratched") == 0  # again
+        view = angle_view(mem.output_feed.get_angle(angle_id))
+        assert view["invalidated"] is True
+        assert view["invalidated_reason"] == "scratched"
+        assert view["invalidated_at"]
+    finally:
+        mem.close()
+
+
+def test_reader_game_view_purchasable_on_preliminary_and_reports_stage():
+    mem = MarketMemory(":memory:")
+    try:
+        # No angles yet → not purchasable.
+        feed = build_feed(mem, board=_board(), now_fn=lambda: 2000.0)
+        g = feed["games"][0]
+        assert g["purchasable"] is False and g["n_angles"] == 0
+        assert g["stage"] is None
+
+        # Preliminary K published → purchasable immediately, stage=preliminary,
+        # pending surfaced at the game level.
+        publish_game_angles(mem, _game(), [_k()], final=False)
+        feed = build_feed(mem, board=_board(), now_fn=lambda: 2000.0)
+        g = feed["games"][0]
+        assert g["purchasable"] is True and g["n_angles"] == 1
+        assert g["stage"] == "preliminary"
+        assert g["pending"] == ["confirmed_lineup"]
+        assert g["invalidated_angle_ids"] == []
+    finally:
+        mem.close()
+
+
+def test_reader_game_view_excludes_invalidated_from_purchasable():
+    mem = MarketMemory(":memory:")
+    try:
+        publish_game_angles(mem, _game(), [_k()], final=False)
+        angle_id = mem.output_feed.angles_for_game(555)[0]["angle_id"]
+        invalidate_game_angles(mem, [angle_id], "scratched")
+        feed = build_feed(mem, board=_board(), now_fn=lambda: 2000.0)
+        g = feed["games"][0]
+        # The only angle is dead → not purchasable, but the id is reported so a
+        # prior buyer sees the honest update.
+        assert g["purchasable"] is False and g["n_angles"] == 0
+        assert g["stage"] is None
+        assert g["invalidated_angle_ids"] == [angle_id]
+    finally:
+        mem.close()

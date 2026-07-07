@@ -34,13 +34,18 @@
       "home_pitcher": "Jose Berrios",
       "away_pitcher": "Carlos Rodon",
       "intel": [
-        "Lineups confirmed — Judge batting 2nd, Bichette 3rd",
+        "Probable starters confirmed — early pitcher reads are live",
         "Hitter-friendly park and wind blowing out"
       ],
       "n_angles": 2,
       "angles_status": "ready",
       "angles_reason": "",
       "purchasable": true,
+      "stage": "preliminary",
+      "pending": [
+        "confirmed_lineup"
+      ],
+      "invalidated_angle_ids": [],
       "results_available": false
     },
     {
@@ -58,10 +63,97 @@
       "angles_status": "ready",
       "angles_reason": "",
       "purchasable": true,
+      "stage": "final",
+      "pending": [],
+      "invalidated_angle_ids": [],
       "results_available": true
     }
   ],
-  "angles": [],
+  "angles": [
+    {
+      "angle_id": 6,
+      "feed_version": 1,
+      "game_pk": 776541,
+      "date_ct": "2026-07-03",
+      "home_team": "Toronto Blue Jays",
+      "away_team": "New York Yankees",
+      "first_pitch": "2026-07-03T23:07:00Z",
+      "player": "Carlos Rodon",
+      "player_id": 607074,
+      "player_team": "New York Yankees",
+      "market_type": "player_strikeouts",
+      "bet_type_label": "Strikeouts",
+      "side": "OVER",
+      "line": 6.5,
+      "threshold_mode": "at_least",
+      "line_label": "7+ strikeouts",
+      "headline": "OVER — Rodon has the whiff stuff to clear this",
+      "model_prob": 0.58,
+      "confidence": 0.74,
+      "confidence_tier": "high",
+      "strength": "strong",
+      "market_verdict": "+EV",
+      "predictability_tier": "high",
+      "predictability_score": 0.871,
+      "thesis_ledger_id": null,
+      "validation_gated": true,
+      "published_at": "2026-07-03T18:20:11.004521+00:00",
+      "stage": "preliminary",
+      "caveat": "Preliminary — built from the confirmed probable starter before lineups post. The call stands; the projection may refine slightly once the opposing lineup is set. Matures in place; you keep the same angle.",
+      "invalidated": false,
+      "invalidated_reason": null,
+      "invalidated_at": null,
+      "reasons": [
+        "29% strikeout rate on the season",
+        "faces a lineup that whiffs at a top-5 clip vs lefties"
+      ],
+      "pending": [
+        "confirmed_lineup"
+      ]
+    },
+    {
+      "angle_id": 7,
+      "feed_version": 1,
+      "game_pk": 776541,
+      "date_ct": "2026-07-03",
+      "home_team": "Toronto Blue Jays",
+      "away_team": "New York Yankees",
+      "first_pitch": "2026-07-03T23:07:00Z",
+      "player": "Jose Berrios",
+      "player_id": 621244,
+      "player_team": "Toronto Blue Jays",
+      "market_type": "player_strikeouts",
+      "bet_type_label": "Strikeouts",
+      "side": "UNDER",
+      "line": 5.5,
+      "threshold_mode": "at_least",
+      "line_label": "over 5.5 strikeouts",
+      "headline": "UNDER — Berrios pitches to contact against a low-whiff lineup",
+      "model_prob": 0.55,
+      "confidence": 0.61,
+      "confidence_tier": "medium",
+      "strength": "lean",
+      "market_verdict": null,
+      "predictability_tier": "high",
+      "predictability_score": 0.871,
+      "thesis_ledger_id": null,
+      "validation_gated": true,
+      "published_at": "2026-07-03T18:20:11.004521+00:00",
+      "stage": "preliminary",
+      "caveat": "Preliminary — built from the confirmed probable starter before lineups post. The call stands; the projection may refine slightly once the opposing lineup is set. Matures in place; you keep the same angle.",
+      "invalidated": false,
+      "invalidated_reason": null,
+      "invalidated_at": null,
+      "reasons": [
+        "20% strikeout rate — pitches to contact",
+        "opponent has the lowest strikeout rate in the division"
+      ],
+      "pending": [
+        "confirmed_lineup",
+        "market_line"
+      ]
+    }
+  ],
   "results": [
     {
       "result_id": 2,

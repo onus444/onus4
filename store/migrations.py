@@ -1199,6 +1199,39 @@ def _mem_038_mlb_thesis_closing_line(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE mlb_thesis_ledger ADD COLUMN {col} REAL")
 
 
+@MEMORY.register(39, "output_feed_angle_staging")
+def _mem_039_output_feed_angle_staging(conn: sqlite3.Connection) -> None:
+    """Stage/lifecycle columns on a published angle so the SAME good angle can be
+    published EARLIER — honestly labelled — and mature in place.
+
+    ``stage`` is ``preliminary`` (a lineup-independent pitcher-strikeout call
+    published before lineups post) or ``final`` (the confirmed-cast call).
+    ``pending_json`` lists what a preliminary angle is still waiting on
+    (``confirmed_lineup``, ``market_line``); ``caveat`` is the plain-language
+    banner for it. A preliminary row matures to ``final`` IN PLACE under the same
+    ``angle_id`` when lineups confirm — a buyer keeps the exact angle they
+    unlocked. ``invalidated`` / ``invalidated_reason`` / ``invalidated_at`` mark
+    a published angle whose subject later fell out (e.g. a scratched starter), so
+    a buyer is told honestly rather than left holding a dead call — buyer
+    protection for the earlier publish. Additive + PRAGMA-guarded; every existing
+    row is a settled ``final`` angle, so it back-fills to ``stage='final'`` and
+    the consumer's v1 view is byte-for-byte unchanged for it."""
+    existing = {row[1] for row in
+                conn.execute("PRAGMA table_info(output_feed_angles)").fetchall()}
+    adds = (
+        ("stage", "TEXT NOT NULL DEFAULT 'final'"),
+        ("pending_json", "TEXT"),
+        ("caveat", "TEXT"),
+        ("invalidated", "INTEGER NOT NULL DEFAULT 0"),
+        ("invalidated_reason", "TEXT"),
+        ("invalidated_at", "TEXT"),
+    )
+    for col, decl in adds:
+        if col not in existing:
+            conn.execute(
+                f"ALTER TABLE output_feed_angles ADD COLUMN {col} {decl}")
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

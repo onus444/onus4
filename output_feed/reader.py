@@ -84,12 +84,25 @@ def _free_game_view(game: dict, memory=None) -> dict:
     angles it supports (the tease), never the angles themselves.
 
     ``purchasable`` is the one boolean the consumer renders its unlock button
-    off: this game has ready angles to sell right now. ``results_available``
+    off: this game has published angles to sell right now — TRUE the moment an
+    honest angle exists, whether that's an early ``preliminary`` call or the
+    confirmed ``final`` one (sourced from the durable published-angles record,
+    the true 'what have we published' signal). ``stage`` tells the consumer which
+    it is; ``pending`` says what a still-preliminary game is waiting on;
+    ``invalidated_angle_ids`` lists any published angle since struck dead (e.g. a
+    scratched starter) so a buyer is shown the honest update. ``results_available``
     says the game has settled receipts to show (the post-game trust view)."""
+    pk = game.get("game_pk")
+    summary = _published_summary(memory, pk)
     theses = game.get("theses") or []
-    purchasable = bool(game.get("theses_status") == "ready" and theses)
+    if summary["known"]:
+        purchasable = summary["purchasable"]
+        n_angles = summary["n_active"]
+    else:   # durable store not wired — fall back to the board's ready signal
+        purchasable = bool(game.get("theses_status") == "ready" and theses)
+        n_angles = len(theses)
     return {
-        "game_pk": game.get("game_pk"),
+        "game_pk": pk,
         "home_team": game.get("home_team"),
         "away_team": game.get("away_team"),
         "first_pitch": game.get("game_datetime"),
@@ -97,12 +110,50 @@ def _free_game_view(game: dict, memory=None) -> dict:
         "home_pitcher": game.get("home_pitcher"),
         "away_pitcher": game.get("away_pitcher"),
         "intel": game.get("intel") or [],
-        "n_angles": len(theses),
+        "n_angles": n_angles,
         "angles_status": game.get("theses_status"),
         "angles_reason": game.get("theses_reason"),
         "purchasable": purchasable,
-        "results_available": _has_results(memory, game.get("game_pk")),
+        "stage": summary["stage"],
+        "pending": summary["pending"],
+        "invalidated_angle_ids": summary["invalidated"],
+        "results_available": _has_results(memory, pk),
     }
+
+
+def _published_summary(memory, game_pk) -> dict:
+    """Roll up a game's durable published angles into the free-tier badges:
+    whether it's purchasable, how many ACTIVE (non-invalidated) angles it has,
+    the game-level stage (``preliminary`` if ANY active angle is still an early
+    call, else ``final``), what a still-preliminary game is pending, and the ids
+    of any angles since invalidated. ``known`` is False when the store isn't
+    wired, so the caller can fall back to the board's older signal."""
+    unknown = {"known": False, "purchasable": False, "n_active": 0,
+               "stage": None, "pending": [], "invalidated": []}
+    repo = getattr(memory, "output_feed", None) if memory else None
+    if repo is None or game_pk is None:
+        return unknown
+    try:
+        rows = repo.angles_for_game(game_pk)
+    except Exception:  # noqa: BLE001 — a read hiccup falls back to the board
+        return unknown
+    active = [r for r in rows if not r.get("invalidated")]
+    stages = {(r.get("stage") or "final") for r in active}
+    stage = ("preliminary" if "preliminary" in stages
+             else "final" if "final" in stages else None)
+    pending = sorted({p for r in active for p in _row_pending(r)})
+    invalidated = [r.get("angle_id") for r in rows if r.get("invalidated")]
+    return {"known": True, "purchasable": bool(active), "n_active": len(active),
+            "stage": stage, "pending": pending, "invalidated": invalidated}
+
+
+def _row_pending(row: dict) -> list:
+    import json
+    raw = row.get("pending_json")
+    try:
+        return json.loads(raw) if raw else []
+    except (TypeError, ValueError):
+        return []
 
 
 def _has_results(memory, game_pk) -> bool:

@@ -133,11 +133,11 @@ def test_confirmed_lineup_build_is_final_published_and_built_once(monkeypatch):
         mem.close()
 
 
-def test_thin_pre_lineup_build_is_not_frozen_and_retries(monkeypatch):
-    # A starters-only ready build (no confirmed lineups) 30 min out is shown on
-    # the dashboard but NOT frozen into the immutable feed — it's re-attempted
-    # each scan so it can upgrade to the full, lineup-confirmed card. This is the
-    # structural fix for 'angles built on thin enrichment'.
+def test_pre_lineup_pitcher_build_publishes_preliminary_then_matures(monkeypatch):
+    # A starters-only ready build (no confirmed lineups) 30 min out publishes its
+    # lineup-INDEPENDENT pitcher-strikeout angle EARLY as a preliminary call —
+    # the same good data, honestly labelled — and keeps re-attempting so it can
+    # MATURE IN PLACE to the final, lineup-confirmed call under the same angle_id.
     from niches.mlb.thesis_build import ThesisBuild, READY
     now = 1_000_000.0
     mem = MarketMemory(":memory:")
@@ -151,20 +151,29 @@ def test_thin_pre_lineup_build_is_not_frozen_and_retries(monkeypatch):
             or ThesisBuild(READY, _fake_cards(), lineups_confirmed=False))
         niche._refresh_game_theses(slate, {"memory": mem}, now)
         env = mem.system.get_system_state("mlb_game_theses")["1"]
-        assert env["status"] == "ready"        # dashboard shows the starters read
-        assert env["final"] is False and env["feed_published"] is False
-        assert mem.output_feed.count() == 0    # NOT frozen into the feed yet
+        assert env["status"] == "ready"        # dashboard shows the early call
+        assert env["final"] is False and env["feed_published"] is True
+        assert env["stage"] == "preliminary"
+        assert mem.output_feed.count() == 1    # published EARLY as preliminary
+        prelim_id = mem.output_feed.recent()[0]["angle_id"]
+        assert mem.output_feed.recent()[0]["stage"] == "preliminary"
+        # Not graded yet — a preliminary call is feed-only until it matures.
+        assert mem.mlb_thesis.recent_angles(limit=10) == []
         # Re-attempted next scan (not final) — keeps trying for the lineup upgrade.
         niche._refresh_game_theses(slate, {"memory": mem}, now)
         assert calls == [1, 1]
-        # Lineups post → the build is final, published once, and stops rebuilding.
+        # Lineups post → the build is final: the SAME angle matures in place (no
+        # new row), is now graded, and the game stops rebuilding.
         monkeypatch.setattr(
             niche, "_build_thesis",
             lambda g, ctx, mo: ThesisBuild(READY, _fake_cards(),
                                            lineups_confirmed=True))
         niche._refresh_game_theses(slate, {"memory": mem}, now)
-        assert mem.output_feed.count() == 1
+        assert mem.output_feed.count() == 1              # matured, not duplicated
+        matured = mem.output_feed.get_angle(prelim_id)
+        assert matured["stage"] == "final"               # same id, now final
         assert mem.system.get_system_state("mlb_game_theses")["1"]["final"]
+        assert len(mem.mlb_thesis.recent_angles(limit=10)) == 1   # now graded
     finally:
         mem.close()
 
@@ -239,16 +248,18 @@ def test_refresh_game_theses_caches_empty_verdict_and_stops(monkeypatch):
 
 
 def test_refresh_game_theses_skips_out_of_window(monkeypatch):
-    # A game still hours away gets no verdict yet (the early read covers it).
+    # A game beyond the preliminary window (default 4h) gets no verdict yet — the
+    # early read covers it until it enters the window.
     from niches.mlb.thesis_build import ThesisBuild, READY
     now = 1_000_000.0
     mem = MarketMemory(":memory:")
     try:
-        far = _Slate(_game(now, game_datetime=_iso(now + 3 * 3600)))  # 3h out
+        far = _Slate(_game(now, game_datetime=_iso(now + 5 * 3600)))  # 5h out
         niche = _niche_with(far, mem)
         monkeypatch.setattr(niche, "_build_thesis",
                             lambda g, ctx, mo: ThesisBuild(READY, _fake_cards()))
         niche._refresh_game_theses(far, {"memory": mem}, now)
         assert not mem.system.get_system_state("mlb_game_theses")
+        assert mem.output_feed.count() == 0
     finally:
         mem.close()

@@ -44,13 +44,22 @@ def confidence_tier(confidence) -> str | None:
 def angle_row(card: dict, game: dict | None = None, *,
               thesis_ledger_id: int | None = None,
               date_ct: str | None = None,
-              published_at: str | None = None) -> dict:
+              published_at: str | None = None,
+              stage: str = "final",
+              pending: list | None = None,
+              caveat: str | None = None) -> dict:
     """The durable v1 row for one gate-passed angle card (the shape
     ``OutputFeedRepo.append`` persists). ``game`` is the slate game dict the
     angle belongs to (teams + first pitch); identity fields degrade to None
-    rather than raising — the repo refuses rows missing the hard requireds."""
+    rather than raising — the repo refuses rows missing the hard requireds.
+
+    ``stage`` is ``final`` (the confirmed-cast call) or ``preliminary`` (a
+    lineup-independent call published early, honestly marked); ``pending`` lists
+    what a preliminary angle is still waiting on and ``caveat`` is its banner.
+    Both are empty/None for a final angle — the v1 shape is unchanged for it."""
     game = game or {}
     reasons = [str(r) for r in (card.get("reasons") or []) if r]
+    pend = [str(p) for p in (pending or []) if p]
     return {
         "feed_version": FEED_VERSION,
         "game_pk": card.get("game_pk"),
@@ -81,6 +90,9 @@ def angle_row(card: dict, game: dict | None = None, *,
         "thesis_ledger_id": thesis_ledger_id,
         "validation_gated": 1,
         "published_at": published_at,
+        "stage": stage,
+        "pending_json": json.dumps(pend) if pend else None,
+        "caveat": caveat,
     }
 
 
@@ -135,16 +147,29 @@ def _int_bool(v) -> int | None:
 
 
 def angle_view(row: dict) -> dict:
-    """A stored row as the consumer-facing record: ``reasons`` back to a list,
-    ``validation_gated`` to a bool, internal linkage kept (a consumer may key
-    settled outcomes off ``thesis_ledger_id``)."""
+    """A stored row as the consumer-facing record: ``reasons`` + ``pending`` back
+    to lists, ``validation_gated`` / ``invalidated`` to bools, internal linkage
+    kept (a consumer may key settled outcomes off ``thesis_ledger_id``).
+
+    ``stage`` tells the consumer whether to render the angle as a preliminary
+    (early, may refine) or final call; ``invalidated`` (+ reason) says the call
+    is dead — render it struck-through with the reason, honestly, for a buyer who
+    already unlocked it. Old v1 rows have ``stage='final'`` and ``invalidated``
+    false, so their view is byte-for-byte what v1 always returned."""
     out = dict(row)
     raw = out.pop("reasons_json", None)
     try:
         out["reasons"] = json.loads(raw) if raw else []
     except (TypeError, ValueError):
         out["reasons"] = []
+    pend = out.pop("pending_json", None)
+    try:
+        out["pending"] = json.loads(pend) if pend else []
+    except (TypeError, ValueError):
+        out["pending"] = []
     out["validation_gated"] = bool(out.get("validation_gated"))
+    out["stage"] = out.get("stage") or "final"
+    out["invalidated"] = bool(out.get("invalidated"))
     return out
 
 

@@ -86,10 +86,18 @@ See `feed.example.json` for a full realistic instance. Shape:
   "state",                            // pregame | live | final | scheduled
   "home_pitcher", "away_pitcher",
   "intel": ["plain-language what-we-gathered bullets"],
-  "n_angles",                         // the TEASE — count only, never the angles
+  "n_angles",                         // the TEASE — count of ACTIVE angles, never
+                                      //   the angles themselves
   "angles_status", "angles_reason",   // ready / empty ("why not") verdicts
-  "purchasable",                      // true = ready angles to sell RIGHT NOW —
-                                      //   render the unlock button off this one bool
+  "purchasable",                      // true = published angles to sell RIGHT NOW
+                                      //   (preliminary OR final) — render the
+                                      //   unlock button off this one bool
+  "stage",                            // "preliminary" | "final" | null  (added v1)
+                                      //   preliminary = this game still has an
+                                      //   early call in it; final = all confirmed
+  "pending": ["confirmed_lineup", …], // what a preliminary game is waiting on (v1)
+  "invalidated_angle_ids": [ … ],     // angle_ids since struck dead, e.g. a
+                                      //   scratched starter (added v1)
   "results_available" }               // true = settled receipts exist for this game
 ```
 A game never contains the angles themselves or any internal prop rows — only the
@@ -130,13 +138,43 @@ called, what actually happened, and how far off the point estimate was.
   "reasons": ["reasoning bullets"],
   "thesis_ledger_id",
   "validation_gated": true,           // always true — see Guarantees
-  "published_at" }
+  "published_at",
+  "stage",                            // "final" | "preliminary"        (added v1)
+  "pending": ["confirmed_lineup", …], // non-empty only while preliminary (v1)
+  "caveat",                           // plain-language preliminary banner, or null
+  "invalidated": false,               // true = this call is dead (added v1)
+  "invalidated_reason",               // why, when invalidated (else null)
+  "invalidated_at" }                  // ISO timestamp, or null
 ```
 
 `strength` is market-aware: a model-convincing lean is `strong` only when the
 market has no line to check OR agrees it's `+EV`. A model-strong lean the market
 prices as `-EV` is shown as `strength: "lean"` with `market_verdict: "-EV"` — so
 the product never features a play the market fades as "strong."
+
+### Preliminary vs final angles (the two-stage timeline — added, v1-compatible)
+The engine publishes a lineup-**independent** angle (today: pitcher strikeouts,
+built entirely from the confirmed probable starter) **early**, hours before first
+pitch, as a **`preliminary`** call — the *same* modeled angle, shown earlier and
+labelled honestly. When lineups confirm it **matures in place to `final`** under
+the **same `angle_id`** (the projection may sharpen slightly; the call stands).
+Lineup-**dependent** angles (all batter props) still appear only at `final`.
+
+This is a timing/presentation feature, **not** a data-quality change:
+- **`stage: "preliminary"`** → render an "early call" badge and show `caveat` +
+  `pending`. `pending` values: `confirmed_lineup` (opposing lineup may refine the
+  projection), `market_line` (no consensus line priced onto it yet).
+- **`stage: "final"`** → `pending` is `[]`, `caveat` is `null` — the confirmed
+  call. Old v1 rows and every settled angle are `final`.
+- **`invalidated: true`** → the subject fell out after publish (e.g. a scratched
+  starter). Render the angle struck-through with `invalidated_reason`; it no
+  longer counts toward `n_angles`/`purchasable`, but the id is still returned (and
+  listed in the game's `invalidated_angle_ids`) so a prior buyer sees the honest
+  update. An angle is **only ever graded once `final`** — a preliminary call is
+  never sold as "confident" or entered into the track record.
+
+Consumers that ignore these keys keep working unchanged: a preliminary angle is a
+normal, honest angle that simply also carries a stage badge.
 
 ## Two surfaces, two lifetimes (important)
 - **`GET /feed` is a rolling, capped window** — today's games, `results` (≈150
@@ -156,16 +194,20 @@ the product never features a play the market fades as "strong."
   hard pre-publish gate — `validation_gated` is always `true`. The angles the
   gate suppressed are counted honestly in `track_record.suppressed` /
   `throughput.angles_suppressed_*`.
-- A published angle is **immutable** and unique per `(game_pk, player,
-  market_type)`. Its `angle_id` never changes or is reused — safe to key reveals
-  and billing to it.
-- Angles are only frozen into the feed once **final** (lineups confirmed, or
-  first pitch imminent), so a revealed angle is the best read, not a thin
-  pre-lineup placeholder.
+- A published angle is unique per `(game_pk, player, market_type)`, and its
+  `angle_id` **never changes or is reused** — safe to key reveals and billing to
+  it. A **`final`** angle is fully immutable. A **`preliminary`** angle has
+  exactly one permitted transition: it **matures in place to `final`** under the
+  same `angle_id` (its modeled fields may refine on that single transition) — a
+  buyer keeps the exact angle they unlocked. Once `final`, it never changes.
+- Every angle is **graded only when `final`**. A preliminary call is feed-only —
+  never entered into the ledger, the track record, or the confidence stats — so
+  the "confident play" quality bar is exactly what it always was.
 - `games[]` carries today's **full** slate at all hours (state `scheduled` early,
-  `pregame`/`live`/`final` later); `purchasable` is the single honest "ready to
-  sell right now" signal (false until angles freeze). `results_available` flips
-  true once a game's receipts exist.
+  `pregame`/`live`/`final` later); `purchasable` is the single honest "we have a
+  published angle to sell right now" signal — true the moment an honest angle
+  exists (preliminary or final), false when a game's only angles are invalidated.
+  `results_available` flips true once a game's receipts exist.
 
 ## Versioning
 Pin `feed_version`. Additive fields (new keys) do NOT bump the version — tolerate

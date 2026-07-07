@@ -24,6 +24,19 @@ COLUMNS = (
     "headline", "model_prob", "confidence", "confidence_tier", "strength",
     "market_verdict", "predictability_tier", "predictability_score",
     "reasons_json", "thesis_ledger_id", "validation_gated", "published_at",
+    "stage", "pending_json", "caveat",
+)
+
+# The subset an in-place maturation (preliminary → final) is allowed to refresh:
+# the modeling read may sharpen once the opposing lineup posts, and the ledger
+# link is set only when the final angle is graded. Identity (game_pk/player/
+# market_type), the stable angle_id, and the original published_at never change —
+# a buyer keeps the exact angle they unlocked, now upgraded to the confirmed call.
+MATURABLE_COLUMNS = (
+    "line", "threshold_mode", "line_label", "headline", "model_prob",
+    "confidence", "confidence_tier", "strength", "market_verdict",
+    "predictability_tier", "predictability_score", "reasons_json",
+    "thesis_ledger_id", "stage", "pending_json", "caveat",
 )
 
 # The insertable receipt columns (see output_feed.schema.result_row).
@@ -52,6 +65,71 @@ class OutputFeedRepo:
             f"INSERT OR IGNORE INTO output_feed_angles ({cols}) "
             f"VALUES ({marks})",
             tuple(row.get(c) for c in COLUMNS))
+
+    def append_or_mature(self, row: dict) -> str:
+        """Publish an angle earlier and mature it in place. The lifecycle-aware
+        upsert behind the preliminary/final publish:
+
+          * no row yet for (game_pk, player, market_type) → INSERT it (a fresh
+            preliminary or final angle). Returns ``"inserted"``.
+          * an existing PRELIMINARY row and this publish is FINAL → UPDATE the
+            maturable columns in place under the SAME ``angle_id`` (a buyer keeps
+            the exact angle, now the confirmed call). Returns ``"matured"``.
+          * an existing FINAL row → immutable, no-op. Returns ``"final"``.
+          * an existing PRELIMINARY row and this publish is also PRELIMINARY →
+            no-op (the first preliminary is stable; we don't churn its number each
+            scan). Returns ``"preliminary"``.
+          * an INVALIDATED row → left as-is (a dead call is never resurrected).
+            Returns ``"invalidated"``.
+
+        Requires the same hard fields as ``append``."""
+        if not (row.get("player") and row.get("market_type")
+                and row.get("side") and row.get("published_at")):
+            return "skipped"
+        existing = self._by_identity(
+            row.get("game_pk"), row.get("player"), row.get("market_type"))
+        if existing is None:
+            self.append(row)
+            return "inserted"
+        if existing.get("invalidated"):
+            return "invalidated"
+        if existing.get("stage") == "final":
+            return "final"
+        if row.get("stage") != "final":
+            return "preliminary"          # preliminary → preliminary: keep stable
+        sets = ", ".join(f"{c}=?" for c in MATURABLE_COLUMNS)
+        self._db.execute(
+            f"UPDATE output_feed_angles SET {sets} WHERE angle_id=?",
+            (*(row.get(c) for c in MATURABLE_COLUMNS),
+             int(existing["angle_id"])))
+        return "matured"
+
+    def invalidate(self, angle_id: int, reason: str,
+                   invalidated_at: str) -> bool:
+        """Mark a published angle dead (e.g. its starter was scratched after we
+        published) so a buyer is told honestly rather than left holding a call
+        that can't come in. Idempotent — only flips an angle that isn't already
+        invalidated. Returns whether a row was flipped."""
+        current = self.get_angle(int(angle_id))
+        if current is None or current.get("invalidated"):
+            return False
+        self._db.execute(
+            "UPDATE output_feed_angles SET invalidated=1, invalidated_reason=?, "
+            "invalidated_at=? WHERE angle_id=?",
+            (str(reason), str(invalidated_at), int(angle_id)))
+        return True
+
+    def _by_identity(self, game_pk, player, market_type):
+        """The existing row for a (game_pk, player, market_type) identity, or
+        None — the maturation lookup. Matches the UNIQUE key exactly."""
+        if not (player and market_type):
+            return None
+        rows = self._db.query(
+            "SELECT * FROM output_feed_angles WHERE "
+            "game_pk IS ? AND player=? AND market_type=? LIMIT 1",
+            (game_pk if game_pk is None else int(game_pk),
+             str(player), str(market_type)))
+        return dict(rows[0]) if rows else None
 
     def angles_for_date(self, date_ct: str) -> list[dict]:
         """Every published angle for one CT date, publication order. Pure read."""

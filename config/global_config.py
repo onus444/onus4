@@ -320,6 +320,15 @@ class GlobalConfig:
         # pre-lineup angles don't get frozen into the feed they can't be replaced
         # in. This is the structural fix for 'angles built on thin enrichment'.
         self.mlb_thesis_final_publish_minutes = 5
+        # How early a lineup-INDEPENDENT angle (a pitcher-strikeout call, built
+        # entirely from the confirmed probable starter) may publish as a
+        # PRELIMINARY call — the SAME good data, shown earlier and honestly
+        # labelled. It matures in place to the final call under the same angle_id
+        # once lineups confirm. Wider than the 60-min alert lead so the day's
+        # pitcher angles are live hours ahead; batter props stay lineup-gated and
+        # only appear at the final call. Set equal to the alert lead to disable
+        # the early publish (everything then behaves exactly as before).
+        self.mlb_thesis_preliminary_lead_minutes = 240
         self.mlb_require_slate_game = True
         self.mlb_only_actionable_games = True
         # Confirmed lineups / officials cache (short — moves near first pitch).

@@ -44,9 +44,9 @@ def test_existing_decisions_default_to_scheduled():
     # 32 — mlb_thesis_bet_outcome, 33 — mlb_angle_rejections,
     # 34 — output_feed_angles, 35 — output_feed_market_verdict,
     # 36 — mlb_thesis_projection, 37 — output_feed_results,
-    # 38 — mlb_thesis_closing_line).
+    # 38 — mlb_thesis_closing_line, 39 — output_feed_angle_staging).
     applied = MEMORY.ensure_schema(conn)
-    assert applied == 23
+    assert applied == 24
 
     cols = {r[1] for r in conn.execute("PRAGMA table_info(market_decisions)")}
     assert "origin" in cols

@@ -22,31 +22,66 @@ log = logging.getLogger(__name__)
 FEED_STATE_KEY = "output_feed_v1"
 
 
-def publish_game_angles(memory, game: dict, cards: list[dict]) -> int:
-    """Durably append one game's gate-passed angle cards. Idempotent per
-    (game_pk, player, market_type) — re-publication never mutates or duplicates
-    a row a consumer may already have revealed. Returns the number of cards
-    processed; 0 when the store isn't wired. Never raises."""
+def publish_game_angles(memory, game: dict, cards: list[dict], *,
+                        final: bool = True) -> int:
+    """Durably publish one game's gate-passed angle cards, staged for timing.
+
+    ``final`` is the publish decision (lineups confirmed, or first pitch imminent
+    so this is the last call). When ``final`` every card publishes as a ``final``
+    angle; otherwise only the lineup-independent (pitcher-strikeout) cards publish
+    EARLY as ``preliminary`` — the SAME good angle, honestly marked — and each
+    matures IN PLACE to ``final`` under its stable ``angle_id`` on a later final
+    publish (a buyer keeps the exact angle they unlocked). Batter cards are held
+    back until final. Idempotent per (game_pk, player, market_type): re-publishing
+    never duplicates, only inserts a new angle or matures a preliminary one.
+    Returns the number of cards published/matured; 0 when the store isn't wired.
+    Never raises."""
     repo = getattr(memory, "output_feed", None) if memory else None
     if repo is None or not cards:
         return 0
+    from niches.mlb.staging import PRELIMINARY_CAVEAT, stage_cards
     thesis = getattr(memory, "mlb_thesis", None)
     from core.timefmt import now_utc, to_central
     now = now_utc()
     date_ct = to_central(now).date().isoformat()
     published_at = now.isoformat()
     n = 0
-    for card in cards:
+    for card, stage, pending in stage_cards(cards, final=final):
         try:
             ledger_id = thesis.ledger_id(
                 card.get("game_pk"), card.get("player"),
                 card.get("market_type")) if thesis else None
-            repo.append(angle_row(card, game, thesis_ledger_id=ledger_id,
-                                  date_ct=date_ct, published_at=published_at))
+            caveat = None if stage == "final" else PRELIMINARY_CAVEAT
+            repo.append_or_mature(angle_row(
+                card, game, thesis_ledger_id=ledger_id, date_ct=date_ct,
+                published_at=published_at, stage=stage, pending=pending,
+                caveat=caveat))
             n += 1
         except Exception:  # noqa: BLE001 — one bad card ≠ skip the rest
-            log.exception("output_feed: angle append failed for %s",
+            log.exception("output_feed: angle publish failed for %s",
                           card.get("player"))
+    return n
+
+
+def invalidate_game_angles(memory, angle_ids, reason: str) -> int:
+    """Mark already-published angles dead (their subject fell out — e.g. a
+    scratched starter — after we published). Buyer protection for the earlier
+    publish: a buyer who unlocked the angle is told honestly instead of holding a
+    call that can't come in. Idempotent per angle. Returns rows flipped; 0 when
+    the store isn't wired. Never raises."""
+    repo = getattr(memory, "output_feed", None) if memory else None
+    if repo is None or not angle_ids:
+        return 0
+    from core.timefmt import now_utc
+    at = now_utc().isoformat()
+    n = 0
+    for angle_id in angle_ids:
+        try:
+            if repo.invalidate(int(angle_id), reason, at):
+                n += 1
+        except Exception:  # noqa: BLE001 — one bad id ≠ skip the rest
+            log.exception("output_feed: invalidate failed for angle %s",
+                          angle_id)
     return n
 
 
