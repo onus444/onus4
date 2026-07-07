@@ -53,6 +53,25 @@ forever" real — without it the DB is wiped on every redeploy.
 - Redeploy once and confirm `/health` still shows the same/growing history — that
   proves the volume persisted the DB.
 
+## Process supervision & restarts (why a redeploy isn't a "crash")
+
+`serve_all.py` supervises the two jobs so Railway's routine lifecycle looks
+normal, not alarming:
+- **Routine stop (SIGTERM on redeploy):** forwarded to both children; they're
+  reaped and the supervisor **exits 0** — a clean stop, so Railway does not
+  report a crash or email you.
+- **A single child hiccup:** if the scanner or feed exits unexpectedly while
+  running, the supervisor **restarts just that child** and stays up — one job
+  dying no longer tears down the whole service.
+- **A genuine crash-loop:** only if a child dies repeatedly (more than 5 times
+  in 60s) does the supervisor exit non-zero, handing off to **Railway's restart
+  policy** to recycle the container. That policy (confirmed: the service came
+  back Online on its own) is the outer safety net.
+- **The `/data` volume is untouched by any restart** — the supervisor only
+  signals/reaps processes, never the disk. The SQLite DBs at `ONUS4_MEMORY` /
+  `ONUS4_LEDGER` persist across every restart and redeploy, which is what keeps
+  the accumulated angle/receipt history ("buy once, own forever") intact.
+
 ## Cost & upkeep
 
 Smallest instance is fine (the scan + SQLite are light). Expect roughly **$5/month**
