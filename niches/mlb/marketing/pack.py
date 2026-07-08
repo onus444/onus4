@@ -116,7 +116,7 @@ def _pick_specs(picks: list, date_ct: str) -> list:
             "tonight as games settle. Pick whichever ones you like 🧁"),
         "color": _PINK,
     }
-    specs = [{"embed": header, "priority": None}]
+    specs = [{"embed": header, "priority": None, "marketing": True}]
     for i, angle in enumerate(picks, 1):
         rendered = copy.render_pick(angle, date_ct=date_ct)
         title = (f"🧁 Pick {i}/{n} — "
@@ -124,7 +124,7 @@ def _pick_specs(picks: list, date_ct: str) -> list:
                  f"{angle.get('home_team') or '?'}")
         specs.append({"embed": _copy_embed(title, rendered, _PINK,
                                            angle.get("game_pk")),
-                      "priority": None})
+                      "priority": None, "marketing": True})
     return specs
 
 
@@ -149,7 +149,7 @@ def _receipt_specs(memory, pending: list, state: dict, date_ct: str) -> list:
         color = _GREEN if rendered["won"] else _BLUSH
         specs.append({"embed": _copy_embed(title, rendered, color,
                                            angle.get("game_pk")),
-                      "priority": None})
+                      "priority": None, "marketing": True})
         state["receipts_sent"].append(int(aid))
     return specs
 

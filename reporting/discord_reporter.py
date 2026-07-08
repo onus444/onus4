@@ -400,6 +400,13 @@ class DiscordReporter:
         self.niche_webhooks: dict = dict(
             cfg_get(config, "discord_niche_webhooks", {}) or {})
         self.queue_max = cfg_get(config, "discord_queue_max_size", 50)
+        # Niches whose channel is marketing-only (nothing but marketing packs may
+        # post there) and whether system messages may fall back to a niche
+        # channel when no system webhook is set (off → they drop instead).
+        self.marketing_only_niches = set(
+            cfg_get(config, "discord_marketing_only_niches", []) or [])
+        self.system_fallback_to_niche = cfg_get(
+            config, "discord_system_fallback_to_niche", False)
         self._clients: dict[str, _WebhookClient] = {}
         self._clients_lock = threading.Lock()
         # data_wishlist dedup: (niche, what) -> last posted epoch.
@@ -460,11 +467,16 @@ class DiscordReporter:
 
     def send_to_niche(self, niche_name: str, embed: dict,
                       critical: bool = False,
-                      priority: "MessagePriority | None" = None) -> None:
+                      priority: "MessagePriority | None" = None,
+                      marketing: bool = False) -> None:
         """Route to the niche's webhook, or fall back to the system webhook
-        with a niche label. Never silently drops."""
+        with a niche label. Never silently drops — except a marketing-only niche
+        channel, which drops every non-``marketing`` message so nothing but the
+        marketing packs can reach it."""
         if not self.enabled:
             return
+        if niche_name in self.marketing_only_niches and not marketing:
+            return                          # this channel is marketing-only
         url = self.niche_webhooks.get(niche_name, "")
         if not url:
             if niche_name not in self._webhook_warned:
@@ -489,10 +501,13 @@ class DiscordReporter:
                        priority: "MessagePriority | None" = None) -> None:
         if not self.enabled:
             return
-        url = self.system_webhook or next(iter(self.niche_webhooks.values()), "")
+        url = self.system_webhook
+        if not url and self.system_fallback_to_niche:
+            url = next(iter(self.niche_webhooks.values()), "")
         if not url:
-            log.warning("discord: no system webhook — message not sent: %s",
-                        embed.get("title"))
+            log.info("discord: no system webhook set — system message dropped "
+                     "(set DISCORD_SYSTEM_WEBHOOK to receive these): %s",
+                     embed.get("title"))
             return
         client = self._client(url)
         payload = {"embeds": [embed]}

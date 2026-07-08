@@ -182,6 +182,12 @@ class GlobalConfig:
         self.discord_enabled = bool(self.discord_system_webhook
                                     or self.discord_niche_webhooks)
         self.discord_queue_max_size = 50    # per-webhook message queue bound
+        # System messages (pulse, startup ritual, daily summary, guardian) need
+        # a SYSTEM webhook. Historically, with none set, they fell back to the
+        # first niche webhook — which dumped system chatter into a niche channel.
+        # Off by default now: without DISCORD_SYSTEM_WEBHOOK they log-and-drop
+        # rather than pollute a niche (e.g. the marketing-only MLB channel).
+        self.discord_system_fallback_to_niche = False
 
         # --------------------------------------------------------------
         # Discord emit gates (Sprint 8 follow-up) — QUIET by default now that
@@ -345,6 +351,11 @@ class GlobalConfig:
         self.mlb_marketing_batch_size = 12       # up to a dozen legs
         self.mlb_marketing_per_game_cap = 4      # spread across games, not one
         self.mlb_marketing_min_confidence = 0.55  # only market ones we're sure of
+        # Niches whose Discord channel is MARKETING-ONLY: the reporter drops any
+        # non-marketing message aimed at them, so nothing but the marketing packs
+        # can reach that channel (belt-and-suspenders over the niche-level gate).
+        self.discord_marketing_only_niches = (
+            ["mlb"] if self.mlb_discord_marketing_only else [])
         self.mlb_require_slate_game = True
         self.mlb_only_actionable_games = True
         # Confirmed lineups / officials cache (short — moves near first pitch).

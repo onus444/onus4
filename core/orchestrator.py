@@ -996,7 +996,8 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
                     continue
                 try:
                     self.reporter.send_to_niche(
-                        name, embed, priority=(spec or {}).get("priority"))
+                        name, embed, priority=(spec or {}).get("priority"),
+                        marketing=bool((spec or {}).get("marketing")))
                 except Exception:  # noqa: BLE001
                     log.exception("notifications: send failed for %s", name)
 
