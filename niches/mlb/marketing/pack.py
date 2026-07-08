@@ -24,9 +24,6 @@ from niches.mlb.marketing.selection import (DEFAULT_MIN_CONFIDENCE,
 log = logging.getLogger(__name__)
 
 STATE_KEY = "mlb_marketing_v1"
-_PINK = 0xEC4899          # brand hot-pink
-_GREEN = 0x2ECC71         # cashed
-_BLUSH = 0xF7A8C4         # no-cash (soft, not harsh)
 
 
 def due_marketing(memory, config, now: float) -> list:
@@ -62,7 +59,7 @@ def run_now(memory, config, now: float) -> list:
             and int(a.get("angle_id") or 0) not in already]
         picks = _rank(candidates, memory, config)
         if picks:
-            specs = _pick_specs(picks, date_ct, on_demand=True)
+            specs = _pick_specs(picks, date_ct, state["labels"], on_demand=True)
             state["selected"].extend(int(a["angle_id"]) for a in picks
                                      if a.get("angle_id") is not None)
             log.info("mlb marketing: on-demand posted %d picks", len(picks))
@@ -89,7 +86,7 @@ def _build(memory, config, now: float) -> list:
         picks = _select(memory, config, date_ct,
                         exclude_ids=set(state["selected"]))
         if picks:
-            specs.extend(_pick_specs(picks, date_ct))
+            specs.extend(_pick_specs(picks, date_ct, state["labels"]))
             state["selected"].extend(int(a["angle_id"]) for a in picks
                                      if a.get("angle_id") is not None)
             state["picks_sent_at"] = now
@@ -171,30 +168,28 @@ def _type_scores(memory) -> dict:
 
 
 # -------------------------------------------------------------- spec builders
-def _pick_specs(picks: list, date_ct: str, on_demand: bool = False) -> list:
+# Each pick/receipt is a PLAIN-TEXT message (not an embed) with two fenced code
+# blocks — the tweet and the Gemini image prompt — because that is what a phone
+# can actually copy: Discord mobile shows a copy button on a code block in
+# message content, but cannot copy an embed. ``labels`` records each pick's
+# ``[index, total]`` so its receipt can print the SAME number that night.
+def _pick_specs(picks: list, date_ct: str, labels: dict,
+                on_demand: bool = False) -> list:
     n = len(picks)
-    title = (f"🧁 {brand.NAME} — on-demand picks, games starting soon ({n})"
-             if on_demand
-             else f"🧁 {brand.NAME} — today's batch "
-                  f"({n} pick{'s' if n != 1 else ''})")
-    header = {
-        "title": title,
-        "description": (
-            "Fresh marketing batch for X, ready to copy~\n"
-            "For each card below: tap-copy the **X post**, tap-copy the **Gemini "
-            "image prompt**, generate the pic, and post. Receipts drop here "
-            "tonight as games settle. Pick whichever ones you like 🧁"),
-        "color": _PINK,
-    }
-    specs = [{"embed": header, "priority": None, "marketing": True}]
+    which = "on-demand picks, games starting soon" if on_demand else "today's batch"
+    header = (f"🧁 **{brand.NAME} — {which}** ({n})\n"
+              "Each card below has two copy blocks — the tweet, then its image "
+              "prompt. Tap-copy, drop the prompt in Gemini, post to X. Receipts "
+              "land here tonight matched by the same number~ 🧁")
+    specs = [_content_spec(header)]
     for i, angle in enumerate(picks, 1):
-        rendered = copy.render_pick(angle, date_ct=date_ct)
-        title = (f"🧁 Pick {i}/{n} — "
-                 f"{angle.get('away_team') or '?'} @ "
+        aid = angle.get("angle_id")
+        if aid is not None:
+            labels[str(int(aid))] = [i, n]
+        rendered = copy.render_pick(angle, date_ct=date_ct, index=i, total=n)
+        label = (f"🧁 Angle {i}/{n} — {angle.get('away_team') or '?'} @ "
                  f"{angle.get('home_team') or '?'}")
-        specs.append({"embed": _copy_embed(title, rendered, _PINK,
-                                           angle.get("game_pk")),
-                      "priority": None, "marketing": True})
+        specs.append(_content_spec(_copy_body(label, rendered)))
     return specs
 
 
@@ -213,38 +208,45 @@ def _receipt_specs(memory, pending: list, state: dict, date_ct: str) -> list:
         if angle is None:
             state["receipts_sent"].append(int(aid))
             continue
-        rendered = copy.render_receipt(angle, result, date_ct=date_ct)
-        title = ("🧾 Receipt — ✓ cashed" if rendered["won"]
-                 else "🧾 Receipt — ✗ no cash")
-        color = _GREEN if rendered["won"] else _BLUSH
-        specs.append({"embed": _copy_embed(title, rendered, color,
-                                           angle.get("game_pk")),
-                      "priority": None, "marketing": True})
+        index, total = _label_for(state, aid)
+        rendered = copy.render_receipt(angle, result, date_ct=date_ct,
+                                       index=index, total=total)
+        mark = "✓ cashed" if rendered["won"] else "✗ no cash"
+        specs.append(_content_spec(
+            _copy_body(f"🧾 Receipt {index}/{total} — {mark}", rendered)))
         state["receipts_sent"].append(int(aid))
     return specs
 
 
 def _empty_note_spec() -> dict:
     """The on-demand 'nothing bakeable yet' reply, so a tap is never silent."""
-    return {"embed": {
-        "title": f"🧁 {brand.NAME} — nothing fresh yet",
-        "description": (
-            "No marketable picks for the games starting soon right now~ the "
-            "oven's still warming (lineups / angles are firming up). Tap again "
-            "in a bit and I'll check the tray again 🧁"),
-        "color": _PINK}, "priority": None, "marketing": True}
+    return _content_spec(
+        f"🧁 **{brand.NAME} — nothing fresh yet**\n"
+        "no marketable picks for the games starting soon right now~ the oven's "
+        "still warming (lineups / angles firming up). tap again in a bit uwu 🧁")
 
 
-def _copy_embed(title: str, rendered: dict, color: int, game_pk) -> dict:
-    """A card with two tap-to-copy fenced blocks: the X post and the Gemini image
-    prompt, plus the site link — the whole 'copy and post' unit in one message."""
-    desc = (
-        "**📋 X post — tap to copy**\n"
-        f"```\n{rendered['x_text']}\n```\n"
-        "**🎨 Gemini image prompt — tap to copy**\n"
-        f"```\n{rendered['image_prompt']}\n```\n"
-        f"🔗 {brand.SITE_URL}" + (f" · game {game_pk}" if game_pk else ""))
-    return {"title": str(title)[:256], "description": desc[:4000], "color": color}
+def _copy_body(label: str, rendered: dict) -> str:
+    """One message: a label, the tweet code block, then the image-prompt code
+    block. Each code block carries its own mobile copy button so the tweet and
+    the prompt copy cleanly and independently."""
+    return (f"{label}\n"
+            f"```\n{rendered['x_text']}\n```\n"
+            f"🎨 image prompt\n"
+            f"```\n{rendered['image_prompt']}\n```")
+
+
+def _content_spec(content: str) -> dict:
+    return {"content": content[:2000], "priority": None, "marketing": True}
+
+
+def _label_for(state: dict, angle_id) -> tuple:
+    """The ``(index, total)`` a pick was posted with — so its receipt prints the
+    same number. Falls back to ``(1, 1)`` for a pick with no recorded label."""
+    entry = (state.get("labels") or {}).get(str(int(angle_id)))
+    if isinstance(entry, (list, tuple)) and len(entry) == 2:
+        return int(entry[0]), int(entry[1])
+    return 1, 1
 
 
 # ------------------------------------------------------------------ state
@@ -259,10 +261,11 @@ def _load_state(memory, date_ct: str) -> dict:
             "picks_sent_at": raw.get("picks_sent_at"),
             "selected": [int(a) for a in (raw.get("selected") or [])],
             "receipts_sent": [int(a) for a in (raw.get("receipts_sent") or [])],
+            "labels": dict(raw.get("labels") or {}),
         }
     # New day (or first run) — fresh state.
     return {"date_ct": date_ct, "picks_sent_at": None,
-            "selected": [], "receipts_sent": []}
+            "selected": [], "receipts_sent": [], "labels": {}}
 
 
 def _save_state(memory, state: dict) -> None:

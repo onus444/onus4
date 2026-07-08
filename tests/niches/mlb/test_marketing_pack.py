@@ -53,11 +53,14 @@ def test_picks_pack_fires_once_after_the_send_hour_and_records_state():
         # dropped).
         specs = due_marketing(mem, _Cfg(), _NOW)
         assert len(specs) == 4                       # header + 3 picks
-        assert "batch" in specs[0]["embed"]["title"]
-        assert "X post" in specs[1]["embed"]["description"]
-        assert "Gemini image prompt" in specs[1]["embed"]["description"]
+        assert "batch" in specs[0]["content"]
+        # Picks are plain-content messages (copyable on mobile), numbered i/3,
+        # with the tweet + image-prompt code blocks.
+        assert "Angle 1/3" in specs[1]["content"]
+        assert "```" in specs[1]["content"] and "image prompt" in specs[1]["content"]
         state = mem.system.get_system_state(STATE_KEY)
         assert len(state["selected"]) == 3 and state["picks_sent_at"] is not None
+        assert len(state["labels"]) == 3             # each pick's number recorded
         # Same day again → deduped (no re-post, nothing settled yet).
         assert due_marketing(mem, _Cfg(), _NOW) == []
     finally:
@@ -79,8 +82,11 @@ def test_receipts_trickle_once_per_pick_as_they_settle():
             published_at="2026-07-09T02:00:00Z"))
         specs = due_marketing(mem, _Cfg(), _NOW)
         assert len(specs) == 1                               # just Ace's receipt
-        assert "Receipt" in specs[0]["embed"]["title"]
-        assert "cashed" in specs[0]["embed"]["description"].lower()
+        assert "Receipt" in specs[0]["content"]
+        assert "✓" in specs[0]["content"]                    # clearly a win
+        # The receipt carries the SAME number Ace's pick did (Ace was 1/3).
+        label = mem.system.get_system_state(STATE_KEY)["labels"][str(ace["angle_id"])]
+        assert f"{label[0]}/{label[1]}" in specs[0]["content"]
         # Deduped — the same receipt never posts twice.
         assert due_marketing(mem, _Cfg(), _NOW) == []
     finally:

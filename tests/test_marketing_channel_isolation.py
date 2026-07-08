@@ -43,6 +43,20 @@ def test_marketing_only_channel_drops_non_marketing(monkeypatch):
     assert len(sent) == 1 and sent[0][0] == "https://discord.test/mlb"
 
 
+def test_marketing_sends_plain_content_not_an_embed(monkeypatch):
+    # Marketing packs go as plain message CONTENT (copyable on mobile), not an
+    # embed — the payload must carry "content", never "embeds".
+    sent: list = []
+    rep = _reporter(monkeypatch, sent)
+    rep.send_to_niche("mlb", content="🧁 Angle 1/3\n```tweet```",
+                      marketing=True)
+    _drain(rep)
+    assert len(sent) == 1
+    payload = sent[0][1]
+    assert "content" in payload and "embeds" not in payload
+    assert "Angle 1/3" in payload["content"]
+
+
 def test_system_message_does_not_leak_into_a_niche_channel(monkeypatch):
     sent: list = []
     rep = _reporter(monkeypatch, sent)

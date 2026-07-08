@@ -19,12 +19,12 @@ NAME = "Parlay Bakery"
 HANDLE = "@parlaybakery"
 SITE_URL = "parlaybakery.app"
 
-# CTA lines (rotated) — all drive to the site, in voice.
+# Short CTA tags (rotated) — the ONE bit of real info besides the pick: the site.
 CTA_LINES = (
-    f"full card's fresh at {SITE_URL} ~",
-    f"unlock the game at {SITE_URL} 🧁",
-    f"come grab the whole tray → {SITE_URL}",
-    f"the rest is baking at {SITE_URL} ~",
+    f"{SITE_URL} 🧁",
+    f"{SITE_URL} ~nya~",
+    f"🔗 {SITE_URL}",
+    f"{SITE_URL} uwu",
 )
 
 # In-character 'for entertainment' nods (used sparingly, NOT every post).
@@ -58,28 +58,28 @@ THEMES = (
 MASCOT = ("a cheerful kawaii anime pastry-chef mascot girl with long brown hair, "
           "a pink hair-bow, and a frilly black-and-white baker's apron, winking")
 
-# Pick post templates (X-friendly, in voice). Slots: {pick}, {hook}, {cta}.
-# {pick} is 'Player line' (e.g. 'Gerrit Cole 7+ Ks'); {hook} is one clean reason.
+# Pick post templates — the PICK stays literal + clear; everything around it is
+# short kawaii nonsense (all that matters is the angle). Slot: {pick} only.
 PICK_TEMPLATES = (
-    "fresh out the oven~ {pick}. {hook} 🧁",
-    "today's special: {pick}. {hook}",
-    "ooh this one's baked just right~ {pick}. {hook}",
-    "{pick}. {hook} the oven's hot on this one ~",
-    "calling it early: {pick}. {hook}",
+    "{pick} 🧁 uwu~ baked fwesh nya~",
+    "{pick} ~ nyaa nyaa oven go brrr uwu",
+    "{pick} 🧁 owo what's this~ tasty widdle angle",
+    "{pick} ~ teehee sprinkle sprinkle uwu~",
+    "{pick} 🧁 yummy yummy angle nya~ ehe",
+    "{pick} ~ mwah~ piping hot uwu 🧁",
 )
 
-# Receipt templates — the pick must be unmistakably the SAME one, and a miss must
-# read clearly as a miss (in voice). Slots: {pick}, {result}, {cta}.
+# Receipt templates — same pick, unmistakable win/miss, still nonsense. Slots:
+# {pick}, {result}.
 RECEIPT_WIN_TEMPLATES = (
-    "receipt time~ {pick} — {result} ✓ cashed. another one baked to perfection 🧁",
-    "ding! 🔔 {pick} — {result} ✓ that's a win, sweet as ever~",
-    "{pick} — {result} ✓ cashed. fresh batch, no crumbs left ~",
+    "{pick} → {result} ✓ cashed uwu~ yatta nya~ 🧁",
+    "{pick} → {result} ✓ ehe we bake we win~ nya",
+    "{pick} → {result} ✓ sugoi~ no crumbs left uwu 🧁",
 )
 RECEIPT_LOSS_TEMPLATES = (
-    "receipt time~ {pick} — {result} ✗ didn't cash. some cakes fall, we keep "
-    "baking. onto tomorrow~",
-    "oof, {pick} — {result} ✗ this one burned a lil. honest oven, we post 'em all ~",
-    "{pick} — {result} ✗ no cash today. we show every receipt, sweet and sour 🧁",
+    "{pick} → {result} ✗ nyoo~ widdle oopsie, we bake again uwu",
+    "{pick} → {result} ✗ oof~ burnt this batch gomen~ 🧁",
+    "{pick} → {result} ✗ no cash nya~ honest oven, we post 'em all uwu",
 )
 
 # The Gemini image-prompt skeleton. Slots: {palette}, {mascot}, {headline}, {kind}.

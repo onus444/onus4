@@ -465,14 +465,20 @@ class DiscordReporter:
                 self._clients[url] = client
             return client
 
-    def send_to_niche(self, niche_name: str, embed: dict,
+    def send_to_niche(self, niche_name: str, embed: dict | None = None,
                       critical: bool = False,
                       priority: "MessagePriority | None" = None,
-                      marketing: bool = False) -> None:
+                      marketing: bool = False,
+                      content: str | None = None) -> None:
         """Route to the niche's webhook, or fall back to the system webhook
         with a niche label. Never silently drops — except a marketing-only niche
         channel, which drops every non-``marketing`` message so nothing but the
-        marketing packs can reach it."""
+        marketing packs can reach it.
+
+        Sends an embed by default; when ``content`` is given it sends a PLAIN-TEXT
+        message instead (no embed) — which is what a phone can actually copy
+        cleanly (embeds aren't copyable on Discord mobile; a fenced code block in
+        message content gets a copy button)."""
         if not self.enabled:
             return
         if niche_name in self.marketing_only_niches and not marketing:
@@ -486,15 +492,16 @@ class DiscordReporter:
                     "the system channel (set DISCORD_WEBHOOK_%s in .env)",
                     niche_name, niche_name.upper())
             url = self.system_webhook
-            embed = dict(embed)
-            embed["title"] = f"[{niche_name}] {embed.get('title', '')}"
+            if content is None and embed is not None:
+                embed = dict(embed)
+                embed["title"] = f"[{niche_name}] {embed.get('title', '')}"
         if not url:
             log.warning("discord: no webhook for niche %r and no system "
-                        "webhook — message not sent: %s",
-                        niche_name, embed.get("title"))
+                        "webhook — message not sent", niche_name)
             return
-        self._client(url).enqueue({"embeds": [embed]}, critical=critical,
-                                  priority=priority)
+        payload = ({"content": str(content)[:2000]} if content is not None
+                   else {"embeds": [embed]})
+        self._client(url).enqueue(payload, critical=critical, priority=priority)
 
     def send_to_system(self, embed: dict, critical: bool = False,
                        immediate: bool = False,

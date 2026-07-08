@@ -42,9 +42,8 @@ def test_on_demand_picks_only_upcoming_games(tmp_path):
         _publish(mem, 12, "Started", "2026-07-08T23:00:00Z")  # already underway
         specs = run_now(mem, _Cfg(), _NOW)
         # Header + the two UPCOMING picks; the already-started game is excluded.
-        assert specs[0]["embed"]["title"].lower().count("on-demand") == 1
-        players = {s["embed"]["title"] for s in specs[1:]}
-        posted = "\n".join(s["embed"]["description"] for s in specs[1:])
+        assert "on-demand" in specs[0]["content"].lower()
+        posted = "\n".join(s["content"] for s in specs[1:])
         assert "Soon 7+ Ks" in posted and "Later 7+ Ks" in posted
         assert "Started" not in posted
         # All marketing-flagged so the marketing-only channel accepts them.
@@ -63,7 +62,7 @@ def test_on_demand_dedups_and_then_reports_nothing(tmp_path):
         # Second tap: nothing new → a single honest 'nothing yet' note.
         specs = run_now(mem, _Cfg(), _NOW)
         assert len(specs) == 1
-        assert "nothing fresh" in specs[0]["embed"]["title"].lower()
+        assert "nothing fresh" in specs[0]["content"].lower()
         assert specs[0]["marketing"] is True
     finally:
         mem.close()

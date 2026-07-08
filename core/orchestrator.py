@@ -992,12 +992,14 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
                 continue
             for spec in specs:
                 embed = (spec or {}).get("embed")
-                if not embed:
+                content = (spec or {}).get("content")
+                if not embed and not content:
                     continue
                 try:
                     self.reporter.send_to_niche(
                         name, embed, priority=(spec or {}).get("priority"),
-                        marketing=bool((spec or {}).get("marketing")))
+                        marketing=bool((spec or {}).get("marketing")),
+                        content=content)
                 except Exception:  # noqa: BLE001
                     log.exception("notifications: send failed for %s", name)
 

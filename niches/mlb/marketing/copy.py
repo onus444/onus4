@@ -9,29 +9,30 @@ are chosen by a stable seed), so re-runs never churn the copy.
 
 from __future__ import annotations
 
-import json
-
 from niches.mlb.marketing import brand
 
 
-def render_pick(angle: dict, *, date_ct: str) -> dict:
+def render_pick(angle: dict, *, date_ct: str, index: int, total: int) -> dict:
     """A pick → ``{"x_text", "image_prompt"}``. ``x_text`` is the copy-paste
-    tweet; ``image_prompt`` is pasteable straight into Gemini."""
+    tweet, led with its ``index/total`` batch number so it reads on Twitter and
+    its receipt can match it later; ``image_prompt`` is pasteable into Gemini."""
     pick = pick_phrase(angle)
-    hook = _hook(angle)
     seed = (date_ct, angle.get("angle_id") or angle.get("player"))
-    template = brand.choose(brand.PICK_TEMPLATES, *seed)
-    body = template.format(pick=pick, hook=hook).strip()
-    x_text = f"{body}\n\n{brand.choose(brand.CTA_LINES, *seed)}"
+    body = brand.choose(brand.PICK_TEMPLATES, *seed).format(pick=pick).strip()
+    cta = brand.choose(brand.CTA_LINES, *seed)
+    x_text = f"{index}/{total} {body} {cta}".strip()
     return {
         "x_text": x_text,
         "image_prompt": _image_prompt(pick, date_ct, brand.IMAGE_KIND_PICK),
     }
 
 
-def render_receipt(angle: dict, result: dict, *, date_ct: str) -> dict:
-    """A pick + its settled result → the receipt post. The pick reads identically
-    to the original, and a miss reads unmistakably as a miss (in voice)."""
+def render_receipt(angle: dict, result: dict, *, date_ct: str,
+                   index: int, total: int) -> dict:
+    """A pick + its settled result → the receipt post, led with the SAME
+    ``index/total`` the pick carried (so a Twitter viewer matches 'Angle 3/12' to
+    'Receipt 3/12'). The pick reads identically; a miss reads unmistakably as a
+    miss (in voice)."""
     pick = pick_phrase(angle)
     won = bool(result.get("call_hit"))
     seed = (date_ct, angle.get("angle_id") or angle.get("player"), "receipt")
@@ -42,7 +43,7 @@ def render_receipt(angle: dict, result: dict, *, date_ct: str) -> dict:
     kind = brand.IMAGE_KIND_WIN if won else brand.IMAGE_KIND_LOSS
     headline = f"{pick} — {'CASHED' if won else 'no cash'}"
     return {
-        "x_text": body,
+        "x_text": f"{index}/{total} 🧾 {body}".strip(),
         "image_prompt": _image_prompt(headline, date_ct, kind),
         "won": won,
     }
@@ -62,33 +63,6 @@ def pick_phrase(angle: dict) -> str:
     tail = " ".join(p for p in (side, (str(line) if line is not None else ""), bet)
                     if p)
     return f"{player} {tail}".strip()
-
-
-def _hook(angle: dict) -> str:
-    """One clean reason for the post — the first reasoning bullet, trimmed. Falls
-    back to a voice-safe generic so a hook is always present."""
-    reasons = _reasons(angle)
-    if reasons:
-        hook = str(reasons[0]).strip().rstrip(".")
-        return hook[:1].lower() + hook[1:] if hook else _generic_hook(angle)
-    return _generic_hook(angle)
-
-
-def _generic_hook(angle: dict) -> str:
-    mt = str(angle.get("market_type") or "")
-    if mt == "player_strikeouts":
-        return "the whiff stuff is real tonight"
-    return "the numbers like this one"
-
-
-def _reasons(angle: dict) -> list:
-    if isinstance(angle.get("reasons"), list):
-        return angle["reasons"]
-    raw = angle.get("reasons_json")
-    try:
-        return json.loads(raw) if raw else []
-    except (TypeError, ValueError):
-        return []
 
 
 def _result_phrase(result: dict) -> str:
