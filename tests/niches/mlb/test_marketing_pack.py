@@ -1,0 +1,101 @@
+"""Marketing pack orchestration: the picks batch fires once/day after the CT
+hour, records what it posted, and each posted pick's receipt trickles out once as
+it settles — all deduped, all read-only over the published-angle record."""
+
+from datetime import datetime, timezone
+
+from niches.mlb.marketing.pack import STATE_KEY, due_marketing
+from output_feed.schema import angle_row, result_row
+from store.market_memory import MarketMemory
+
+
+class _Cfg:
+    pass                       # cfg_get falls back to defaults for every knob
+
+
+# 11:00 CDT on 2026-07-08 (16:00 UTC) — past the default 11am send hour.
+_NOW = datetime(2026, 7, 8, 16, 0, 0, tzinfo=timezone.utc).timestamp()
+_BEFORE = datetime(2026, 7, 8, 13, 0, 0, tzinfo=timezone.utc).timestamp()  # 8am CT
+_DATE = "2026-07-08"
+
+
+def _card(pk, player, conf=0.74):
+    return {"game_pk": pk, "player": player, "player_id": 1, "player_team": "TOR",
+            "market_type": "player_strikeouts", "side": "OVER", "line": 6.5,
+            "line_label": "7+ Ks", "confidence": conf, "strength": "strong",
+            "market_verdict": "+EV", "headline": "K",
+            "reasons": ["big whiff stuff"]}
+
+
+def _game(pk):
+    return {"home_team": "Toronto Blue Jays", "away_team": "New York Yankees",
+            "game_datetime": "2026-07-08T23:07:00Z"}
+
+
+def _seed(mem):
+    # 2 games (10 has two picks, 11 has one) + a low-confidence one that's filtered.
+    for pk, player in ((10, "Ace"), (10, "Deuce"), (11, "Trey")):
+        mem.output_feed.append(angle_row(
+            _card(pk, player), _game(pk), date_ct=_DATE,
+            published_at="2026-07-08T16:00:00Z", stage="final"))
+    mem.output_feed.append(angle_row(
+        _card(12, "Weakling", conf=0.30), _game(12), date_ct=_DATE,
+        published_at="2026-07-08T16:00:00Z", stage="final"))
+
+
+def test_picks_pack_fires_once_after_the_send_hour_and_records_state():
+    mem = MarketMemory(":memory:")
+    try:
+        _seed(mem)
+        # Before the send hour → nothing.
+        assert due_marketing(mem, _Cfg(), _BEFORE) == []
+        # After the hour → a header + one card per qualifying pick (3, low-conf
+        # dropped).
+        specs = due_marketing(mem, _Cfg(), _NOW)
+        assert len(specs) == 4                       # header + 3 picks
+        assert "batch" in specs[0]["embed"]["title"]
+        assert "X post" in specs[1]["embed"]["description"]
+        assert "Gemini image prompt" in specs[1]["embed"]["description"]
+        state = mem.system.get_system_state(STATE_KEY)
+        assert len(state["selected"]) == 3 and state["picks_sent_at"] is not None
+        # Same day again → deduped (no re-post, nothing settled yet).
+        assert due_marketing(mem, _Cfg(), _NOW) == []
+    finally:
+        mem.close()
+
+
+def test_receipts_trickle_once_per_pick_as_they_settle():
+    mem = MarketMemory(":memory:")
+    try:
+        _seed(mem)
+        due_marketing(mem, _Cfg(), _NOW)                     # post the picks
+        ace = [a for a in mem.output_feed.angles_for_game(10)
+               if a["player"] == "Ace"][0]
+        # Settle Ace's pick as a WIN.
+        mem.output_feed.append_result(result_row(
+            {"game_pk": 10, "player": "Ace", "market_type": "player_strikeouts",
+             "actual": 8, "projected_stat": "strikeouts", "call_hit": 1,
+             "note": "cashed"}, angle_id=ace["angle_id"],
+            published_at="2026-07-09T02:00:00Z"))
+        specs = due_marketing(mem, _Cfg(), _NOW)
+        assert len(specs) == 1                               # just Ace's receipt
+        assert "Receipt" in specs[0]["embed"]["title"]
+        assert "cashed" in specs[0]["embed"]["description"].lower()
+        # Deduped — the same receipt never posts twice.
+        assert due_marketing(mem, _Cfg(), _NOW) == []
+    finally:
+        mem.close()
+
+
+def test_disabled_is_a_silent_noop():
+    mem = MarketMemory(":memory:")
+    try:
+        _seed(mem)
+
+        class _Off:
+            mlb_marketing_enabled = False
+
+        assert due_marketing(mem, _Off(), _NOW) == []
+        assert mem.system.get_system_state(STATE_KEY) is None
+    finally:
+        mem.close()

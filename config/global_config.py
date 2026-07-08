@@ -329,6 +329,22 @@ class GlobalConfig:
         # only appear at the final call. Set equal to the alert lead to disable
         # the early publish (everything then behaves exactly as before).
         self.mlb_thesis_preliminary_lead_minutes = 240
+        # --- Marketing packs (Parlay Bakery X content to Discord) -------------
+        # Once/day the system posts a batch of copy-paste-ready X posts for the
+        # picks it's most sure of (weighted toward bet TYPES it's proven good at),
+        # spread across games, each with a Gemini image prompt; that night the
+        # posted picks' outcomes come back as receipts. Read-only over the
+        # published angles + track record; a no-op when no MLB webhook is set.
+        self.mlb_marketing_enabled = True
+        # Repurpose the MLB Discord channel to marketing ONLY: suppress the
+        # operational game alerts (slate preview, props-ready, now-live) so the
+        # channel carries just the marketing batch + receipts. Flip False to get
+        # the operational alerts back alongside.
+        self.mlb_discord_marketing_only = True
+        self.mlb_marketing_send_hour_ct = 11     # picks batch lands late morning CT
+        self.mlb_marketing_batch_size = 12       # up to a dozen legs
+        self.mlb_marketing_per_game_cap = 4      # spread across games, not one
+        self.mlb_marketing_min_confidence = 0.55  # only market ones we're sure of
         self.mlb_require_slate_game = True
         self.mlb_only_actionable_games = True
         # Confirmed lineups / officials cache (short — moves near first pitch).

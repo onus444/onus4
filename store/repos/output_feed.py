@@ -191,6 +191,19 @@ class OutputFeedRepo:
             "ORDER BY result_id", (int(game_pk),))
         return [dict(r) for r in rows]
 
+    def results_for_angles(self, angle_ids) -> list[dict]:
+        """Settled receipts for a set of specific angle_ids — the join the
+        marketing receipts pack uses to post outcomes for exactly the angles it
+        posted as picks. Empty for an empty/None set. Pure read."""
+        ids = [int(a) for a in (angle_ids or []) if a is not None]
+        if not ids:
+            return []
+        marks = ",".join("?" * len(ids))
+        rows = self._db.query(
+            f"SELECT * FROM output_feed_results WHERE angle_id IN ({marks})",
+            tuple(ids))
+        return [dict(r) for r in rows]
+
     def recent_results(self, limit: int = 150) -> list[dict]:
         """Most recently settled receipts, newest first — the feed's rolling
         'receipts' block. Pure read."""

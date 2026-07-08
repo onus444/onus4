@@ -55,9 +55,11 @@ def test_props_card_fires_once_within_lead_window():
     try:
         slate = _Slate(_game(now))   # 30 min out, default 60-min lead
         # The props-ready card is the Kalshi bet list — enable that pipeline.
+        # Opt out of marketing-only so the operational alerts are emitted.
         niche = _niche_with(
             slate, mem,
-            config=types.SimpleNamespace(kalshi_pipeline_enabled=True))
+            config=types.SimpleNamespace(kalshi_pipeline_enabled=True,
+                                         mlb_discord_marketing_only=False))
 
         first = niche.due_notifications(now)
         titles = [s["embed"]["title"] for s in first]
@@ -82,10 +84,12 @@ def test_no_props_card_outside_lead_window_then_live_card():
         far = _game(now, game_datetime=_iso(now + 3 * 3600))
         slate = _Slate(far)
         # Pipeline on, so the absence of the props card is the window gate (not
-        # the kalshi flag) — the thing this test is about.
+        # the kalshi flag) — the thing this test is about. Marketing-only off so
+        # the operational alerts (the slate preview) are emitted.
         niche = _niche_with(
             slate, mem,
-            config=types.SimpleNamespace(kalshi_pipeline_enabled=True))
+            config=types.SimpleNamespace(kalshi_pipeline_enabled=True,
+                                         mlb_discord_marketing_only=False))
         first = niche.due_notifications(now)
         titles = [s["embed"]["title"] for s in first]
         assert any("Today's slate" in t for t in titles)

@@ -293,9 +293,25 @@ class MLBNiche(Niche):
                 self.memory, board=board,
                 scan_interval_seconds=cfg_get(self.config,
                                               "scan_interval_seconds", None))
-            return self._game_start_alerts(board, now)
+            # Operational game alerts (slate preview / props-ready / now-live)
+            # unless the channel is repurposed to marketing-only.
+            specs = ([] if cfg_get(self.config, "mlb_discord_marketing_only",
+                                   True)
+                     else self._game_start_alerts(board, now))
+            return specs + self._due_marketing(now)
         except Exception:  # noqa: BLE001 — notifications are best-effort
             log.exception("mlb: due_notifications failed")
+            return []
+
+    def _due_marketing(self, now: float) -> list[dict]:
+        """The daily marketing batch + settled receipts as Discord specs — the
+        copy-paste X content pack. Best-effort; a failure never blocks the scan
+        or the operational alerts."""
+        try:
+            from niches.mlb.marketing import due_marketing
+            return due_marketing(self.memory, self.config, now)
+        except Exception:  # noqa: BLE001 — marketing is best-effort
+            log.exception("mlb: due_marketing failed")
             return []
 
     def due_repredictions(self, now: float) -> list[str]:
