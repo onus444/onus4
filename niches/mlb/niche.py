@@ -304,15 +304,24 @@ class MLBNiche(Niche):
             return []
 
     def _due_marketing(self, now: float) -> list[dict]:
-        """The daily marketing batch + settled receipts as Discord specs — the
-        copy-paste X content pack. Best-effort; a failure never blocks the scan
-        or the operational alerts."""
+        """The daily marketing batch + settled receipts as Discord specs, plus an
+        ON-DEMAND batch whenever the feed's ``/marketing/run`` link left a trigger
+        (consumed here so it fires exactly once). Best-effort; a failure never
+        blocks the scan or the operational alerts."""
+        specs: list[dict] = []
         try:
             from niches.mlb.marketing import due_marketing
-            return due_marketing(self.memory, self.config, now)
+            specs = due_marketing(self.memory, self.config, now)
         except Exception:  # noqa: BLE001 — marketing is best-effort
             log.exception("mlb: due_marketing failed")
-            return []
+        try:
+            from output_feed.signals import consume_marketing_run
+            if consume_marketing_run():
+                from niches.mlb.marketing import run_now
+                specs = specs + run_now(self.memory, self.config, now)
+        except Exception:  # noqa: BLE001 — on-demand is best-effort
+            log.exception("mlb: on-demand marketing failed")
+        return specs
 
     def due_repredictions(self, now: float) -> list[str]:
         """Followed market ids that need a fresh predict after a material game-time

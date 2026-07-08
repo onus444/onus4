@@ -94,6 +94,25 @@ def test_feed_store_empty_db_returns_valid_v1(tmp_path):
     assert snap["feed_version"] == 1 and snap["angles"] == []
 
 
+def test_marketing_run_trigger_requires_key_and_drops_a_signal_file(tmp_path,
+                                                                    monkeypatch):
+    import os
+    from output_feed.signals import marketing_run_trigger_path
+    path = str(tmp_path / "mem.sqlite")
+    _seed(path)
+    monkeypatch.setenv("ONUS4_MEMORY", path)          # trigger lands beside the DB
+    from output_feed import create_app
+    client = TestClient(create_app(path, api_key="s3cret"))
+    # No / wrong key → 401; the feed leaves no note.
+    assert client.get("/marketing/run").status_code == 401
+    assert client.get("/marketing/run?key=nope").status_code == 401
+    assert not os.path.exists(marketing_run_trigger_path(path))
+    # Correct key → 200 and the one-shot signal file is written for the scanner.
+    r = client.get("/marketing/run?key=s3cret")
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert os.path.exists(marketing_run_trigger_path(path))
+
+
 def fastapi_app(path):
     from output_feed import create_app
     return create_app(path)

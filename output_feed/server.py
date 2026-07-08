@@ -11,6 +11,10 @@ Endpoints (contract v1 — see ``output_feed/CONTRACT.md``):
   * ``GET /games/{game_pk}/angles``    → one game's published angles (the paid
                                          token-unlock unit; the permanent record)
   * ``GET /games/{game_pk}/results``   → one game's settled receipts (permanent)
+  * ``GET /marketing/run``             → ADMIN: leave a signal file asking the
+                                         scanner to post an on-demand marketing
+                                         batch (the feed writes only this file,
+                                         never the engine DB)
   * ``GET /health``                    → liveness + feed freshness (always open)
 
 Auth: the PAID content (angles) must not be freely fetchable, or the consumer's
@@ -93,6 +97,23 @@ def create_app(memory_db_path: str, api_key: Optional[str] = None):
         forever. An empty list is meaningful (not settled yet) → 200, not 404."""
         return {"game_pk": game_pk, "disclaimer": DISCLAIMER,
                 "results": store.results_for_game(game_pk)}
+
+    @app.get("/marketing/run")
+    def marketing_run(key: Optional[str] = None) -> dict:
+        """ADMIN trigger (phone-friendly): drop a signal file asking the scanner
+        to post an on-demand marketing batch for the games about to start. The
+        feed never touches the DB — it only leaves the note; the writer scanner
+        does the work on its next scan. Auth by ``?key=`` query param (so a phone
+        browser can hit it) matching ``OUTPUT_FEED_API_KEY``; open when unset."""
+        if api_key and (key is None
+                        or not hmac.compare_digest(str(key), api_key)):
+            raise HTTPException(status_code=401, detail="missing or invalid key")
+        from output_feed.signals import request_marketing_run
+        request_marketing_run(memory_db_path)
+        return {"ok": True, "message": (
+            "🧁 Baking your batch — the picks for the games starting soon will "
+            "hit your Discord channel within a few minutes. Tap again anytime; "
+            "already-posted picks won't repeat.")}
 
     @app.get("/health")
     def health() -> JSONResponse:

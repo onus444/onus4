@@ -14,6 +14,6 @@ use), fired once/day for the picks pack and trickled through the evening for
 receipts. All dedup/state lives in a single system_state key.
 """
 
-from niches.mlb.marketing.pack import due_marketing
+from niches.mlb.marketing.pack import due_marketing, run_now
 
-__all__ = ["due_marketing"]
+__all__ = ["due_marketing", "run_now"]

@@ -18,6 +18,21 @@ Gemini image prompt. That night, the same picks' outcomes come back as
 
 You pick which ones to actually post. Nothing auto-posts to X.
 
+## Fire a batch on demand (the phone link)
+Don't want to wait for 11am? Tap this link (save it / bookmark it on your phone):
+
+```
+https://<your-feed>.up.railway.app/marketing/run?key=<OUTPUT_FEED_API_KEY>
+```
+
+It posts a batch **right now** for the games **about to start** (first pitch still
+ahead), and registers those picks so their receipts follow tonight — same as the
+scheduled batch. The link just leaves a note; the batch lands in your Discord
+channel within a few minutes (next scan). Tap it as often as you like — picks
+already posted today never repeat, and if there's nothing bakeable yet it replies
+with a friendly "oven's still warming" note so you know it worked. (The feed only
+writes a signal file; it never touches the database.)
+
 ## Setup
 Just set the MLB Discord webhook on Railway (you already have this):
 `DISCORD_WEBHOOK_MLB`. That channel is now **marketing-only** — the old

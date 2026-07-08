@@ -41,6 +41,40 @@ def due_marketing(memory, config, now: float) -> list:
         return []
 
 
+def run_now(memory, config, now: float) -> list:
+    """The ON-DEMAND batch (the phone-tapped trigger): pick the best marketable
+    angles for the games ABOUT TO START right now (first pitch still ahead),
+    post them, and register them so their receipts follow tonight — independent
+    of the once-daily gate. Dedups against everything already posted today, so
+    re-tapping never repeats a pick. Always returns at least one message (an
+    honest 'nothing yet' note) so a tap is never silent. Never raises."""
+    if memory is None or not cfg_get(config, "mlb_marketing_enabled", True):
+        return []
+    try:
+        from core.timefmt import from_epoch, to_central
+        date_ct = to_central(from_epoch(now)).date().isoformat()
+        state = _load_state(memory, date_ct)
+        already = set(state["selected"])
+        repo = getattr(memory, "output_feed", None)
+        candidates = [] if repo is None else [
+            a for a in repo.angles_for_date(date_ct)
+            if _is_upcoming(a, now)
+            and int(a.get("angle_id") or 0) not in already]
+        picks = _rank(candidates, memory, config)
+        if picks:
+            specs = _pick_specs(picks, date_ct, on_demand=True)
+            state["selected"].extend(int(a["angle_id"]) for a in picks
+                                     if a.get("angle_id") is not None)
+            log.info("mlb marketing: on-demand posted %d picks", len(picks))
+        else:
+            specs = [_empty_note_spec()]
+        _save_state(memory, state)
+        return specs
+    except Exception:  # noqa: BLE001 — on-demand must never touch the scan
+        log.exception("mlb marketing: on-demand run failed")
+        return []
+
+
 def _build(memory, config, now: float) -> list:
     from core.timefmt import from_epoch, to_central
     now_ct = to_central(from_epoch(now))
@@ -51,11 +85,13 @@ def _build(memory, config, now: float) -> list:
     # --- Picks pack: once/day, after the configured CT hour -------------------
     send_hour = int(cfg_get(config, "mlb_marketing_send_hour_ct", 11))
     if state["picks_sent_at"] is None and now_ct.hour >= send_hour:
-        picks = _select(memory, config, date_ct)
+        # Exclude anything already posted on-demand earlier today (no repeats).
+        picks = _select(memory, config, date_ct,
+                        exclude_ids=set(state["selected"]))
         if picks:
             specs.extend(_pick_specs(picks, date_ct))
-            state["selected"] = [int(a["angle_id"]) for a in picks
-                                 if a.get("angle_id") is not None]
+            state["selected"].extend(int(a["angle_id"]) for a in picks
+                                     if a.get("angle_id") is not None)
             state["picks_sent_at"] = now
             log.info("mlb marketing: posted %d picks for %s",
                      len(picks), date_ct)
@@ -71,17 +107,47 @@ def _build(memory, config, now: float) -> list:
 
 
 # ------------------------------------------------------------------ selection
-def _select(memory, config, date_ct: str) -> list:
+def _select(memory, config, date_ct: str, exclude_ids=()) -> list:
     repo = getattr(memory, "output_feed", None)
     if repo is None:
         return []
-    candidates = repo.angles_for_date(date_ct)
+    exclude = set(exclude_ids or ())
+    candidates = [a for a in repo.angles_for_date(date_ct)
+                  if int(a.get("angle_id") or 0) not in exclude]
+    return _rank(candidates, memory, config)
+
+
+def _rank(candidates: list, memory, config) -> list:
+    """Apply the marketing selection (type-strength × quality, per-game spread)
+    with the configured knobs — the one place both the scheduled and on-demand
+    paths choose their batch."""
     return select_marketing_angles(
         candidates, _type_scores(memory),
         batch_size=int(cfg_get(config, "mlb_marketing_batch_size", 12)),
         per_game_cap=int(cfg_get(config, "mlb_marketing_per_game_cap", 4)),
         min_confidence=float(cfg_get(config, "mlb_marketing_min_confidence",
                                      DEFAULT_MIN_CONFIDENCE)))
+
+
+def _is_upcoming(angle: dict, now: float) -> bool:
+    """Whether a game is still ABOUT TO START (first pitch ahead of now) — the
+    'games about to come out' filter for the on-demand batch. Lenient: an
+    unparseable/absent first pitch is included rather than lost."""
+    epoch = _to_epoch(angle.get("first_pitch"))
+    return epoch is None or epoch > now
+
+
+def _to_epoch(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    import datetime
+    try:
+        return datetime.datetime.fromisoformat(
+            str(value).replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError):
+        return None
 
 
 def _type_scores(memory) -> dict:
@@ -105,10 +171,14 @@ def _type_scores(memory) -> dict:
 
 
 # -------------------------------------------------------------- spec builders
-def _pick_specs(picks: list, date_ct: str) -> list:
+def _pick_specs(picks: list, date_ct: str, on_demand: bool = False) -> list:
     n = len(picks)
+    title = (f"🧁 {brand.NAME} — on-demand picks, games starting soon ({n})"
+             if on_demand
+             else f"🧁 {brand.NAME} — today's batch "
+                  f"({n} pick{'s' if n != 1 else ''})")
     header = {
-        "title": f"🧁 {brand.NAME} — today's batch ({n} pick{'s' if n != 1 else ''})",
+        "title": title,
         "description": (
             "Fresh marketing batch for X, ready to copy~\n"
             "For each card below: tap-copy the **X post**, tap-copy the **Gemini "
@@ -152,6 +222,17 @@ def _receipt_specs(memory, pending: list, state: dict, date_ct: str) -> list:
                       "priority": None, "marketing": True})
         state["receipts_sent"].append(int(aid))
     return specs
+
+
+def _empty_note_spec() -> dict:
+    """The on-demand 'nothing bakeable yet' reply, so a tap is never silent."""
+    return {"embed": {
+        "title": f"🧁 {brand.NAME} — nothing fresh yet",
+        "description": (
+            "No marketable picks for the games starting soon right now~ the "
+            "oven's still warming (lineups / angles are firming up). Tap again "
+            "in a bit and I'll check the tray again 🧁"),
+        "color": _PINK}, "priority": None, "marketing": True}
 
 
 def _copy_embed(title: str, rendered: dict, color: int, game_pk) -> dict:
