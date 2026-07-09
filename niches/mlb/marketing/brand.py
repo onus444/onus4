@@ -58,28 +58,55 @@ THEMES = (
 MASCOT = ("a cheerful kawaii anime pastry-chef mascot girl with long brown hair, "
           "a pink hair-bow, and a frilly black-and-white baker's apron, winking")
 
-# Pick post templates — the PICK stays literal + clear; everything around it is
-# short kawaii nonsense (all that matters is the angle). Slot: {pick} only.
-PICK_TEMPLATES = (
-    "{pick} 🧁 uwu~ baked fwesh nya~",
-    "{pick} ~ nyaa nyaa oven go brrr uwu",
-    "{pick} 🧁 owo what's this~ tasty widdle angle",
-    "{pick} ~ teehee sprinkle sprinkle uwu~",
-    "{pick} 🧁 yummy yummy angle nya~ ehe",
-    "{pick} ~ mwah~ piping hot uwu 🧁",
+# HOOK lines that LEAD the tweet — the attention grabber, like the high-view MLB
+# picks posts ("slate is STACKED", "i pray you see this"). Voice: a MIX of real
+# baseball and bakery-kawaii, never all-nonsense, kept varied so the feed never
+# looks copy-pasted. Standalone openers (no slot).
+HOOK_TEMPLATES = (
+    "todays MLB tray is STACKED 🧁",
+    "i pray you tail this one 🙏🧁",
+    "first pitch soon n this one's fresh outta the oven 🧁",
+    "K's on the menu today~ ⚾️🧁",
+    "stop scrollin, this angle's piping hot 🔥",
+    "todays special, straight from the mound 🧁",
+    "this might sound sweet but…",
+    "the oven AND the bullpen are heatin up today 🔥🧁",
+    "fresh bats, fresher angles 🧁",
+    "ok this one's baked juuust right~ ⚾️",
+    "you're gonna wanna taste todays slate~ 🧁",
+    "warning: dangerously fresh angle incoming 🧁",
+    "the lineup card just dropped n so did this~ ⚾️",
+    "bases loaded with flavor today 🧁",
 )
 
-# Receipt templates — same pick, unmistakable win/miss, still nonsense. Slots:
-# {pick}, {result}.
-RECEIPT_WIN_TEMPLATES = (
-    "{pick} → {result} ✓ cashed uwu~ yatta nya~ 🧁",
-    "{pick} → {result} ✓ ehe we bake we win~ nya",
-    "{pick} → {result} ✓ sugoi~ no crumbs left uwu 🧁",
+# Receipt hooks — lead the receipt tweet, win vs miss, still in voice + baseball.
+RECEIPT_WIN_HOOKS = (
+    "receipts fresh outta the oven 🧾🧁",
+    "ding ding 🔔 that one cashed sweet~",
+    "another dinger baked to perfection 🧁",
+    "how the tray came out today~ 🧾",
+    "round the bases n into the oven 🧁",
 )
-RECEIPT_LOSS_TEMPLATES = (
-    "{pick} → {result} ✗ nyoo~ widdle oopsie, we bake again uwu",
-    "{pick} → {result} ✗ oof~ burnt this batch gomen~ 🧁",
-    "{pick} → {result} ✗ no cash nya~ honest oven, we post 'em all uwu",
+RECEIPT_LOSS_HOOKS = (
+    "honest oven, we post 'em all 🧁",
+    "some batches burn, we keep bakin~ 🧾",
+    "receipts — sweet n sour 🧁",
+    "how the tray came out today~ 🧾",
+    "swing n a miss, back to the kitchen 🧁",
+)
+
+# Little kawaii tail flavors, sprinkled on the last line for variety.
+FLAVOR_TAGS = ("nya~", "uwu~", "sugoi~", "teehee~", "ehe~", "mwah~", "≧◡≦")
+
+# Rotating hashtag sets — discovery for a new account, kept varied.
+HASHTAG_SETS = (
+    "#MLB #GamblingX",
+    "#MLB #MLBPicks",
+    "#MLB #PlayerProps",
+    "#GamblingTwitter #MLB",
+    "#MLB #PrizePicks",
+    "#MLB #SportsBetting",
+    "#MLB #Parlay",
 )
 
 # The Gemini image-prompt skeleton. Slots: {palette}, {mascot}, {headline}, {kind}.
