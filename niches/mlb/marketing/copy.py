@@ -51,17 +51,30 @@ def render_receipt(angle: dict, result: dict, *, date_ct: str,
 
 # ------------------------------------------------------------------ helpers
 def pick_phrase(angle: dict) -> str:
-    """The human pick — 'Gerrit Cole 7+ strikeouts' — from the published row.
-    Prefers the angle's own ``line_label``; falls back to side + bet type."""
+    """The human pick — 'Gerrit Cole 7+ strikeouts', 'Logan Webb under 5.5
+    strikeouts' — from the published row, SIDE-AWARE. The stored ``line_label``
+    is the market's side-agnostic line ('over 5.5 K'); our call must state the
+    side we actually took, so a fade (side=NO) reads as the under it is. Goes
+    through ``prop_call_label``, the one side-aware formatter."""
+    from niches.mlb.labels import prop_call_label, prop_stat_noun
     player = str(angle.get("player") or "").strip()
-    label = str(angle.get("line_label") or "").strip()
-    if label:
-        return f"{player} {label}".strip()
     side = str(angle.get("side") or "").strip()
-    bet = str(angle.get("bet_type_label") or angle.get("market_type") or "").strip()
     line = angle.get("line")
-    tail = " ".join(p for p in (side, (str(line) if line is not None else ""), bet)
-                    if p)
+    label = str(angle.get("line_label") or "").strip()
+    if side.upper() in ("NO", "UNDER"):         # a fade must read as the under
+        if line is not None:
+            call = prop_call_label(side, line, angle.get("threshold_mode"),
+                                   prop_stat_noun(angle.get("market_type")))
+            return f"{player} {call}".strip()
+        if label:                                # no line stored — flip the label
+            label = (label.replace("over ", "under ", 1)
+                     if label.startswith("over ") else f"under: {label}")
+            return f"{player} {label}".strip()
+    elif label:                                  # a back: the market label IS the call
+        return f"{player} {label}".strip()
+    bet = str(angle.get("bet_type_label") or angle.get("market_type") or "").strip()
+    tail = " ".join(p for p in (side, (str(line) if line is not None else ""),
+                                bet) if p)
     return f"{player} {tail}".strip()
 
 

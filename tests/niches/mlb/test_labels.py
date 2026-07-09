@@ -3,8 +3,9 @@
 from engine.niche_labels import outcome_labels_for_niche
 from engine.niche_labels import prop_line_label as engine_prop_line_label
 from niches.mlb.labels import (canonical_subjects, learning_subject_key,
-                               outcome_labels_from_metadata, prop_line_clear,
-                               prop_line_label)
+                               outcome_labels_from_metadata, prop_call_label,
+                               prop_line_clear, prop_line_label,
+                               prop_stat_noun)
 
 
 def test_at_least_line_rounds_up_not_truncates():
@@ -15,6 +16,29 @@ def test_at_least_line_rounds_up_not_truncates():
     assert prop_line_label(1, "at_least", "HR") == "1+ HR"
     # Over lines are quoted at the half-line the book uses.
     assert prop_line_label(5.5, "over", "strikeouts") == "over 5.5 strikeouts"
+
+
+def test_prop_call_label_states_the_side_we_took():
+    # A back (YES) reads as the line itself; a fade (NO) reads as the UNDER —
+    # the Logan Webb bug: a NO-side call must never be presented as an over.
+    assert prop_call_label("YES", 5.5, "over", "strikeouts") == \
+        "over 5.5 strikeouts"
+    assert prop_call_label("NO", 5.5, "over", "strikeouts") == \
+        "under 5.5 strikeouts"
+    # At-least fades read as under the clear count (fewer than 2 = 0 or 1).
+    assert prop_call_label("YES", 1.5, "at_least", "total bases") == \
+        "2+ total bases"
+    assert prop_call_label("NO", 1.5, "at_least", "total bases") == \
+        "under 2 total bases"
+    # Degrades sanely without a line.
+    assert prop_call_label("NO", None, "over", "strikeouts") == \
+        "under strikeouts"
+
+
+def test_prop_stat_noun_maps_types():
+    assert prop_stat_noun("player_strikeouts") == "strikeouts"
+    assert prop_stat_noun("player_total_bases") == "total bases"
+    assert prop_stat_noun("not_a_type") == ""
 
 
 def test_outcome_labels_use_the_cleared_line():

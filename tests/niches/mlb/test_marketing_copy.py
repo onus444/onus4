@@ -51,6 +51,46 @@ def test_receipt_loss_reads_clearly_as_a_miss():
     assert "✗" in out["x_text"]
 
 
+def _fade_angle():
+    # The Logan Webb bug, reproduced: a FADE (side=NO) of the over-5.5-K market.
+    # The stored line_label is the side-agnostic market line ("over 5.5 K") — the
+    # rendered CALL must read as the under we actually took.
+    return {"angle_id": 9, "player": "Logan Webb",
+            "market_type": "player_strikeouts", "side": "NO", "line": 5.5,
+            "threshold_mode": "over", "line_label": "over 5.5 K",
+            "confidence": 0.66}
+
+
+def test_fade_pick_renders_as_the_under_never_the_over():
+    out = copy.render_pick(_fade_angle(), date_ct="2026-07-08", index=1, total=2)
+    assert "Logan Webb under 5.5 strikeouts" in out["x_text"]
+    assert "over 5.5" not in out["x_text"]
+    assert "under 5.5" in out["image_prompt"]     # the image says the real call
+
+
+def test_fade_receipt_is_coherent_a_low_actual_is_a_win():
+    # actual 2 on our UNDER 5.5 call = a WIN, and now the text reads that way:
+    # "under 5.5 strikeouts → final: 2 strikeouts ✓" — no contradiction.
+    result = {"angle_id": 9, "player": "Logan Webb", "actual": 2,
+              "projected_stat": "strikeouts", "call_hit": 1}
+    out = copy.render_receipt(_fade_angle(), result, date_ct="2026-07-08",
+                              index=1, total=2)
+    assert out["won"] is True
+    assert "under 5.5 strikeouts" in out["x_text"]
+    assert "over 5.5" not in out["x_text"]
+    assert "2 strikeouts" in out["x_text"] and "✓" in out["x_text"]
+
+
+def test_fade_of_an_at_least_line_reads_as_under_the_clear_count():
+    angle = {"angle_id": 10, "player": "Big Slugger",
+             "market_type": "player_total_bases", "side": "NO", "line": 1.5,
+             "threshold_mode": "at_least", "line_label": "2+ total bases",
+             "confidence": 0.7}
+    out = copy.render_pick(angle, date_ct="2026-07-08", index=1, total=1)
+    assert "Big Slugger under 2 total bases" in out["x_text"]
+    assert "2+" not in out["x_text"]
+
+
 def test_pick_and_receipt_share_the_days_image_theme():
     pick = copy.render_pick(_angle(), date_ct="2026-07-08", index=1, total=1)
     result = {"actual": 8, "projected_stat": "strikeouts", "call_hit": 1}
