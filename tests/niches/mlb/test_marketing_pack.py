@@ -52,12 +52,12 @@ def test_picks_pack_fires_once_after_the_send_hour_and_records_state():
         # After the hour → a header + one card per qualifying pick (3, low-conf
         # dropped).
         specs = due_marketing(mem, _Cfg(), _NOW)
-        assert len(specs) == 4                       # header + 3 picks
-        assert "batch" in specs[0]["content"]
-        # Picks are plain-content messages (copyable on mobile), numbered i/3,
-        # with the tweet + image-prompt code blocks.
-        assert "Angle 1/3" in specs[1]["content"]
-        assert "```" in specs[1]["content"] and "image prompt" in specs[1]["content"]
+        # Opener (hook + image) as 2 messages, then one reply per pick.
+        assert len(specs) == 5                       # opener(2) + 3 picks
+        assert "OPENER" in specs[0]["content"]
+        assert "image prompt" in specs[1]["content"].lower()   # the one image
+        assert "Angle 1/3" in specs[2]["content"]    # first reply, numbered
+        assert "image prompt" not in specs[2]["content"].lower()   # replies text-only
         state = mem.system.get_system_state(STATE_KEY)
         assert len(state["selected"]) == 3 and state["picks_sent_at"] is not None
         assert len(state["labels"]) == 3             # each pick's number recorded
@@ -81,12 +81,13 @@ def test_receipts_trickle_once_per_pick_as_they_settle():
              "note": "cashed"}, angle_id=ace["angle_id"],
             published_at="2026-07-09T02:00:00Z"))
         specs = due_marketing(mem, _Cfg(), _NOW)
-        assert len(specs) == 1                               # just Ace's receipt
-        assert "Receipt" in specs[0]["content"]
-        assert "✓" in specs[0]["content"]                    # clearly a win
+        # Receipts get their own opener (2 msgs) the first time, then the result.
+        assert len(specs) == 3                               # opener(2) + Ace receipt
+        assert "RECEIPTS OPENER" in specs[0]["content"]
+        assert "Receipt" in specs[2]["content"] and "✓" in specs[2]["content"]
         # The receipt carries the SAME number Ace's pick did (Ace was 1/3).
         label = mem.system.get_system_state(STATE_KEY)["labels"][str(ace["angle_id"])]
-        assert f"{label[0]}/{label[1]}" in specs[0]["content"]
+        assert f"{label[0]}/{label[1]}" in specs[2]["content"]
         # Deduped — the same receipt never posts twice.
         assert due_marketing(mem, _Cfg(), _NOW) == []
     finally:

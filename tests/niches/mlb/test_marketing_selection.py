@@ -46,8 +46,23 @@ def test_batch_spreads_across_games_with_a_per_game_cap():
     assert by_game[20] == 1                    # the other game is represented
 
 
+def test_per_type_cap_spreads_across_bet_types():
+    # 8 home-run angles + 2 strikeout angles, each its own game; type cap 3.
+    scores = {"player_home_run": {"score": 0.6},
+              "player_strikeouts": {"score": 0.9}}
+    hrs = [_angle(i, 10 + i, "player_home_run") for i in range(8)]
+    ks = [_angle(100 + i, 50 + i, "player_strikeouts") for i in range(2)]
+    picked = select_marketing_angles(hrs + ks, scores, batch_size=12,
+                                     per_game_cap=4, per_type_cap=3)
+    by_type = {}
+    for p in picked:
+        by_type[p["market_type"]] = by_type.get(p["market_type"], 0) + 1
+    assert by_type["player_home_run"] == 3            # not all 8 HRs
+    assert by_type["player_strikeouts"] == 2          # the K angles get in
+
+
 def test_batch_size_caps_the_total():
     angles = [_angle(i, 10 + i) for i in range(20)]   # each its own game
     picked = select_marketing_angles(angles, _SCORES, batch_size=12,
-                                     per_game_cap=4)
+                                     per_game_cap=4, per_type_cap=None)
     assert len(picked) == 12

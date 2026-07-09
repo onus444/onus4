@@ -1,10 +1,13 @@
-"""Render a marketing angle into a ready-to-post X post + a Gemini image prompt.
+"""Render the marketing thread — the OPENER (a hero hook post + one mascot image
+prompt) and the reply posts (each angle / each receipt, text only).
 
-Single responsibility: turn one published angle (a pick) or one settled result (a
-receipt) into ``{"x_text", "image_prompt"}`` in the Parlay Bakery voice — pure
-string assembly over ``brand.py``'s templates. No angle math, no I/O, no
-selection. Deterministic: the same pick always renders the same way (templates
-are chosen by a stable seed), so re-runs never churn the copy.
+Single responsibility: pure string assembly over ``brand.py``'s templates in the
+Parlay Bakery voice — no angle math, no I/O, no selection. Deterministic: the
+same input always renders the same way (templates chosen by a stable seed).
+
+Shape of a day's thread: ONE opener (the strong hook + the only image, the OC
+mascots in front of a board listing the real angles), then the picks as replies.
+Receipts mirror it: one receipts opener, then the graded results as replies.
 """
 
 from __future__ import annotations
@@ -12,31 +15,59 @@ from __future__ import annotations
 from niches.mlb.marketing import brand
 
 
+def render_opener(picks: list, *, date_ct: str) -> dict:
+    """The thread-STARTER for the picks: a strong hook teasing ``n`` angles across
+    ``g`` games, plus the ONE image prompt — the OC mascots with a branded
+    'the type of clear angles you can expect' tagline board (not the angle list).
+    ``{"x_text", "image_prompt"}``."""
+    n = len(picks)
+    games = len({p.get("game_pk") for p in picks if p.get("game_pk") is not None})
+    hook = brand.choose(brand.OPENER_HOOKS, date_ct, "opener").format(
+        n=n, g=games or 1)
+    cta = brand.choose(brand.CTA_LINES, date_ct, "opener_cta")
+    tags = brand.choose(brand.HASHTAG_SETS, date_ct, "opener_tags")
+    return {
+        "x_text": f"{hook}\n\n{cta} {tags}",
+        "image_prompt": _opener_image(picks, date_ct, brand.OPENER_SCENES,
+                                      brand.OPENER_TAGLINES, "opener"),
+    }
+
+
+def render_receipts_opener(picks: list, *, date_ct: str) -> dict:
+    """The thread-starter for the receipts: an honest hook + the mascots with a
+    'the honest receipts you can expect' tagline board (results grade in the
+    replies)."""
+    hook = brand.choose(brand.RECEIPT_OPENER_HOOKS, date_ct, "ropener").format(
+        n=len(picks))
+    cta = brand.choose(brand.CTA_LINES, date_ct, "ropener_cta")
+    tags = brand.choose(brand.HASHTAG_SETS, date_ct, "ropener_tags")
+    return {
+        "x_text": f"{hook}\n\n{cta} {tags}",
+        "image_prompt": _opener_image(picks, date_ct, brand.RECEIPT_OPENER_SCENES,
+                                      brand.RECEIPT_TAGLINES, "ropener"),
+    }
+
+
 def render_pick(angle: dict, *, date_ct: str, index: int, total: int) -> dict:
-    """A pick → ``{"x_text", "image_prompt"}``. ``x_text`` is the copy-paste
-    tweet in the popular-post shape: a HOOK first (not a number), then the clear
-    side-aware pick, then the CTA, then a small tail with the ``index/total``
-    batch number (so its receipt can match it) + hashtags. Every rotating piece
-    is seeded by ``index`` too, so each pick in a batch reads a little different.
-    ``image_prompt`` is pasteable into Gemini."""
+    """A reply post for one pick: a HOOK, then the clear side-aware pick, then the
+    CTA, then a tail with the ``index/total`` number (so its receipt matches) +
+    hashtags. Every rotating piece is seeded by ``index`` too, so each reply reads
+    a little different. Text only — the thread's one image is on the opener."""
     pick = pick_phrase(angle)
     key = angle.get("angle_id") or angle.get("player")
     hook = brand.choose(brand.HOOK_TEMPLATES, date_ct, key, index, "hook")
     cta = brand.choose(brand.CTA_LINES, date_ct, key, index, "cta")
     tail = _tail(f"🧁 angle {index}/{total}", date_ct, key, index)
-    x_text = f"{hook}\n\n{pick}\n\n{cta}\n{tail}"
-    return {
-        "x_text": x_text,
-        "image_prompt": _image_prompt(pick, date_ct, brand.IMAGE_KIND_PICK),
-    }
+    body = "\n".join(p for p in (pick, _game_line(angle)) if p)
+    return {"x_text": f"{hook}\n\n{body}\n\n{cta}\n{tail}"}
 
 
 def render_receipt(angle: dict, result: dict, *, date_ct: str,
                    index: int, total: int) -> dict:
-    """A pick + its settled result → the receipt post: a win/miss HOOK, then the
-    same side-aware pick with its actual result and a clear ✓/✗, then the SAME
-    ``index/total`` number the pick carried (so a viewer matches 'angle 3/12' to
-    'receipt 3/12'). A miss reads unmistakably as a miss."""
+    """A reply post for one settled pick: a win/miss HOOK, the same side-aware
+    pick with its actual result and a clear ✓/✗, then the SAME ``index/total``
+    the pick carried (so a viewer matches 'angle 3/12' to 'receipt 3/12'). A miss
+    reads unmistakably as a miss. Text only."""
     pick = pick_phrase(angle)
     won = bool(result.get("call_hit"))
     key = angle.get("angle_id") or angle.get("player")
@@ -44,14 +75,17 @@ def render_receipt(angle: dict, result: dict, *, date_ct: str,
     hook = brand.choose(hooks, date_ct, key, index, "rhook")
     mark = "✓ cashed" if won else "✗ no cash"
     tail = _tail(f"🧾 receipt {index}/{total}", date_ct, key, index)
-    x_text = f"{hook}\n\n{pick} → {_result_phrase(result)} {mark}\n\n{tail}"
-    kind = brand.IMAGE_KIND_WIN if won else brand.IMAGE_KIND_LOSS
-    headline = f"{pick} — {'CASHED' if won else 'no cash'}"
-    return {
-        "x_text": x_text,
-        "image_prompt": _image_prompt(headline, date_ct, kind),
-        "won": won,
-    }
+    line = f"{pick} → {_result_phrase(result)} {mark}"
+    body = "\n".join(p for p in (line, _game_line(angle)) if p)
+    return {"x_text": f"{hook}\n\n{body}\n\n{tail}", "won": won}
+
+
+def _game_line(angle: dict) -> str:
+    """The one-line 'what game is this' under a reply's angle — the matchup, so a
+    reader knows the game without leaving the tweet. Empty when teams are absent."""
+    away = str(angle.get("away_team") or "").strip()
+    home = str(angle.get("home_team") or "").strip()
+    return f"⚾️ {away} @ {home}" if away and home else ""
 
 
 def _tail(number: str, *seed) -> str:
@@ -112,8 +146,27 @@ def _num(v) -> str:
     return str(int(f)) if f == int(f) else f"{f:g}"
 
 
-def _image_prompt(headline: str, date_ct: str, kind: str) -> str:
-    theme = brand.theme_for_date(date_ct)
-    return brand.IMAGE_PROMPT.format(
-        palette=theme["palette"], mascot=brand.MASCOT,
-        headline=headline, kind=kind)
+def _opener_image(picks: list, date_ct: str, scenes, taglines,
+                  salt: str) -> str:
+    """The ONE hero image prompt for a thread opener: the day's OC mascot(s) in a
+    varied scene, presenting a board that reads a branded VALUE-PROP tagline (the
+    'type of clear angles you can expect' message) — plus one clean sample angle
+    card as an illustration of the format, NOT the full angle list. Text is
+    rendered by GPT image gen (handles it well), so the tagline appears verbatim.
+    Deterministic per date, so re-runs don't churn the art."""
+    mascots = brand.mascots_for_date(date_ct)
+    who = (f"A single kawaii anime maid mascot — {mascots[0]}"
+           if len(mascots) == 1
+           else f"Two kawaii anime maid mascots side by side — LEFT: {mascots[0]}; "
+                f"RIGHT: {mascots[1]}")
+    palette = brand.theme_for_date(date_ct)["palette"]
+    scene = brand.choose(scenes, date_ct, salt, "scene")
+    tagline = brand.choose(taglines, date_ct, salt, "tagline")
+    sample = next((pick_phrase(p) for p in (picks or []) if p.get("player")), "")
+    example = (f" A single neat sample angle card beside them reads "
+               f"\"{sample}\" to show the clean format." if sample else "")
+    return (
+        f"{who}. {brand.MASCOT_STYLE}. Palette: {palette}. They are {scene} that "
+        f"reads, in big bold clean hand-lettered text: \"{tagline}\".{example} "
+        f"Playful '{brand.NAME}' branding, social-media 1:1 square, legible text, "
+        "wholesome and fun, no real sportsbook or gambling logos.")

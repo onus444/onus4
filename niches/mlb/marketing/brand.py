@@ -54,9 +54,30 @@ THEMES = (
                 "wood tones"},
 )
 
-# The mascot, described once so every image is the same character.
-MASCOT = ("a cheerful kawaii anime pastry-chef mascot girl with long brown hair, "
-          "a pink hair-bow, and a frilly black-and-white baker's apron, winking")
+# The OC mascots — described ONCE, verbatim, so every generated image renders the
+# SAME two characters. Coco and Matcha share a maid-dress silhouette; hair, eyes,
+# bow color and skin tone are what tell them apart. Edit here to restyle the OCs.
+COCO = ("Coco — chestnut-brown wavy hair in a high side ponytail with a pink "
+        "ribbon bow, large warm brown eyes, fair skin, warm friendly smile, a "
+        "white frilled maid headband with a pink bow, a black-and-white maid "
+        "dress with a pink bow at the collar, white puffed sleeves and a lavender "
+        "undershirt collar")
+MATCHA = ("Matcha — bright powder-blue hair in low twin-tails with blue ribbons, "
+          "large green eyes, warm tan skin, calm smile, a white frilled maid "
+          "headband with a blue bow, a black-and-white maid dress with a blue bow "
+          "at the collar, white puffed sleeves and a lavender undershirt collar")
+# The shared look, appended to every mascot scene so the silhouette stays on-model.
+MASCOT_STYLE = ("Same maid-dress silhouette (black bodice, white collar and sleeve "
+                "trim, frilled headband), consistent character designs, warm "
+                "pastel bakery setting with pastries on the shelves behind them")
+
+
+def mascots_for_date(date_ct: str) -> list[str]:
+    """The OC(s) featured on a date's opener image — rotates Coco solo / Matcha
+    solo / both, so the hero art varies day to day but stays on-model. A day's
+    picks-opener and its receipts-opener use the same cast (shared seed)."""
+    pick = _seed(date_ct, "mascots") % 3
+    return [COCO] if pick == 0 else [MATCHA] if pick == 1 else [COCO, MATCHA]
 
 # HOOK lines that LEAD the tweet — the attention grabber, like the high-view MLB
 # picks posts ("slate is STACKED", "i pray you see this"). Voice: a MIX of real
@@ -109,19 +130,54 @@ HASHTAG_SETS = (
     "#MLB #Parlay",
 )
 
-# The Gemini image-prompt skeleton. Slots: {palette}, {mascot}, {headline}, {kind}.
-IMAGE_PROMPT = (
-    "Cute kawaii bakery-themed sports promo graphic in {palette}. {mascot}, "
-    "presenting a baseball-shaped pastry on a tray. Bold, clean, high-contrast "
-    "title text reading \"{headline}\". Playful '{NAME}' branding, social-media "
-    "square (1:1) format, wholesome and fun, no real sportsbook or gambling logos. "
-    "{kind}"
-).replace("{NAME}", NAME)
+# --- The thread OPENER: the one hero post that leads the day's thread ----------
+# Opener tweet hooks — a strong thread-starter with {n} angles / {g} games slots.
+OPENER_HOOKS = (
+    "todays fresh batch is OUT the oven ⚾️🧁\n\n{n} data-baked MLB angles across "
+    "{g} games — every pick in the thread below 👇",
+    "i pray you see this one 🙏🧁\n\n{n} fresh MLB angles today across {g} games, "
+    "all baked with data — full thread 👇",
+    "the tray is STACKED today 🧁⚾️\n\n{n} MLB player-prop angles across {g} "
+    "games — tap through for every pick 👇",
+    "{g} MLB games on the slate today... {n} angles fresh outta the oven 🧁\n\n"
+    "everything's in the thread, lets eat~ 👇",
+    "morning! todays specials are ready ⚾️🧁\n\n{n} data-baked angles across {g} "
+    "games — scroll the thread for all of em 👇",
+)
 
-IMAGE_KIND_PICK = "Exciting, appetizing 'daily special' energy."
-IMAGE_KIND_WIN = "Celebratory 'it cashed' energy: confetti sprinkles, a gold star."
-IMAGE_KIND_LOSS = ("Humble but still cute 'we post every receipt' energy: a "
-                   "slightly deflated souffle, warm and honest, not sad.")
+# Receipt-thread opener hooks — honest, still hooky. {n} = angles graded today.
+RECEIPT_OPENER_HOOKS = (
+    "receipts are OUT the oven, sweet n honest 🧾🧁\n\nhow todays {n} angles baked "
+    "— every result in the thread below 👇 (we post the misses too~)",
+    "results are in~ 🧾\n\nhow the tray came out today, all {n} angles graded — "
+    "full receipts in the thread 👇 honest oven, we show em all",
+    "ding ding 🔔 receipts time\n\nevery one of todays {n} angles graded, wins AND "
+    "misses, right in the thread 👇🧁",
+)
+
+# The OPENER image is a branded VALUE-PROP hero (the mascots + a big legible
+# tagline), NOT a list of the day's angles. These are the ways the mascots + the
+# tagline board are staged (varied). Text is rendered by GPT image gen, which
+# handles it well, so the tagline appears verbatim.
+OPENER_SCENES = (
+    "proudly holding up a big pastel bakery sign / chalkboard",
+    "standing behind a bakery counter beside a large cute display board",
+    "presenting a hand-lettered bakery menu board between them",
+    "gesturing to a big pastel signboard on an easel",
+)
+RECEIPT_OPENER_SCENES = OPENER_SCENES
+
+# The tagline the opener image board reads (rendered as text). Rotated, on-brand.
+OPENER_TAGLINES = (
+    "THE TYPE OF CLEAR MLB ANGLES YOU CAN EXPECT",
+    "CLEAR, DATA-BAKED MLB ANGLES — EVERY DAY",
+    "THIS IS THE KIND OF ANGLE YOU'LL GET DAILY",
+)
+RECEIPT_TAGLINES = (
+    "REAL RESULTS — WINS AND MISSES, EVERY DAY",
+    "THE HONEST RECEIPTS YOU CAN EXPECT",
+    "WE GRADE EVERY ANGLE — WIN OR LOSE",
+)
 
 
 def theme_for_date(date_ct: str) -> dict:

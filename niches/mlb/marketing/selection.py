@@ -54,10 +54,15 @@ def marketing_score(angle: dict, type_scores: dict) -> float:
 
 def select_marketing_angles(candidates: list, type_scores: dict, *,
                             batch_size: int = 12, per_game_cap: int = 4,
+                            per_type_cap: int | None = 4,
                             min_confidence: float = DEFAULT_MIN_CONFIDENCE) -> list:
     """The marketing batch: the top ``batch_size`` qualifying angles by marketing
-    score, with at most ``per_game_cap`` per game so the batch spreads across the
-    slate (parlay legs, not one game). Ties break by angle_id for stability."""
+    score, spread out by two caps so a batch is varied, not monotonous —
+    ``per_game_cap`` per game (parlay legs, not one game) AND ``per_type_cap`` per
+    bet type (a mix of strikeouts / total bases / hits, not twelve home runs).
+    Highest-score picks still lead; the caps just stop any one game or type from
+    crowding the batch. Ties break by angle_id for stability. ``per_type_cap`` of
+    None disables the type cap."""
     qualified = [c for c in (candidates or [])
                  if qualifies(c, min_confidence=min_confidence)]
     ranked = sorted(
@@ -66,12 +71,17 @@ def select_marketing_angles(candidates: list, type_scores: dict, *,
         reverse=True)
     picked: list = []
     per_game: dict = {}
+    per_type: dict = {}
     for c in ranked:
         pk = c.get("game_pk")
+        mt = str(c.get("market_type") or "")
         if per_game.get(pk, 0) >= per_game_cap:
+            continue
+        if per_type_cap is not None and per_type.get(mt, 0) >= per_type_cap:
             continue
         picked.append(c)
         per_game[pk] = per_game.get(pk, 0) + 1
+        per_type[mt] = per_type.get(mt, 0) + 1
         if len(picked) >= batch_size:
             break
     return picked

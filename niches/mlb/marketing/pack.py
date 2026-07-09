@@ -122,6 +122,7 @@ def _rank(candidates: list, memory, config) -> list:
         candidates, _type_scores(memory),
         batch_size=int(cfg_get(config, "mlb_marketing_batch_size", 12)),
         per_game_cap=int(cfg_get(config, "mlb_marketing_per_game_cap", 4)),
+        per_type_cap=int(cfg_get(config, "mlb_marketing_per_type_cap", 4)),
         min_confidence=float(cfg_get(config, "mlb_marketing_min_confidence",
                                      DEFAULT_MIN_CONFIDENCE)))
 
@@ -168,20 +169,18 @@ def _type_scores(memory) -> dict:
 
 
 # -------------------------------------------------------------- spec builders
-# Each pick/receipt is a PLAIN-TEXT message (not an embed) with two fenced code
-# blocks — the tweet and the Gemini image prompt — because that is what a phone
-# can actually copy: Discord mobile shows a copy button on a code block in
-# message content, but cannot copy an embed. ``labels`` records each pick's
-# ``[index, total]`` so its receipt can print the SAME number that night.
+# The thread is delivered as PLAIN-TEXT Discord messages (not embeds) so a phone
+# can copy them: a code block in message content shows a mobile copy button, an
+# embed can't be copied. A day's thread = one OPENER (the hero hook + the single
+# mascot image prompt) then one reply per pick (text only). ``labels`` records
+# each pick's ``[index, total]`` so its receipt prints the SAME number.
 def _pick_specs(picks: list, date_ct: str, labels: dict,
                 on_demand: bool = False) -> list:
     n = len(picks)
-    which = "on-demand picks, games starting soon" if on_demand else "today's batch"
-    header = (f"🧁 **{brand.NAME} — {which}** ({n})\n"
-              "Each card below has two copy blocks — the tweet, then its image "
-              "prompt. Tap-copy, drop the prompt in Gemini, post to X. Receipts "
-              "land here tonight matched by the same number~ 🧁")
-    specs = [_content_spec(header)]
+    lead = ("📣 ON-DEMAND OPENER — post this first, then the picks as replies 👇"
+            if on_demand
+            else "📣 THREAD OPENER — post this first, then the picks as replies 👇")
+    specs = _opener_specs(lead, copy.render_opener(picks, date_ct=date_ct))
     for i, angle in enumerate(picks, 1):
         aid = angle.get("angle_id")
         if aid is not None:
@@ -189,7 +188,7 @@ def _pick_specs(picks: list, date_ct: str, labels: dict,
         rendered = copy.render_pick(angle, date_ct=date_ct, index=i, total=n)
         label = (f"🧁 Angle {i}/{n} — {angle.get('away_team') or '?'} @ "
                  f"{angle.get('home_team') or '?'}")
-        specs.append(_content_spec(_copy_body(label, rendered)))
+        specs.append(_content_spec(_reply_body(label, rendered)))
     return specs
 
 
@@ -200,6 +199,15 @@ def _receipt_specs(memory, pending: list, state: dict, date_ct: str) -> list:
     results = {int(r["angle_id"]): r for r in repo.results_for_angles(pending)
                if r.get("angle_id") is not None}
     specs: list = []
+    # The receipts thread gets its own opener ONCE, the first time results land.
+    if any(int(a) in results for a in pending) \
+            and not state.get("receipts_opener_sent"):
+        day_picks = [repo.get_angle(int(a)) for a in state.get("selected", [])]
+        day_picks = [a for a in day_picks if a]
+        specs.extend(_opener_specs(
+            "📣 RECEIPTS OPENER — post this first, then the results as replies 👇",
+            copy.render_receipts_opener(day_picks, date_ct=date_ct)))
+        state["receipts_opener_sent"] = True
     for aid in pending:
         result = results.get(int(aid))
         if result is None:
@@ -213,7 +221,7 @@ def _receipt_specs(memory, pending: list, state: dict, date_ct: str) -> list:
                                        index=index, total=total)
         mark = "✓ cashed" if rendered["won"] else "✗ no cash"
         specs.append(_content_spec(
-            _copy_body(f"🧾 Receipt {index}/{total} — {mark}", rendered)))
+            _reply_body(f"🧾 Receipt {index}/{total} — {mark}", rendered)))
         state["receipts_sent"].append(int(aid))
     return specs
 
@@ -226,14 +234,21 @@ def _empty_note_spec() -> dict:
         "still warming (lineups / angles firming up). tap again in a bit uwu 🧁")
 
 
-def _copy_body(label: str, rendered: dict) -> str:
-    """One message: a label, the tweet code block, then the image-prompt code
-    block. Each code block carries its own mobile copy button so the tweet and
-    the prompt copy cleanly and independently."""
-    return (f"{label}\n"
-            f"```\n{rendered['x_text']}\n```\n"
-            f"🎨 image prompt\n"
-            f"```\n{rendered['image_prompt']}\n```")
+def _opener_specs(lead: str, opener: dict) -> list:
+    """The hero opener as TWO copyable messages: the hook tweet, then its one
+    mascot image prompt (kept separate so each copies cleanly and neither is
+    truncated). Both marketing-flagged."""
+    return [
+        _content_spec(f"{lead}\n```\n{opener['x_text']}\n```"),
+        _content_spec("🎨 opener image prompt — mascots + your real angles "
+                      f"(the ONLY image today)\n```\n{opener['image_prompt']}\n```"),
+    ]
+
+
+def _reply_body(label: str, rendered: dict) -> str:
+    """One reply message: a label + the tweet in a code block (mobile copy
+    button). Text only — the thread's single image lives on the opener."""
+    return f"{label}\n```\n{rendered['x_text']}\n```"
 
 
 def _content_spec(content: str) -> dict:
@@ -262,10 +277,11 @@ def _load_state(memory, date_ct: str) -> dict:
             "selected": [int(a) for a in (raw.get("selected") or [])],
             "receipts_sent": [int(a) for a in (raw.get("receipts_sent") or [])],
             "labels": dict(raw.get("labels") or {}),
+            "receipts_opener_sent": bool(raw.get("receipts_opener_sent")),
         }
     # New day (or first run) — fresh state.
-    return {"date_ct": date_ct, "picks_sent_at": None,
-            "selected": [], "receipts_sent": [], "labels": {}}
+    return {"date_ct": date_ct, "picks_sent_at": None, "selected": [],
+            "receipts_sent": [], "labels": {}, "receipts_opener_sent": False}
 
 
 def _save_state(memory, state: dict) -> None:

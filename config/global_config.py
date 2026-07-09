@@ -350,6 +350,7 @@ class GlobalConfig:
         self.mlb_marketing_send_hour_ct = 11     # picks batch lands late morning CT
         self.mlb_marketing_batch_size = 12       # up to a dozen legs
         self.mlb_marketing_per_game_cap = 4      # spread across games, not one
+        self.mlb_marketing_per_type_cap = 4      # spread across bet TYPES, not 12 HRs
         self.mlb_marketing_min_confidence = 0.55  # only market ones we're sure of
         # Niches whose Discord channel is MARKETING-ONLY: the reporter drops any
         # non-marketing message aimed at them, so nothing but the marketing packs
