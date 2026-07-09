@@ -67,28 +67,36 @@ def test_picks_pack_fires_once_after_the_send_hour_and_records_state():
         mem.close()
 
 
-def test_receipts_trickle_once_per_pick_as_they_settle():
+def _settle(mem, pk, player, actual, hit):
+    ang = [a for a in mem.output_feed.angles_for_game(pk)
+           if a["player"] == player][0]
+    mem.output_feed.append_result(result_row(
+        {"game_pk": pk, "player": player, "market_type": "player_strikeouts",
+         "actual": actual, "projected_stat": "strikeouts", "call_hit": hit,
+         "note": "x"}, angle_id=ang["angle_id"],
+        published_at="2026-07-09T02:00:00Z"))
+
+
+def test_receipts_post_as_one_ordered_batch_when_all_settle():
     mem = MarketMemory(":memory:")
     try:
         _seed(mem)
-        due_marketing(mem, _Cfg(), _NOW)                     # post the picks
-        ace = [a for a in mem.output_feed.angles_for_game(10)
-               if a["player"] == "Ace"][0]
-        # Settle Ace's pick as a WIN.
-        mem.output_feed.append_result(result_row(
-            {"game_pk": 10, "player": "Ace", "market_type": "player_strikeouts",
-             "actual": 8, "projected_stat": "strikeouts", "call_hit": 1,
-             "note": "cashed"}, angle_id=ace["angle_id"],
-            published_at="2026-07-09T02:00:00Z"))
+        due_marketing(mem, _Cfg(), _NOW)                     # post the picks (3)
+        # Only ONE of the three settled + it's before the cutoff → hold the batch
+        # (no scattered out-of-order trickle).
+        _settle(mem, 10, "Ace", 8, 1)
+        assert due_marketing(mem, _Cfg(), _NOW) == []
+        # The rest settle → the WHOLE receipts thread posts at once, in order.
+        _settle(mem, 10, "Deuce", 9, 1)
+        _settle(mem, 11, "Trey", 2, 0)
         specs = due_marketing(mem, _Cfg(), _NOW)
-        # Receipts get their own opener (2 msgs) the first time, then the result.
-        assert len(specs) == 3                               # opener(2) + Ace receipt
+        assert len(specs) == 5                       # opener(2) + 3 receipts
         assert "RECEIPTS OPENER" in specs[0]["content"]
-        assert "Receipt" in specs[2]["content"] and "✓" in specs[2]["content"]
-        # The receipt carries the SAME number Ace's pick did (Ace was 1/3).
-        label = mem.system.get_system_state(STATE_KEY)["labels"][str(ace["angle_id"])]
-        assert f"{label[0]}/{label[1]}" in specs[2]["content"]
-        # Deduped — the same receipt never posts twice.
+        # Receipts are numbered IN ORDER: 1/3, then 2/3, then 3/3.
+        assert "1/3" in specs[2]["content"]
+        assert "2/3" in specs[3]["content"]
+        assert "3/3" in specs[4]["content"]
+        # Deduped — the batch never posts twice.
         assert due_marketing(mem, _Cfg(), _NOW) == []
     finally:
         mem.close()

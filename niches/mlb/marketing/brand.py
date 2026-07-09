@@ -131,28 +131,30 @@ HASHTAG_SETS = (
 )
 
 # --- The thread OPENER: the one hero post that leads the day's thread ----------
-# Opener tweet hooks — a strong thread-starter with {n} angles / {g} games slots.
+# Opener tweet hooks — a strong thread-starter. NO counts (the operator may post
+# any subset of the batch; the reply numbering like '3/12' signals there's more
+# on the site), just a hook + "it's in the thread".
 OPENER_HOOKS = (
-    "todays fresh batch is OUT the oven ⚾️🧁\n\n{n} data-baked MLB angles across "
-    "{g} games — every pick in the thread below 👇",
-    "i pray you see this one 🙏🧁\n\n{n} fresh MLB angles today across {g} games, "
-    "all baked with data — full thread 👇",
-    "the tray is STACKED today 🧁⚾️\n\n{n} MLB player-prop angles across {g} "
-    "games — tap through for every pick 👇",
-    "{g} MLB games on the slate today... {n} angles fresh outta the oven 🧁\n\n"
-    "everything's in the thread, lets eat~ 👇",
-    "morning! todays specials are ready ⚾️🧁\n\n{n} data-baked angles across {g} "
-    "games — scroll the thread for all of em 👇",
+    "todays fresh batch is OUT the oven ⚾️🧁\n\ndata-baked MLB angles droppin all "
+    "thread — tap through 👇",
+    "i pray you see this one 🙏🧁\n\nfresh MLB angles today, all baked with data — "
+    "full thread below 👇",
+    "the tray is STACKED today 🧁⚾️\n\nMLB player-prop angles in the thread — tap "
+    "through for the picks 👇",
+    "MLB slate is cookin today 🧁\n\nevery angle's droppin in the thread, lets "
+    "eat~ 👇",
+    "morning! todays specials are ready ⚾️🧁\n\ndata-baked angles all thread — "
+    "scroll for the picks 👇",
 )
 
-# Receipt-thread opener hooks — honest, still hooky. {n} = angles graded today.
+# Receipt-thread opener hooks — honest, still hooky, NO counts.
 RECEIPT_OPENER_HOOKS = (
-    "receipts are OUT the oven, sweet n honest 🧾🧁\n\nhow todays {n} angles baked "
-    "— every result in the thread below 👇 (we post the misses too~)",
-    "results are in~ 🧾\n\nhow the tray came out today, all {n} angles graded — "
-    "full receipts in the thread 👇 honest oven, we show em all",
-    "ding ding 🔔 receipts time\n\nevery one of todays {n} angles graded, wins AND "
-    "misses, right in the thread 👇🧁",
+    "receipts are OUT the oven, sweet n honest 🧾🧁\n\nhow todays angles baked — "
+    "results all thread 👇 (we post the misses too~)",
+    "results are in~ 🧾\n\nhow the tray came out today — full receipts in the "
+    "thread 👇 honest oven, we show em all",
+    "ding ding 🔔 receipts time\n\nevery angle graded, wins AND misses, right in "
+    "the thread 👇🧁",
 )
 
 # The OPENER image is a branded VALUE-PROP hero (the mascots + a big legible

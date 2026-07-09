@@ -17,12 +17,14 @@ def _angle(**kw):
 
 
 # --------------------------------------------------------------------- opener
-def test_opener_teases_the_batch_and_carries_the_only_image():
+def test_opener_hooks_without_a_count_and_carries_the_only_image():
     picks = [_angle(angle_id=1), _angle(angle_id=2, game_pk=99)]
     for p, pk in zip(picks, (10, 99)):
         p["game_pk"] = pk
     out = copy.render_opener(picks, date_ct="2026-07-08")
-    assert "2" in out["x_text"]                       # teases the count
+    # No hard count (the operator may post any subset) — just a hook to the thread.
+    assert "👇" in out["x_text"]
+    assert "12" not in out["x_text"] and " 2 " not in out["x_text"]
     img = out["image_prompt"]
     assert ("Coco" in img) or ("Matcha" in img)       # an OC mascot
     assert "YOU CAN EXPECT" in img or "EVERY DAY" in img or "DAILY" in img

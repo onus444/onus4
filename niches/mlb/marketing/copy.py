@@ -20,10 +20,7 @@ def render_opener(picks: list, *, date_ct: str) -> dict:
     ``g`` games, plus the ONE image prompt — the OC mascots with a branded
     'the type of clear angles you can expect' tagline board (not the angle list).
     ``{"x_text", "image_prompt"}``."""
-    n = len(picks)
-    games = len({p.get("game_pk") for p in picks if p.get("game_pk") is not None})
-    hook = brand.choose(brand.OPENER_HOOKS, date_ct, "opener").format(
-        n=n, g=games or 1)
+    hook = brand.choose(brand.OPENER_HOOKS, date_ct, "opener")
     cta = brand.choose(brand.CTA_LINES, date_ct, "opener_cta")
     tags = brand.choose(brand.HASHTAG_SETS, date_ct, "opener_tags")
     return {
@@ -37,8 +34,7 @@ def render_receipts_opener(picks: list, *, date_ct: str) -> dict:
     """The thread-starter for the receipts: an honest hook + the mascots with a
     'the honest receipts you can expect' tagline board (results grade in the
     replies)."""
-    hook = brand.choose(brand.RECEIPT_OPENER_HOOKS, date_ct, "ropener").format(
-        n=len(picks))
+    hook = brand.choose(brand.RECEIPT_OPENER_HOOKS, date_ct, "ropener")
     cta = brand.choose(brand.CTA_LINES, date_ct, "ropener_cta")
     tags = brand.choose(brand.HASHTAG_SETS, date_ct, "ropener_tags")
     return {

@@ -93,14 +93,32 @@ def _build(memory, config, now: float) -> list:
             log.info("mlb marketing: posted %d picks for %s",
                      len(picks), date_ct)
 
-    # --- Receipts: trickle as each posted pick settles ------------------------
+    # --- Receipts: post the WHOLE batch at once, in order, once the slate's done
+    # (or a late-night fallback) — never scattered out of order through the day.
     pending = [aid for aid in state["selected"]
                if aid not in state["receipts_sent"]]
-    if pending:
+    if pending and _receipts_ready(memory, config, pending, now_ct):
         specs.extend(_receipt_specs(memory, pending, state, date_ct))
 
     _save_state(memory, state)
     return specs
+
+
+def _receipts_ready(memory, config, pending: list, now_ct) -> bool:
+    """Whether to release the receipts batch now: once EVERY posted pick has
+    settled (so the whole thread posts together, in number order — the games are
+    done), or a late-night cutoff has passed (a postponed game never settles, so
+    post what we have rather than never). Waiting keeps the receipts from
+    dribbling out one-by-one and out of order as games finish."""
+    cutoff = int(cfg_get(config, "mlb_marketing_receipts_cutoff_hour", 23))
+    if now_ct.hour >= cutoff:
+        return True
+    repo = getattr(memory, "output_feed", None)
+    if repo is None:
+        return False
+    settled = {int(r["angle_id"]) for r in repo.results_for_angles(pending)
+               if r.get("angle_id") is not None}
+    return all(int(a) in settled for a in pending)
 
 
 # ------------------------------------------------------------------ selection
