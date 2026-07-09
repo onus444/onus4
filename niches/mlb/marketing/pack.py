@@ -93,32 +93,17 @@ def _build(memory, config, now: float) -> list:
             log.info("mlb marketing: posted %d picks for %s",
                      len(picks), date_ct)
 
-    # --- Receipts: post the WHOLE batch at once, in order, once the slate's done
-    # (or a late-night fallback) — never scattered out of order through the day.
+    # --- Receipts: TRICKLE as games settle, but strictly IN ORDER — post the
+    # next receipt only when it and everything before it is ready, so they come
+    # out early yet never out of sequence.
     pending = [aid for aid in state["selected"]
                if aid not in state["receipts_sent"]]
-    if pending and _receipts_ready(memory, config, pending, now_ct):
-        specs.extend(_receipt_specs(memory, pending, state, date_ct))
+    if pending:
+        specs.extend(_receipt_specs(memory, pending, state, date_ct,
+                                    config, now_ct))
 
     _save_state(memory, state)
     return specs
-
-
-def _receipts_ready(memory, config, pending: list, now_ct) -> bool:
-    """Whether to release the receipts batch now: once EVERY posted pick has
-    settled (so the whole thread posts together, in number order — the games are
-    done), or a late-night cutoff has passed (a postponed game never settles, so
-    post what we have rather than never). Waiting keeps the receipts from
-    dribbling out one-by-one and out of order as games finish."""
-    cutoff = int(cfg_get(config, "mlb_marketing_receipts_cutoff_hour", 23))
-    if now_ct.hour >= cutoff:
-        return True
-    repo = getattr(memory, "output_feed", None)
-    if repo is None:
-        return False
-    settled = {int(r["angle_id"]) for r in repo.results_for_angles(pending)
-               if r.get("angle_id") is not None}
-    return all(int(a) in settled for a in pending)
 
 
 # ------------------------------------------------------------------ selection
@@ -210,32 +195,45 @@ def _pick_specs(picks: list, date_ct: str, labels: dict,
     return specs
 
 
-def _receipt_specs(memory, pending: list, state: dict, date_ct: str) -> list:
+def _receipt_specs(memory, pending: list, state: dict, date_ct: str,
+                   config, now_ct) -> list:
     repo = getattr(memory, "output_feed", None)
     if repo is None:
         return []
     results = {int(r["angle_id"]): r for r in repo.results_for_angles(pending)
                if r.get("angle_id") is not None}
+    # In-order trickle: post the leading run of settled receipts and STOP at the
+    # first one not settled yet, so a later-numbered receipt never jumps ahead of
+    # an earlier one. After the late-night cutoff, skip a still-unsettled pick
+    # (a postponed game) rather than letting it block the rest forever.
+    cutoff = int(cfg_get(config, "mlb_marketing_receipts_cutoff_hour", 23))
+    skip_stuck = now_ct.hour >= cutoff
+    to_post: list = []
+    for aid in pending:                    # pending is in index order
+        if int(aid) in results:
+            to_post.append(aid)
+        elif skip_stuck:
+            continue                       # postponed — don't block the rest
+        else:
+            break                          # hold order: wait for this one
+    if not to_post:
+        return []
     specs: list = []
-    # The receipts thread gets its own opener ONCE, the first time results land.
-    if any(int(a) in results for a in pending) \
-            and not state.get("receipts_opener_sent"):
+    # The receipts thread gets its own opener ONCE, when the first result posts.
+    if not state.get("receipts_opener_sent"):
         day_picks = [repo.get_angle(int(a)) for a in state.get("selected", [])]
         day_picks = [a for a in day_picks if a]
         specs.extend(_opener_specs(
             "📣 RECEIPTS OPENER — post this first, then the results as replies 👇",
             copy.render_receipts_opener(day_picks, date_ct=date_ct)))
         state["receipts_opener_sent"] = True
-    for aid in pending:
-        result = results.get(int(aid))
-        if result is None:
-            continue                       # not settled yet — wait
+    for aid in to_post:
         angle = repo.get_angle(int(aid))
         if angle is None:
             state["receipts_sent"].append(int(aid))
             continue
         index, total = _label_for(state, aid)
-        rendered = copy.render_receipt(angle, result, date_ct=date_ct,
+        rendered = copy.render_receipt(angle, results[int(aid)], date_ct=date_ct,
                                        index=index, total=total)
         mark = "✓ cashed" if rendered["won"] else "✗ no cash"
         specs.append(_content_spec(

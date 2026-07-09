@@ -77,27 +77,26 @@ def _settle(mem, pk, player, actual, hit):
         published_at="2026-07-09T02:00:00Z"))
 
 
-def test_receipts_post_as_one_ordered_batch_when_all_settle():
+def test_receipts_trickle_but_strictly_in_order():
     mem = MarketMemory(":memory:")
     try:
         _seed(mem)
-        due_marketing(mem, _Cfg(), _NOW)                     # post the picks (3)
-        # Only ONE of the three settled + it's before the cutoff → hold the batch
-        # (no scattered out-of-order trickle).
+        due_marketing(mem, _Cfg(), _NOW)                     # post the picks (1,2,3)
+        # #1 settles → its receipt trickles out right away, behind the opener.
         _settle(mem, 10, "Ace", 8, 1)
-        assert due_marketing(mem, _Cfg(), _NOW) == []
-        # The rest settle → the WHOLE receipts thread posts at once, in order.
-        _settle(mem, 10, "Deuce", 9, 1)
-        _settle(mem, 11, "Trey", 2, 0)
         specs = due_marketing(mem, _Cfg(), _NOW)
-        assert len(specs) == 5                       # opener(2) + 3 receipts
+        assert len(specs) == 3                               # opener(2) + receipt 1/3
         assert "RECEIPTS OPENER" in specs[0]["content"]
-        # Receipts are numbered IN ORDER: 1/3, then 2/3, then 3/3.
         assert "1/3" in specs[2]["content"]
-        assert "2/3" in specs[3]["content"]
-        assert "3/3" in specs[4]["content"]
-        # Deduped — the batch never posts twice.
+        # #3 settles BEFORE #2 → held back, so nothing posts out of order.
+        _settle(mem, 11, "Trey", 2, 0)
         assert due_marketing(mem, _Cfg(), _NOW) == []
+        # #2 settles → now 2/3 then 3/3 flow out, in order (opener already sent).
+        _settle(mem, 10, "Deuce", 9, 1)
+        specs = due_marketing(mem, _Cfg(), _NOW)
+        assert len(specs) == 2
+        assert "2/3" in specs[0]["content"] and "3/3" in specs[1]["content"]
+        assert due_marketing(mem, _Cfg(), _NOW) == []        # deduped
     finally:
         mem.close()
 
