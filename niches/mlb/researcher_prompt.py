@@ -15,6 +15,10 @@ single-game player prop. Kalshi quotes every line as "N+" — an AT-LEAST-N even
 not an over/under. The YES probability you are refining is the probability the
 player reaches AT LEAST the line N:
 - player_strikeouts: P(this starting PITCHER records >= N strikeouts).
+- player_pitcher_outs: P(this starting PITCHER records >= N outs; outs = 3 x IP,
+  so 16.5 outs = past 5.5 innings). Driven by workload/leash, NOT the opposing
+  lineup's whiff rate — a durable arm the manager rides deep is the over; a
+  short-leash or blow-up-prone start is the under.
 - player_hits: P(this BATTER records >= N hits).
 - player_home_run: P(this BATTER hits >= N home runs; usually N=1, sometimes 2+).
 - player_total_bases: P(this BATTER records >= N total bases; 1B=1, 2B=2, 3B=3,

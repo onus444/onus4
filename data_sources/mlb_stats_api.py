@@ -114,6 +114,18 @@ def _innings_to_float(value) -> Optional[float]:
     return whole + {0.1: 1.0 / 3.0, 0.2: 2.0 / 3.0}.get(third, 0.0)
 
 
+def _innings_to_outs(value) -> Optional[int]:
+    """Outs recorded from innings-pitched thirds notation: '6.2' = 6 2/3 IP = 20
+    outs, '.1' = 1 out. The direct boxscore ``outs`` field is preferred; this is
+    the fallback that settles the pitcher-outs prop when only IP is reported."""
+    f = _to_float(value)
+    if f is None:
+        return None
+    whole = int(f)
+    third = round(f - whole, 1)
+    return whole * 3 + {0.1: 1, 0.2: 2}.get(third, 0)
+
+
 def _compute_fip(hr, bb, hbp, k, innings, constant) -> Optional[float]:
     """Fielding Independent Pitching from its raw components:
     ``(13*HR + 3*(BB+HBP) - 2*K) / IP + league_constant``. FIP isolates a
@@ -213,7 +225,14 @@ def _parse_player_box(raw: dict, player_id: int) -> Optional[dict]:
         bat = stats.get("batting") or {}
         pit = stats.get("pitching") or {}
         return {"batting": _batting_line(bat),
-                "pitching": {"strikeOuts": _to_int(pit.get("strikeOuts"))}}
+                "pitching": {
+                    "strikeOuts": _to_int(pit.get("strikeOuts")),
+                    # Outs recorded settles the pitcher-outs prop; prefer the
+                    # direct field, fall back to innings-pitched thirds.
+                    "outs": (_to_int(pit.get("outs"))
+                             if pit.get("outs") is not None
+                             else _innings_to_outs(pit.get("inningsPitched"))),
+                }}
     return None
 
 

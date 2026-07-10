@@ -21,6 +21,7 @@ from niches.mlb.thesis_outcomes import event_occurred
 # market_type -> the stat noun receipts speak in (falls back to expected_stat).
 _STAT_LABEL = {
     "player_strikeouts": "strikeouts",
+    "player_pitcher_outs": "outs",
     "player_hits": "hits",
     "player_home_run": "home runs",
     "player_total_bases": "total bases",

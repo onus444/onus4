@@ -35,6 +35,7 @@ from niches.mlb.game_schedule import due_deliveries
 from niches.mlb.live_board import build_live_board
 from niches.mlb.market_matcher import match_markets
 from niches.mlb.thesis import generate_theses
+from niches.mlb.models.pitcher_outs import MLBPitcherOutsModel
 from niches.mlb.models.pitcher_strikeouts import MLBPitcherStrikeoutsModel
 from niches.mlb.models.player_hits import MLBPlayerHitsModel
 from niches.mlb.models.player_hits_runs_rbis import MLBPlayerHitsRunsRBIsModel
@@ -69,6 +70,7 @@ _TYPE_TO_MODEL = {
     "player_home_run": "player_home_run",
     "player_hits": "player_hits",
     "player_strikeouts": "player_strikeouts",
+    "player_pitcher_outs": "player_pitcher_outs",
     "player_total_bases": "player_total_bases",
     "player_stolen_bases": "player_stolen_bases",
     "player_hits_runs_rbis": "player_hits_runs_rbis",
@@ -96,6 +98,7 @@ class MLBNiche(Niche):
             "player_home_run": MLBPlayerHomeRunModel(),
             "player_hits": MLBPlayerHitsModel(),
             "player_strikeouts": MLBPitcherStrikeoutsModel(),
+            "player_pitcher_outs": MLBPitcherOutsModel(),
             "player_total_bases": MLBPlayerTotalBasesModel(),
             "player_stolen_bases": MLBPlayerStolenBasesModel(),
             "player_hits_runs_rbis": MLBPlayerHitsRunsRBIsModel(),

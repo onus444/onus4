@@ -465,7 +465,8 @@ class GlobalConfig:
                                                  "batter_stolen_bases",
                                                  "batter_walks",
                                                  "batter_hits_runs_rbis",
-                                                 "pitcher_strikeouts"]
+                                                 "pitcher_strikeouts",
+                                                 "pitcher_outs"]
         # Cap on how many distinct games per day we'll spend event-odds credits
         # on. On the paid plan this covers a full slate (max ~15 games); the
         # delivery-window filter below concentrates spend on games about to start.

@@ -67,6 +67,12 @@ class StructuralProfile:
 DEFAULT_STRUCTURAL: dict[str, StructuralProfile] = {
     "player_strikeouts": StructuralProfile(
         single_actor=0.90, data_quality=0.90, opportunity_sample=0.90),
+    # outs recorded — the densest per-game sample we model (~15-21 outs/start), so
+    # opportunity_sample tops the board; workload/IP is well covered. single_actor
+    # a notch below strikeouts: outs add the manager's hook as a second actor (K's
+    # are the pitcher's skill vs an aggregate lineup rate alone).
+    "player_pitcher_outs": StructuralProfile(
+        single_actor=0.80, data_quality=0.85, opportunity_sample=0.95),
     "player_stolen_bases": StructuralProfile(
         single_actor=0.85, data_quality=0.75, opportunity_sample=0.35),
     "player_walks": StructuralProfile(

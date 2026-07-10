@@ -55,6 +55,12 @@ class ThesisSpec:
 DEFAULT_SPECS: tuple[ThesisSpec, ...] = (
     ThesisSpec("player_strikeouts", 5.5, "over", 0.45, 0.13, "pitcher",
                "racks up strikeouts (over 5.5)", "gets few strikeouts (under 5.5)"),
+    # Outs recorded = 3 x IP; 16.5 outs is "goes past 5.5 innings". League
+    # starters average ~5.2 IP, so the typical over lands below even — baseline
+    # ~0.42. Priced by a hook-aware tail (pitcher_outs model), not a Poisson.
+    ThesisSpec("player_pitcher_outs", 16.5, "over", 0.42, 0.10, "pitcher",
+               "works deep into the game (over 16.5 outs)",
+               "is pulled early (under 16.5 outs)"),
     ThesisSpec("player_home_run", 1, "at_least", 0.11, 0.05, "batter",
                "is a real threat to homer", "is very unlikely to homer"),
     ThesisSpec("player_hits", 0.5, "over", 0.65, 0.10, "batter",
@@ -163,6 +169,7 @@ class Thesis:
 # names the "expected" surface so the card and dashboard agree.
 _EXPECTED_METRIC: dict[str, tuple[str, str]] = {
     "player_strikeouts": ("expected_strikeouts", "K"),
+    "player_pitcher_outs": ("expected_outs", "outs"),
     "player_hits": ("expected_hits", "hits"),
     "player_home_run": ("expected_hr", "HR"),
     "player_total_bases": ("expected_total_bases", "total bases"),

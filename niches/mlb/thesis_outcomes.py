@@ -27,11 +27,16 @@ _BATTING_KEYS = {
 def actual_value(market_type: str, stats: dict) -> float | None:
     """The actual stat that settles ``market_type`` from a ``{"batting": {...},
     "pitching": {...}}`` box-score dict, or None when absent. A strikeout thesis
-    reads the pitching strikeouts; batter theses read the batting line."""
+    reads pitching strikeouts (or outs); batter theses read the batting line."""
     if not isinstance(stats, dict):
         return None
     if market_type == "player_strikeouts":
         v = (stats.get("pitching") or {}).get("strikeOuts")
+        return _num(v)
+    if market_type == "player_pitcher_outs":
+        # Outs recorded = 3 x innings pitched; the box-score line carries it
+        # directly (falling back to innings-pitched thirds upstream).
+        v = (stats.get("pitching") or {}).get("outs")
         return _num(v)
     keys = _BATTING_KEYS.get(market_type)
     if not keys:

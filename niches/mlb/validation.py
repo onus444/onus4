@@ -44,7 +44,11 @@ def build_validation_patch(game: dict | None, meta: dict, slate) -> dict:
     # the wishlist flags real gaps: workload (expected IP) and umpire are pitcher
     # signals — demanding them of a batter prop is a false alarm.
     critical = {"lineup", "platoon", "rolling", "statcast"}
-    if market_type in PITCHER_PROP_TYPES:
+    if market_type == "player_pitcher_outs":
+        # Outs is a pure workload/leash call — statcast (CSW%) and umpire (zone)
+        # are strikeout-specific and don't drive how long a starter is left in.
+        critical = {"workload"}
+    elif market_type in PITCHER_PROP_TYPES:
         critical = {"workload", "rolling", "statcast", "umpire"}
     elif market_type in ("player_stolen_bases", "player_walks"):
         # Speed / plate-discipline props: only lineup presence matters —

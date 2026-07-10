@@ -32,6 +32,7 @@ _BET_TYPE_LABELS = {
     "player_home_run": "Player Home Run",
     "player_hits": "Player Hits",
     "player_strikeouts": "Pitcher Strikeouts",
+    "player_pitcher_outs": "Pitcher Outs",
     "player_total_bases": "Player Total Bases",
     "player_stolen_bases": "Player Stolen Bases",
     "player_hits_runs_rbis": "Player Hits+Runs+RBIs",
@@ -42,13 +43,14 @@ _BET_TYPE_LABELS = {
 # label/outcome/subject helpers and discovery enrichment all agree on what a
 # "player prop" is, and adding a prop type doesn't fan out edits.
 PLAYER_PROP_TYPES = ("player_home_run", "player_hits", "player_strikeouts",
-                     "player_total_bases", "player_stolen_bases",
-                     "player_hits_runs_rbis", "player_walks")
+                     "player_pitcher_outs", "player_total_bases",
+                     "player_stolen_bases", "player_hits_runs_rbis",
+                     "player_walks")
 
 # Of the player props, which name the PITCHER (opponent is a lineup) vs a batter
 # (opponent is a starting pitcher). The matchup layer keys opposing-side lookups
 # off this distinction.
-PITCHER_PROP_TYPES = ("player_strikeouts",)
+PITCHER_PROP_TYPES = ("player_strikeouts", "player_pitcher_outs")
 
 # market_type (our vocabulary) → The Odds API market key. The single crosswalk
 # between how the engine names a bet type and how the tracked books name it —
@@ -63,6 +65,7 @@ ODDS_API_MARKET_KEYS = {
     "player_hits_runs_rbis": "batter_hits_runs_rbis",
     "player_walks": "batter_walks",
     "player_strikeouts": "pitcher_strikeouts",
+    "player_pitcher_outs": "pitcher_outs",
 }
 
 
@@ -107,6 +110,7 @@ def outcome_labels_from_metadata(meta: dict) -> OutcomeLabels:
 # The stat noun each player prop counts, for human-facing YES/NO clauses.
 _PROP_STAT_NOUN = {
     "player_strikeouts": "strikeouts",
+    "player_pitcher_outs": "outs",
     "player_hits": "hits",
     "player_home_run": "home runs",
     "player_total_bases": "total bases",

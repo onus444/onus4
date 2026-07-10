@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 
 from niches.mlb.availability import injury_patch
+from niches.mlb.labels import PITCHER_PROP_TYPES
 from niches.mlb.lineup import lineup_patch
 from niches.mlb.live_state import live_state_patch
 from niches.mlb.pitch_mix import pitch_mix_patch
@@ -81,5 +82,5 @@ def _ensure_subject_id(meta: dict, context: dict) -> dict:
     rid = know.resolve_id(
         name, mlb_id=meta.get("subject_player_id"),
         team_id=meta.get("subject_player_team_id"),
-        position="P" if meta.get("market_type") == "player_strikeouts" else None)
+        position="P" if meta.get("market_type") in PITCHER_PROP_TYPES else None)
     return {"subject_player_id": rid} if rid else {}
