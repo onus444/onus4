@@ -79,19 +79,30 @@ def _build(memory, config, now: float) -> list:
     state = _load_state(memory, date_ct)
     specs: list = []
 
-    # --- Picks pack: once/day, after the configured CT hour -------------------
+    # --- Picks pack: once/day. On/after the send hour, fire as soon as it's a
+    # real batch (angles across >= min_games), or at the deadline with whatever
+    # exists; if nothing's ready yet, post a one-time 'oven warming' heads-up so
+    # the channel is never silent (games later in the day publish angles later).
     send_hour = int(cfg_get(config, "mlb_marketing_send_hour_ct", 11))
     if state["picks_sent_at"] is None and now_ct.hour >= send_hour:
         # Exclude anything already posted on-demand earlier today (no repeats).
         picks = _select(memory, config, date_ct,
                         exclude_ids=set(state["selected"]))
-        if picks:
+        min_games = int(cfg_get(config, "mlb_marketing_min_games", 2))
+        deadline = int(cfg_get(config, "mlb_marketing_deadline_hour", 17))
+        games = len({p.get("game_pk") for p in picks
+                     if p.get("game_pk") is not None})
+        if picks and (games >= min_games or now_ct.hour >= deadline):
             specs.extend(_pick_specs(picks, date_ct, state["labels"]))
             state["selected"].extend(int(a["angle_id"]) for a in picks
                                      if a.get("angle_id") is not None)
             state["picks_sent_at"] = now
             log.info("mlb marketing: posted %d picks for %s",
                      len(picks), date_ct)
+        elif not state.get("status_note_sent"):
+            specs.append(_status_note_spec(date_ct))
+            state["status_note_sent"] = True
+            log.info("mlb marketing: posted 'warming up' note for %s", date_ct)
 
     # --- Receipts: TRICKLE as games settle, but strictly IN ORDER — post the
     # next receipt only when it and everything before it is ready, so they come
@@ -250,6 +261,13 @@ def _empty_note_spec() -> dict:
         "still warming (lineups / angles firming up). tap again in a bit uwu 🧁")
 
 
+def _status_note_spec(date_ct: str) -> dict:
+    """The once-a-day 'oven's still warming' heads-up posted at the send hour when
+    the day's angles aren't published yet (games are later) — so the channel says
+    something while the real batch waits for angles."""
+    return _content_spec(brand.choose(brand.STATUS_NOTES, date_ct, "status"))
+
+
 def _opener_specs(lead: str, opener: dict) -> list:
     """The hero opener as TWO copyable messages: the hook tweet, then its one
     mascot image prompt (kept separate so each copies cleanly and neither is
@@ -294,10 +312,12 @@ def _load_state(memory, date_ct: str) -> dict:
             "receipts_sent": [int(a) for a in (raw.get("receipts_sent") or [])],
             "labels": dict(raw.get("labels") or {}),
             "receipts_opener_sent": bool(raw.get("receipts_opener_sent")),
+            "status_note_sent": bool(raw.get("status_note_sent")),
         }
     # New day (or first run) — fresh state.
     return {"date_ct": date_ct, "picks_sent_at": None, "selected": [],
-            "receipts_sent": [], "labels": {}, "receipts_opener_sent": False}
+            "receipts_sent": [], "labels": {}, "receipts_opener_sent": False,
+            "status_note_sent": False}
 
 
 def _save_state(memory, state: dict) -> None:

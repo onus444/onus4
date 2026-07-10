@@ -116,6 +116,20 @@ RECEIPT_LOSS_HOOKS = (
     "swing n a miss, back to the kitchen 🧁",
 )
 
+# Posted ONCE at the send hour when the day's angles aren't ready yet (games are
+# later, so nothing's baked) — so the channel is never just silent. The real
+# batch still drops on its own once angles publish.
+STATUS_NOTES = (
+    "🧁 **Parlay Bakery** — oven's still warming~\n\ntodays angles bake up as "
+    "first pitch nears (games are later today), so the fresh batch drops this "
+    "afternoon. hang tight~ 🧁",
+    "🧁 morning~ the oven's pre-heating\n\nno angles just yet — they firm up "
+    "closer to game time. todays batch is comin later this afternoon, promise 🧁",
+    "🧁 **Parlay Bakery** — quiet kitchen for now~\n\ntodays first pitch is "
+    "later, so the angles aren't baked yet. the batch drops this afternoon as "
+    "games near first pitch 🧁",
+)
+
 # Little kawaii tail flavors, sprinkled on the last line for variety.
 FLAVOR_TAGS = ("nya~", "uwu~", "sugoi~", "teehee~", "ehe~", "mwah~", "≧◡≦")
 

@@ -347,7 +347,13 @@ class GlobalConfig:
         # channel carries just the marketing batch + receipts. Flip False to get
         # the operational alerts back alongside.
         self.mlb_discord_marketing_only = True
-        self.mlb_marketing_send_hour_ct = 11     # picks batch lands late morning CT
+        self.mlb_marketing_send_hour_ct = 11     # earliest the picks batch may fire
+        # The batch fires once angles across at least this many games have
+        # published (a real spread, not a lone one-game post) — so it comes as
+        # soon as it's genuinely a batch. A late-afternoon deadline releases
+        # whatever exists on a thin/late slate so it never gets stuck.
+        self.mlb_marketing_min_games = 2
+        self.mlb_marketing_deadline_hour = 17
         self.mlb_marketing_batch_size = 12       # up to a dozen legs
         self.mlb_marketing_per_game_cap = 4      # spread across games, not one
         self.mlb_marketing_per_type_cap = 4      # spread across bet TYPES, not 12 HRs

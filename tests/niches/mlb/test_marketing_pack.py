@@ -101,6 +101,32 @@ def test_receipts_trickle_but_strictly_in_order():
         mem.close()
 
 
+def test_heads_up_note_when_no_spread_yet_then_batch_fires():
+    mem = MarketMemory(":memory:")
+    try:
+        # Only ONE game has angles at the send hour → not a spread → post a
+        # one-time 'oven warming' heads-up, not a lone one-game batch.
+        for player in ("Ace", "Deuce"):
+            mem.output_feed.append(angle_row(
+                _card(10, player), _game(10), date_ct=_DATE,
+                published_at="2026-07-08T16:00:00Z", stage="final"))
+        specs = due_marketing(mem, _Cfg(), _NOW)
+        assert len(specs) == 1 and "afternoon" in specs[0]["content"].lower()
+        st = mem.system.get_system_state(STATE_KEY)
+        assert st["picks_sent_at"] is None and st["status_note_sent"] is True
+        # Same scan again → the note doesn't repeat, still no batch.
+        assert due_marketing(mem, _Cfg(), _NOW) == []
+        # A 2nd game publishes → now it's a real spread → the batch fires.
+        mem.output_feed.append(angle_row(
+            _card(11, "Trey"), _game(11), date_ct=_DATE,
+            published_at="2026-07-08T16:00:00Z", stage="final"))
+        specs = due_marketing(mem, _Cfg(), _NOW)
+        assert any("OPENER" in s["content"] for s in specs)
+        assert mem.system.get_system_state(STATE_KEY)["picks_sent_at"] is not None
+    finally:
+        mem.close()
+
+
 def test_disabled_is_a_silent_noop():
     mem = MarketMemory(":memory:")
     try:
