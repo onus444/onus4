@@ -134,11 +134,12 @@ def _rank(candidates: list, memory, config) -> list:
     paths choose their batch."""
     return select_marketing_angles(
         candidates, _type_scores(memory),
-        batch_size=int(cfg_get(config, "mlb_marketing_batch_size", 12)),
+        batch_size=int(cfg_get(config, "mlb_marketing_batch_size", 3)),
         per_game_cap=int(cfg_get(config, "mlb_marketing_per_game_cap", 4)),
         per_type_cap=int(cfg_get(config, "mlb_marketing_per_type_cap", 4)),
         min_confidence=float(cfg_get(config, "mlb_marketing_min_confidence",
-                                     DEFAULT_MIN_CONFIDENCE)))
+                                     DEFAULT_MIN_CONFIDENCE)),
+        prime_only=bool(cfg_get(config, "mlb_marketing_prime_only", True)))
 
 
 def _is_upcoming(angle: dict, now: float) -> bool:

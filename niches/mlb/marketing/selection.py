@@ -22,12 +22,16 @@ from __future__ import annotations
 DEFAULT_MIN_CONFIDENCE = 0.55
 
 
-def qualifies(angle: dict, *, min_confidence: float = DEFAULT_MIN_CONFIDENCE) -> bool:
+def qualifies(angle: dict, *, min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+              prime_only: bool = True) -> bool:
     """Is this published angle fit to market? Real, buyable, and one we stand
     behind: active (not invalidated), has a side, clears the confidence floor,
-    isn't a lean the market prices against us (never feature a ``-EV``), and
-    isn't graded ``pass`` (a side whose own settled record argues against it is
-    published for honesty but never sold)."""
+    and isn't a lean the market prices against us (never feature a ``-EV``).
+
+    ``prime_only`` (the default) keeps the shop window to the CREAM: only
+    ``grade == 'prime'`` angles — honest, post-shrink +EV on a side whose settled
+    record isn't against it — are marketed. With it off, everything but a
+    ``pass`` (a proven-negative / -EV side) qualifies."""
     if angle.get("invalidated"):
         return False
     if not angle.get("side") or not angle.get("player"):
@@ -36,9 +40,10 @@ def qualifies(angle: dict, *, min_confidence: float = DEFAULT_MIN_CONFIDENCE) ->
         return False
     if angle.get("market_verdict") == "-EV":
         return False
-    if angle.get("grade") == "pass":
-        return False
-    return True
+    grade = angle.get("grade")
+    if prime_only:
+        return grade == "prime"
+    return grade != "pass"
 
 
 def marketing_score(angle: dict, type_scores: dict) -> float:
@@ -61,7 +66,8 @@ def marketing_score(angle: dict, type_scores: dict) -> float:
 def select_marketing_angles(candidates: list, type_scores: dict, *,
                             batch_size: int = 12, per_game_cap: int = 4,
                             per_type_cap: int | None = 4,
-                            min_confidence: float = DEFAULT_MIN_CONFIDENCE) -> list:
+                            min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+                            prime_only: bool = True) -> list:
     """The marketing batch: the top ``batch_size`` qualifying angles by marketing
     score, spread out by two caps so a batch is varied, not monotonous —
     ``per_game_cap`` per game (parlay legs, not one game) AND ``per_type_cap`` per
@@ -70,7 +76,8 @@ def select_marketing_angles(candidates: list, type_scores: dict, *,
     crowding the batch. Ties break by angle_id for stability. ``per_type_cap`` of
     None disables the type cap."""
     qualified = [c for c in (candidates or [])
-                 if qualifies(c, min_confidence=min_confidence)]
+                 if qualifies(c, min_confidence=min_confidence,
+                              prime_only=prime_only)]
     ranked = sorted(
         qualified,
         key=lambda c: (marketing_score(c, type_scores), -int(c.get("angle_id") or 0)),

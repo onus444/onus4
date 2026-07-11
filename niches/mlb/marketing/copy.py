@@ -54,7 +54,7 @@ def render_pick(angle: dict, *, date_ct: str, index: int, total: int) -> dict:
     hook = brand.choose(brand.HOOK_TEMPLATES, date_ct, key, index, "hook")
     cta = brand.choose(brand.CTA_LINES, date_ct, key, index, "cta")
     tail = _tail(f"🧁 angle {index}/{total}", date_ct, key, index)
-    body = "\n".join(p for p in (pick, _game_line(angle)) if p)
+    body = "\n".join(p for p in (pick, _edge_line(angle), _game_line(angle)) if p)
     return {"x_text": f"{hook}\n\n{body}\n\n{cta}\n{tail}"}
 
 
@@ -74,6 +74,43 @@ def render_receipt(angle: dict, result: dict, *, date_ct: str,
     line = f"{pick} → {_result_phrase(result)} {mark}"
     body = "\n".join(p for p in (line, _game_line(angle)) if p)
     return {"x_text": f"{hook}\n\n{body}\n\n{tail}", "won": won}
+
+
+def _edge_line(angle: dict) -> str:
+    """The honest-odds line under a pick — the SAME numbers the site's prime
+    angle shows, in-voice: our calibrated win %, the fair price, the book's
+    price, and a value nod when the offered price pays over fair. Empty for an
+    unpriced angle (nothing honest to claim), so older/lean cards are unchanged."""
+    p = angle.get("calibrated_prob")
+    if p is None:
+        return ""
+    try:
+        pct = round(float(p) * 100)
+    except (TypeError, ValueError):
+        return ""
+    parts = [f"we make it {pct}%"]
+    fair = angle.get("fair_american")
+    if fair is not None:
+        parts.append(f"fair {_american(fair)}")
+    book = angle.get("book_american")
+    if book is not None:
+        chunk = f"books {_american(book)}"
+        ev = angle.get("ev_pct_offered")
+        try:
+            if ev is not None and float(ev) > 0:
+                chunk += " → value our side~"
+        except (TypeError, ValueError):
+            pass
+        parts.append(chunk)
+    return "📊 " + " · ".join(parts)
+
+
+def _american(odds) -> str:
+    """American odds with the sign always shown ('-150' / '+120')."""
+    try:
+        return f"{int(odds):+d}"
+    except (TypeError, ValueError):
+        return ""
 
 
 def _game_line(angle: dict) -> str:

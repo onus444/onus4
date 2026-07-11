@@ -21,11 +21,11 @@ _BEFORE = datetime(2026, 7, 8, 13, 0, 0, tzinfo=timezone.utc).timestamp()  # 8am
 _DATE = "2026-07-08"
 
 
-def _card(pk, player, conf=0.74):
+def _card(pk, player, conf=0.74, grade="prime"):
     return {"game_pk": pk, "player": player, "player_id": 1, "player_team": "TOR",
             "market_type": "player_strikeouts", "side": "OVER", "line": 6.5,
             "line_label": "7+ Ks", "confidence": conf, "strength": "strong",
-            "market_verdict": "+EV", "headline": "K",
+            "market_verdict": "+EV", "grade": grade, "headline": "K",
             "reasons": ["big whiff stuff"]}
 
 

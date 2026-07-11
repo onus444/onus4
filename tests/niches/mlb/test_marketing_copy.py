@@ -49,6 +49,20 @@ def test_reply_leads_with_hook_has_game_line_and_number():
     assert "3/12" in x and "#MLB" in x                # number + hashtags in tail
 
 
+def test_reply_carries_the_honest_odds_line_like_the_site():
+    a = _angle(calibrated_prob=0.68, fair_american=-213, book_american=-150,
+               ev_pct_offered=0.13)
+    x = copy.render_pick(a, date_ct="2026-07-08", index=1, total=3)["x_text"]
+    assert "we make it 68%" in x
+    assert "fair -213" in x and "books -150" in x
+    assert "value our side" in x                  # +EV at the offered price
+
+
+def test_reply_without_pricing_omits_the_odds_line():
+    x = copy.render_pick(_angle(), date_ct="2026-07-08", index=1, total=3)["x_text"]
+    assert "we make it" not in x                   # unpriced → no fake claim
+
+
 def test_reply_render_is_deterministic():
     a = copy.render_pick(_angle(), date_ct="2026-07-08", index=1, total=2)
     b = copy.render_pick(_angle(), date_ct="2026-07-08", index=1, total=2)

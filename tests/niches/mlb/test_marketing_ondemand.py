@@ -24,7 +24,8 @@ def _card(pk, player, mtype="player_strikeouts"):
     return {"game_pk": pk, "player": player, "player_id": 1, "player_team": "TOR",
             "market_type": mtype, "side": "OVER", "line": 6.5,
             "line_label": "7+ Ks", "confidence": 0.74, "strength": "strong",
-            "market_verdict": "+EV", "headline": "K", "reasons": ["whiff stuff"]}
+            "market_verdict": "+EV", "grade": "prime", "headline": "K",
+            "reasons": ["whiff stuff"]}
 
 
 def _publish(mem, pk, player, first_pitch):

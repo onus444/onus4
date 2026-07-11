@@ -10,7 +10,7 @@ def _angle(angle_id, pk, mtype="player_strikeouts", conf=0.74, **kw):
     a = {"angle_id": angle_id, "game_pk": pk, "player": f"P{angle_id}",
          "market_type": mtype, "side": "OVER", "line_label": "6+ Ks",
          "confidence": conf, "strength": "strong", "market_verdict": "+EV",
-         "invalidated": 0}
+         "grade": "prime", "invalidated": 0}
     a.update(kw)
     return a
 
@@ -25,6 +25,22 @@ def test_qualifies_filters_unreal_or_weak_angles():
     assert qualifies(_angle(3, 10, conf=0.30)) is False            # too unsure
     assert qualifies(_angle(4, 10, market_verdict="-EV")) is False  # market fades
     assert qualifies({**_angle(5, 10), "side": None}) is False      # malformed
+
+
+def test_prime_only_is_the_default_shop_window():
+    # Default: only prime is marketed; a solid lean is held back, a pass never.
+    assert qualifies(_angle(1, 10, grade="prime")) is True
+    assert qualifies(_angle(2, 10, grade="solid")) is False
+    assert qualifies(_angle(3, 10, grade="pass")) is False
+    # With prime_only off, everything but a pass qualifies.
+    assert qualifies(_angle(4, 10, grade="solid"), prime_only=False) is True
+    assert qualifies(_angle(5, 10, grade="pass"), prime_only=False) is False
+
+
+def test_prime_angle_outranks_a_bare_one():
+    prime = _angle(1, 10, grade="prime")
+    plain = _angle(2, 11, grade="solid")
+    assert marketing_score(prime, _SCORES) > marketing_score(plain, _SCORES)
 
 
 def test_stronger_type_outscores_a_weaker_one_at_equal_confidence():

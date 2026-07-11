@@ -359,10 +359,15 @@ class GlobalConfig:
         # whatever exists on a thin/late slate so it never gets stuck.
         self.mlb_marketing_min_games = 2
         self.mlb_marketing_deadline_hour = 17
-        self.mlb_marketing_batch_size = 12       # up to a dozen legs
+        self.mlb_marketing_batch_size = 3        # only the cream — a few top legs
         self.mlb_marketing_per_game_cap = 4      # spread across games, not one
         self.mlb_marketing_per_type_cap = 4      # spread across bet TYPES, not 12 HRs
         self.mlb_marketing_min_confidence = 0.55  # only market ones we're sure of
+        # Market ONLY prime-graded angles (honest, post-shrink +EV on a side whose
+        # settled record isn't against it) — the cream of the crop. When no angle
+        # is prime yet, the channel stays quiet (or posts the 'oven warming' note)
+        # rather than featuring a lesser lean.
+        self.mlb_marketing_prime_only = True
         # Receipts post as ONE ordered batch once every posted pick has settled;
         # this CT hour is the fallback so a postponed game can't hold them forever.
         self.mlb_marketing_receipts_cutoff_hour = 23
