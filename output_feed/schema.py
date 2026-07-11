@@ -86,6 +86,16 @@ def angle_row(card: dict, game: dict | None = None, *,
         "market_verdict": card.get("market_verdict"),
         "predictability_tier": card.get("predictability_tier"),
         "predictability_score": card.get("predictability_score"),
+        # Honest odds (v1-additive; None when unpriced): the shop-window verdict
+        # (prime/solid/pass), the market-shrunk side win probability, fair/book
+        # American prices, EV at the offered price, and the one-line plain-
+        # English call. The consumer shows THESE, not the raw model number.
+        "grade": card.get("grade"),
+        "calibrated_prob": card.get("calibrated_prob"),
+        "fair_american": card.get("fair_american"),
+        "book_american": card.get("book_american"),
+        "ev_pct_offered": card.get("ev_pct_offered"),
+        "simple_call": card.get("simple_call"),
         "reasons_json": json.dumps(reasons) if reasons else None,
         "thesis_ledger_id": thesis_ledger_id,
         "validation_gated": 1,

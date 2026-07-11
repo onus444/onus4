@@ -38,7 +38,11 @@ class MLBPropConsensus:
 
     # ------------------------------------------------------------- module
     def for_player(self, player: str, market_type: str) -> Optional[dict]:
-        """``{prob, point, books}`` consensus for a player's prop, or None."""
+        """``{prob, point, books, pos_dec, neg_dec}`` consensus for a player's
+        prop, or None. ``prob`` is the de-vigged event probability; ``pos_dec``
+        / ``neg_dec`` are the median OFFERED decimal prices for the Yes/Over and
+        No/Under sides (vig included; None when a side wasn't quoted) — what a
+        bettor actually gets, for honest EV and the displayed book line."""
         if self._normalizer is None or self._max_games <= 0:
             return None
         market_key = _MARKET_KEY.get(market_type)
@@ -52,7 +56,8 @@ class MLBPropConsensus:
         if not rec or rec.get("prob") is None:
             return None
         return {"prob": rec.get("prob"), "point": rec.get("point"),
-                "books": rec.get("books", 0)}
+                "books": rec.get("books", 0),
+                "pos_dec": rec.get("pos_dec"), "neg_dec": rec.get("neg_dec")}
 
     # ----------------------------------------------------------- internals
     def _build_index(self) -> dict:

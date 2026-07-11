@@ -216,6 +216,31 @@ class MLBThesisRepo:
             "WHERE id=? AND closing_market_prob IS NULL",
             (closing_market_prob, clv, int(thesis_id)))
 
+    def side_clv(self, min_bets: int = 1) -> list[dict]:
+        """Per-(market_type, side) closing-line value over graded angles — the
+        side-resolution twin of ``type_clv``, feeding the market-shrink trust
+        weight (an over side and an under side can have opposite sharpness, as
+        the strikeout ledger proved). Pure read + arithmetic."""
+        rows = self._db.query(
+            "SELECT market_type, side, clv FROM mlb_thesis_ledger "
+            "WHERE clv IS NOT NULL")
+        buckets: dict[tuple, list[float]] = {}
+        for r in rows:
+            buckets.setdefault((r["market_type"], r["side"]),
+                               []).append(float(r["clv"]))
+        out = []
+        for (mtype, side), vals in buckets.items():
+            if len(vals) < min_bets:
+                continue
+            out.append({
+                "market_type": mtype, "side": side, "bets": len(vals),
+                "avg_clv": round(sum(vals) / len(vals), 4),
+                "beat_close_rate": round(
+                    sum(1 for v in vals if v > 0) / len(vals), 3),
+            })
+        out.sort(key=lambda d: d["bets"], reverse=True)
+        return out
+
     def type_clv(self, min_bets: int = 1) -> list[dict]:
         """Per-market_type closing-line value over graded angles: ``avg_clv``
         (positive = our calls beat the close on average — the sharpest quality

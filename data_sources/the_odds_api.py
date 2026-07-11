@@ -349,6 +349,10 @@ class TheOddsAPISource(DataSource):
         # (market_key, player, point) -> {"over": [probs], "books": n}
         agg: dict[tuple, list[float]] = {}
         points: dict[tuple, float] = {}
+        # The OFFERED prices per side (decimal, vig included) — kept alongside
+        # the de-vigged prob so a consumer can judge EV at the price a bettor
+        # actually gets, and display the real book line, not just the fair one.
+        offers: dict[tuple, dict] = {}
         for bk in event.get("bookmakers", []) or []:
             for mkt in bk.get("markets", []) or []:
                 key = str(mkt.get("key") or "")
@@ -381,10 +385,17 @@ class TheOddsAPISource(DataSource):
                     agg.setdefault(agg_key, []).append(prob)
                     if point is not None:
                         points[agg_key] = point
+                    off = offers.setdefault(agg_key, {"pos": [], "neg": []})
+                    pos_price, neg_price = _offer_prices(slot)
+                    if pos_price is not None:
+                        off["pos"].append(pos_price)
+                    if neg_price is not None:
+                        off["neg"].append(neg_price)
         out: list[dict] = []
         for (key, player, point), probs in agg.items():
             if not probs:
                 continue
+            off = offers.get((key, player, point)) or {"pos": [], "neg": []}
             out.append({
                 "source": "the_odds_api",
                 "record_type": "player_prop_odds",
@@ -394,6 +405,10 @@ class TheOddsAPISource(DataSource):
                 "prob": _median(probs),
                 "point": point,
                 "books": len(probs),
+                # Median OFFERED decimal price per side (vig included; None when
+                # the side wasn't quoted): pos = Yes/Over, neg = No/Under.
+                "pos_dec": _median(off["pos"]) if off["pos"] else None,
+                "neg_dec": _median(off["neg"]) if off["neg"] else None,
                 "fetched_at": now,
             })
         return out
@@ -447,6 +462,19 @@ def _devig_prop(market_key: str, slot: dict) -> tuple[float | None, float | None
             continue
         pos = 1.0 / pos_price
         return pos / (pos + 1.0 / neg_price), point
+    return None, None
+
+
+def _offer_prices(slot: dict) -> tuple[float | None, float | None]:
+    """One book's OFFERED decimal prices for the (positive, negative) sides of a
+    prop — (Yes, No) or (Over, Under), whichever pair the book posted. These are
+    the real, vig-included prices a bettor gets, kept alongside the de-vigged
+    prob. ``(None, None)`` when no complementary pair exists (mirrors
+    ``_devig_prop``'s abstention)."""
+    for pos_side, neg_side in (("yes", "no"), ("over", "under")):
+        pos, neg = slot.get(pos_side), slot.get(neg_side)
+        if pos and neg:
+            return float(pos), float(neg)
     return None, None
 
 

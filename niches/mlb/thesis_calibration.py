@@ -21,18 +21,31 @@ _MIN_SAMPLE = 40
 # The most a learned correction may move a probability. A calibration nudge, never
 # a takeover of the model — and every shift is holdout-validated before it applies.
 _MAX_SHIFT = 0.10
+# With a LARGE settled sample the persistent-bias hypothesis has real evidence, so
+# the cap widens: a +8% gap that survives 150+ settlements and the holdout gate is
+# a fact about the model, not noise — clamping it to 0.10 would leave known
+# overconfidence in every published number. The holdout Brier gate stays the
+# safety: a wider shift still only applies when it demonstrably improves
+# out-of-sample calibration.
+_LARGE_SAMPLE = 150
+_MAX_SHIFT_LARGE = 0.18
 # Structurally-biased types whose PROVEN, holdout-validated calibration gap exceeds
-# the default cap earn a wider correction. Total bases forced this: a Poisson tail
-# under-models a stat one swing can move by 4, so it ran ~+18% over-confident over
-# 150+ settled angles — more than a 0.10 clamp could ever claw back. The holdout
-# Brier gate (below) is what keeps a wider cap safe: a larger shift still only
-# applies when it demonstrably improves out-of-sample calibration.
+# even the large-sample cap earn a wider one. Total bases forced this: a Poisson
+# tail under-models a stat one swing can move by 4, so it ran ~+18% over-confident
+# over 150+ settled angles.
 _MAX_SHIFT_BY_TYPE = {"player_total_bases": 0.22}
 _PROB_FLOOR, _PROB_CEIL = 0.03, 0.97
 
 
-def _max_shift_for(market_type: str, default: float = _MAX_SHIFT) -> float:
-    return _MAX_SHIFT_BY_TYPE.get(market_type, default)
+def _max_shift_for(market_type: str, default: float = _MAX_SHIFT,
+                   sample: int = 0) -> float:
+    """The shift cap a type has earned: the explicit per-type override wins;
+    otherwise a big settled sample widens the default (bias proven at scale)."""
+    if market_type in _MAX_SHIFT_BY_TYPE:
+        return _MAX_SHIFT_BY_TYPE[market_type]
+    if int(sample) >= _LARGE_SAMPLE:
+        return max(default, _MAX_SHIFT_LARGE)
+    return default
 
 
 def _clamp(p: float) -> float:
@@ -66,8 +79,9 @@ def learn_shifts(settled: list[dict], *, min_sample: int = _MIN_SAMPLE,
         if not train or not test:
             continue
         # The mean calibration gap on TRAIN (realized − predicted), clamped to the
-        # per-type cap (wider for structurally-biased types like total bases).
-        cap = _max_shift_for(mtype, max_shift)
+        # cap the type has EARNED: explicit override > large-sample widening >
+        # the conservative default.
+        cap = _max_shift_for(mtype, max_shift, sample=len(rows))
         gap = (sum(e for _, e in train) / len(train)
                - sum(p for p, _ in train) / len(train))
         shift = max(-cap, min(cap, gap))

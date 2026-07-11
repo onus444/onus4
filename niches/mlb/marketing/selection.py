@@ -25,7 +25,9 @@ DEFAULT_MIN_CONFIDENCE = 0.55
 def qualifies(angle: dict, *, min_confidence: float = DEFAULT_MIN_CONFIDENCE) -> bool:
     """Is this published angle fit to market? Real, buyable, and one we stand
     behind: active (not invalidated), has a side, clears the confidence floor,
-    and isn't a lean the market prices against us (never feature a ``-EV``)."""
+    isn't a lean the market prices against us (never feature a ``-EV``), and
+    isn't graded ``pass`` (a side whose own settled record argues against it is
+    published for honesty but never sold)."""
     if angle.get("invalidated"):
         return False
     if not angle.get("side") or not angle.get("player"):
@@ -33,6 +35,8 @@ def qualifies(angle: dict, *, min_confidence: float = DEFAULT_MIN_CONFIDENCE) ->
     if float(angle.get("confidence") or 0.0) < min_confidence:
         return False
     if angle.get("market_verdict") == "-EV":
+        return False
+    if angle.get("grade") == "pass":
         return False
     return True
 
@@ -49,6 +53,8 @@ def marketing_score(angle: dict, type_scores: dict) -> float:
         base += 0.10
     if angle.get("market_verdict") == "+EV":
         base += 0.05
+    if angle.get("grade") == "prime":
+        base += 0.15                       # the cream leads the thread
     return base
 
 

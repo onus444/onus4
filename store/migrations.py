@@ -1232,6 +1232,35 @@ def _mem_039_output_feed_angle_staging(conn: sqlite3.Connection) -> None:
                 f"ALTER TABLE output_feed_angles ADD COLUMN {col} {decl}")
 
 
+@MEMORY.register(40, "output_feed_honest_odds")
+def _mem_040_output_feed_honest_odds(conn: sqlite3.Connection) -> None:
+    """Honest-odds columns on a published angle — the cream-of-the-crop upgrade.
+
+    ``grade`` is the one shop-window verdict (``prime`` / ``solid`` / ``pass``)
+    from the angle's post-market-shrink pricing + its side's settled ROI/CLV
+    record. ``calibrated_prob`` is the SIDE's win probability AFTER the model
+    was shrunk toward the de-vigged consensus (the number the site should show,
+    not the raw model_prob). ``fair_american`` / ``book_american`` are the fair
+    (no-vig) and offered American prices; ``ev_pct_offered`` is EV per unit at
+    the price a bettor actually gets; ``simple_call`` is the one-line plain-
+    English statement of the bet. Additive + PRAGMA-guarded; old rows read None
+    (the site falls back to its current display)."""
+    existing = {row[1] for row in
+                conn.execute("PRAGMA table_info(output_feed_angles)").fetchall()}
+    adds = (
+        ("grade", "TEXT"),
+        ("calibrated_prob", "REAL"),
+        ("fair_american", "INTEGER"),
+        ("book_american", "INTEGER"),
+        ("ev_pct_offered", "REAL"),
+        ("simple_call", "TEXT"),
+    )
+    for col, decl in adds:
+        if col not in existing:
+            conn.execute(
+                f"ALTER TABLE output_feed_angles ADD COLUMN {col} {decl}")
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

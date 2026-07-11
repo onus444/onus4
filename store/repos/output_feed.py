@@ -25,6 +25,8 @@ COLUMNS = (
     "market_verdict", "predictability_tier", "predictability_score",
     "reasons_json", "thesis_ledger_id", "validation_gated", "published_at",
     "stage", "pending_json", "caveat",
+    "grade", "calibrated_prob", "fair_american", "book_american",
+    "ev_pct_offered", "simple_call",
 )
 
 # The subset an in-place maturation (preliminary → final) is allowed to refresh:
@@ -37,6 +39,8 @@ MATURABLE_COLUMNS = (
     "confidence", "confidence_tier", "strength", "market_verdict",
     "predictability_tier", "predictability_score", "reasons_json",
     "thesis_ledger_id", "stage", "pending_json", "caveat",
+    "grade", "calibrated_prob", "fair_american", "book_american",
+    "ev_pct_offered", "simple_call",
 )
 
 # The insertable receipt columns (see output_feed.schema.result_row).

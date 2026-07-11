@@ -425,6 +425,16 @@ class MLBNiche(Niche):
         # tier so the board / feed can downweight low-predictability types.
         from bet_priority import stamp_predictability
         stamp_predictability(cards, ctx.get("mlb_bet_priority"))
+        # Grade every angle (prime / solid / pass) from its post-shrink pricing
+        # + its side's settled record — the one verdict the shop window filters
+        # by (prime = the cream; pass = published for honesty, never featured).
+        from niches.mlb.angle_grade import stamp_grades
+        stamp_grades(cards, ctx.get("mlb_side_track"))
+        # Honest odds for the shop window: the calibrated win %, fair/book
+        # American prices, and the one-line plain-English call (priced cards
+        # only; unpriced cards keep the current rendering).
+        from niches.mlb.odds_display import stamp_display
+        stamp_display(cards)
         starters = tuple(n for n in (book.away_starter.name,
                                      book.home_starter.name) if n)
         return classify_build(
@@ -518,6 +528,20 @@ class MLBNiche(Niche):
             return learn_shifts(repo.settled_sample(limit=600))
         except Exception:  # noqa: BLE001 — calibration is best-effort
             log.exception("mlb: thesis calibration failed")
+            return {}
+
+    def _side_track(self) -> dict:
+        """Per-(type, side) settled ROI + CLV — the market-shrink trust table,
+        assembled once per scan. ``{}`` until angles settle (pricing then shrinks
+        fully to the unproven, market-heavy prior). Best-effort."""
+        repo = getattr(self.memory, "mlb_thesis", None)
+        if repo is None:
+            return {}
+        try:
+            from niches.mlb.market_shrink import side_track
+            return side_track(repo.type_roi(), repo.side_clv())
+        except Exception:  # noqa: BLE001 — trust table is best-effort
+            log.exception("mlb: side track build failed")
             return {}
 
     def _publish_angle_metrics(self, slate, now: float) -> None:
@@ -974,6 +998,11 @@ class MLBNiche(Niche):
             # empirically tilted once a type has a settled track record.
             # Computed once per scan; stamped onto every published angle.
             "mlb_bet_priority": self._bet_priority_scores(),
+            # Per-(type, side) settled record (ROI + CLV) — the trust table the
+            # market-shrink calibration reads when pricing each angle's edge.
+            # Computed once per scan; empty until angles settle (full shrink to
+            # the unproven prior, i.e. market-heavy).
+            "mlb_side_track": self._side_track(),
             # Today's injury report (normalized name -> status), built once per
             # scan from ESPN. A player ruled OUT gets no angle; day-to-day warns.
             "mlb_injury_index": self._injury_index(),

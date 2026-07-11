@@ -66,3 +66,15 @@ def test_total_bases_cap_is_wider_than_the_default():
     assert tb["player_total_bases"] < -0.10          # exceeds the default cap
     assert tb["player_total_bases"] >= -0.22         # but bounded by the TB cap
     assert hr["player_home_run"] == -0.10            # HR still clamped at default
+
+
+def test_large_sample_earns_a_wider_cap():
+    # An 8-point persistent gap over 200 settled rows: the default 0.10 cap would
+    # hold it, but at scale the bias is proven — the cap widens to 0.18 and the
+    # full correction is learned (still holdout-gated).
+    shifts = learn_shifts(_rows("player_strikeouts", 200, 0.62, 0.44))
+    assert "player_strikeouts" in shifts
+    assert -0.19 <= shifts["player_strikeouts"] < -0.10   # beyond the small cap
+    # A small sample of the same bias stays inside the conservative cap.
+    small = learn_shifts(_rows("player_strikeouts", 80, 0.62, 0.44))
+    assert small["player_strikeouts"] >= -0.10

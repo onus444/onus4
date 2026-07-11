@@ -164,3 +164,35 @@ def test_reader_game_view_excludes_invalidated_from_purchasable():
         assert g["invalidated_angle_ids"] == [angle_id]
     finally:
         mem.close()
+
+
+def test_honest_odds_fields_round_trip_through_the_feed():
+    """Migration 40 columns: grade + calibrated/fair/book odds + simple_call
+    persist and read back through angle_view (additive, None on old rows)."""
+    from output_feed.schema import angle_row, angle_view
+    from store.market_memory import MarketMemory
+    mem = MarketMemory(":memory:")
+    try:
+        card = {"game_pk": 77, "player": "Logan Webb", "player_id": 5,
+                "player_team": "SF", "market_type": "player_strikeouts",
+                "side": "NO", "line": 5.5, "line_label": "over 5.5 K",
+                "confidence": 0.7, "grade": "prime", "calibrated_prob": 0.68,
+                "fair_american": -213, "book_american": -150,
+                "ev_pct_offered": 0.13,
+                "simple_call": "Logan Webb under 5.5 strikeouts — we make it "
+                               "68% (fair -213); books say -150 → value on "
+                               "our side"}
+        mem.output_feed.append(angle_row(
+            card, {"home_team": "LAD", "away_team": "SF",
+                   "game_datetime": "2026-07-08T23:07:00Z"},
+            date_ct="2026-07-08", published_at="2026-07-08T16:00:00Z"))
+        row = mem.output_feed.angles_for_game(77)[0]
+        view = angle_view(row)
+        assert view["grade"] == "prime"
+        assert view["calibrated_prob"] == 0.68
+        assert view["fair_american"] == -213
+        assert view["book_american"] == -150
+        assert view["ev_pct_offered"] == 0.13
+        assert "value on our side" in view["simple_call"]
+    finally:
+        mem.close()
