@@ -1,10 +1,12 @@
-"""Marketing pack orchestration: the picks batch fires once/day after the CT
-hour, records what it posted, and each posted pick's receipt trickles out once as
-it settles — all deduped, all read-only over the published-angle record."""
+"""Marketing pack orchestration: the day's posts are BATCHES — the once-a-day
+scheduled batch plus one per on-demand tap. Each batch is its own thread (own
+opener + numbered picks) and later its own numbered receipts with its own receipts
+opener; batches never block one another. All deduped, all read-only over the
+published-angle record."""
 
 from datetime import datetime, timezone
 
-from niches.mlb.marketing.pack import STATE_KEY, due_marketing
+from niches.mlb.marketing.pack import STATE_KEY, due_marketing, run_now
 from output_feed.schema import angle_row, result_row
 from store.market_memory import MarketMemory
 
@@ -27,9 +29,9 @@ def _card(pk, player, conf=0.74):
             "reasons": ["big whiff stuff"]}
 
 
-def _game(pk):
+def _game(pk, first_pitch="2026-07-08T23:07:00Z"):
     return {"home_team": "Toronto Blue Jays", "away_team": "New York Yankees",
-            "game_datetime": "2026-07-08T23:07:00Z"}
+            "game_datetime": first_pitch}
 
 
 def _seed(mem):
@@ -43,24 +45,25 @@ def _seed(mem):
         published_at="2026-07-08T16:00:00Z", stage="final"))
 
 
-def test_picks_pack_fires_once_after_the_send_hour_and_records_state():
+def test_scheduled_batch_fires_once_after_the_send_hour_and_records_state():
     mem = MarketMemory(":memory:")
     try:
         _seed(mem)
         # Before the send hour → nothing.
         assert due_marketing(mem, _Cfg(), _BEFORE) == []
-        # After the hour → a header + one card per qualifying pick (3, low-conf
+        # After the hour → opener(2) + one card per qualifying pick (3, low-conf
         # dropped).
         specs = due_marketing(mem, _Cfg(), _NOW)
-        # Opener (hook + image) as 2 messages, then one reply per pick.
         assert len(specs) == 5                       # opener(2) + 3 picks
-        assert "OPENER" in specs[0]["content"]
+        assert "THREAD OPENER" in specs[0]["content"]
         assert "image prompt" in specs[1]["content"].lower()   # the one image
         assert "Angle 1/3" in specs[2]["content"]    # first reply, numbered
         assert "image prompt" not in specs[2]["content"].lower()   # replies text-only
-        state = mem.system.get_system_state(STATE_KEY)
-        assert len(state["selected"]) == 3 and state["picks_sent_at"] is not None
-        assert len(state["labels"]) == 3             # each pick's number recorded
+        st = mem.system.get_system_state(STATE_KEY)
+        assert st["picks_sent_at"] is not None
+        assert len(st["batches"]) == 1
+        b = st["batches"][0]
+        assert b["kind"] == "scheduled" and len(b["angle_ids"]) == 3
         # Same day again → deduped (no re-post, nothing settled yet).
         assert due_marketing(mem, _Cfg(), _NOW) == []
     finally:
@@ -77,7 +80,7 @@ def _settle(mem, pk, player, actual, hit):
         published_at="2026-07-09T02:00:00Z"))
 
 
-def test_receipts_trickle_but_strictly_in_order():
+def test_receipts_trickle_but_strictly_in_order_within_a_batch():
     mem = MarketMemory(":memory:")
     try:
         _seed(mem)
@@ -101,6 +104,35 @@ def test_receipts_trickle_but_strictly_in_order():
         mem.close()
 
 
+def test_ondemand_is_a_separate_batch_and_does_not_block_the_scheduled_one():
+    mem = MarketMemory(":memory:")
+    try:
+        _seed(mem)
+        due_marketing(mem, _Cfg(), _NOW)                     # scheduled batch (3)
+        # A new game about to start → on-demand tap posts it as its OWN batch.
+        mem.output_feed.append(angle_row(
+            _card(20, "Fresh"), _game(20, first_pitch="2026-07-08T23:40:00Z"),
+            date_ct=_DATE, published_at="2026-07-08T16:00:00Z", stage="final"))
+        od = run_now(mem, _Cfg(), _NOW)
+        assert "ON-DEMAND OPENER" in od[0]["content"]        # its own opener
+        assert "Angle 1/1" in od[2]["content"]               # numbered within batch
+        st = mem.system.get_system_state(STATE_KEY)
+        assert [b["kind"] for b in st["batches"]] == ["scheduled", "ondemand"]
+        # The on-demand game settles while the scheduled games are still unsettled.
+        _settle(mem, 20, "Fresh", 7, 1)
+        specs = due_marketing(mem, _Cfg(), _NOW)
+        # The on-demand batch's receipt flows (its own opener + 1/1) even though
+        # the scheduled batch is blocked on its unsettled #1 — batches don't
+        # block each other.
+        assert any("ON-DEMAND RECEIPTS OPENER" in s["content"] for s in specs)
+        assert any("Receipt 1/1" in s["content"] for s in specs)
+        # The scheduled batch's own receipts opener did NOT fire (still blocked).
+        assert not any(("RECEIPTS OPENER" in s["content"]
+                        and "ON-DEMAND" not in s["content"]) for s in specs)
+    finally:
+        mem.close()
+
+
 def test_heads_up_note_when_no_spread_yet_then_batch_fires():
     mem = MarketMemory(":memory:")
     try:
@@ -114,6 +146,7 @@ def test_heads_up_note_when_no_spread_yet_then_batch_fires():
         assert len(specs) == 1 and "afternoon" in specs[0]["content"].lower()
         st = mem.system.get_system_state(STATE_KEY)
         assert st["picks_sent_at"] is None and st["status_note_sent"] is True
+        assert st["batches"] == []
         # Same scan again → the note doesn't repeat, still no batch.
         assert due_marketing(mem, _Cfg(), _NOW) == []
         # A 2nd game publishes → now it's a real spread → the batch fires.

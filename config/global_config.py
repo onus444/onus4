@@ -182,6 +182,11 @@ class GlobalConfig:
         self.discord_enabled = bool(self.discord_system_webhook
                                     or self.discord_niche_webhooks)
         self.discord_queue_max_size = 50    # per-webhook message queue bound
+        # Minimum spacing between consecutive webhook sends (seconds). Keeps a
+        # full marketing thread (opener + a dozen replies in one scan) under
+        # Discord's short-term per-webhook burst limit so no message is 429'd
+        # and dropped.
+        self.discord_min_send_interval_seconds = 0.6
         # System messages (pulse, startup ritual, daily summary, guardian) need
         # a SYSTEM webhook. Historically, with none set, they fell back to the
         # first niche webhook — which dumped system chatter into a niche channel.

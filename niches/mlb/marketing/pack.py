@@ -1,11 +1,14 @@
 """Build the daily marketing packs — the orchestration seam.
 
 Single responsibility: decide WHEN to send and assemble the Discord delivery
-specs. Once per day (after the configured CT hour) it selects the picks batch and
-emits a header + one copy-paste card per pick; through the evening it emits a
-receipt card for each posted pick as its game settles. All dedup/state lives in
-one system_state record, so a pick posts once and each receipt posts once, even
-across restarts. Best-effort — every path degrades to "no specs", never raises.
+specs. The day's posts are organized into BATCHES — the once-a-day scheduled
+batch, plus one batch per on-demand (phone-tapped) run. Each batch is a
+self-contained thread: its own opener + numbered picks, and later its own
+receipts opener + numbered receipts as its games settle. Batches are independent,
+so a slow game in one never blocks another's receipts, and each reads as a clearly
+separate set. All dedup/state lives in one system_state record, so a pick posts
+once and each receipt posts once, even across restarts. Best-effort — every path
+degrades to "no specs", never raises.
 
 Reads only: the durable published angles, the per-type track record, settled
 receipts. Writes only: its own dedup state. The niche pumps the returned specs to
@@ -27,8 +30,9 @@ STATE_KEY = "mlb_marketing_v1"
 
 
 def due_marketing(memory, config, now: float) -> list:
-    """The marketing specs due this scan (picks pack once/day + settled receipts).
-    Empty when disabled, not yet time, or nothing new. Never raises."""
+    """The marketing specs due this scan (scheduled picks batch once/day + each
+    batch's settled receipts). Empty when disabled, not yet time, or nothing new.
+    Never raises."""
     if memory is None or not cfg_get(config, "mlb_marketing_enabled", True):
         return []
     try:
@@ -40,9 +44,10 @@ def due_marketing(memory, config, now: float) -> list:
 
 def run_now(memory, config, now: float) -> list:
     """The ON-DEMAND batch (the phone-tapped trigger): pick the best marketable
-    angles for the games ABOUT TO START right now (first pitch still ahead),
-    post them, and register them so their receipts follow tonight — independent
-    of the once-daily gate. Dedups against everything already posted today, so
+    angles for the games ABOUT TO START right now (first pitch still ahead), post
+    them as their OWN batch (own opener, own receipts later), and register them so
+    their receipts follow tonight — independent of the once-daily gate and of
+    every other batch. Dedups against everything already posted today, so
     re-tapping never repeats a pick. Always returns at least one message (an
     honest 'nothing yet' note) so a tap is never silent. Never raises."""
     if memory is None or not cfg_get(config, "mlb_marketing_enabled", True):
@@ -51,17 +56,16 @@ def run_now(memory, config, now: float) -> list:
         from core.timefmt import from_epoch, to_central
         date_ct = to_central(from_epoch(now)).date().isoformat()
         state = _load_state(memory, date_ct)
-        already = set(state["selected"])
         repo = getattr(memory, "output_feed", None)
+        already = _posted_ids(state)
         candidates = [] if repo is None else [
             a for a in repo.angles_for_date(date_ct)
             if _is_upcoming(a, now)
             and int(a.get("angle_id") or 0) not in already]
         picks = _rank(candidates, memory, config)
         if picks:
-            specs = _pick_specs(picks, date_ct, state["labels"], on_demand=True)
-            state["selected"].extend(int(a["angle_id"]) for a in picks
-                                     if a.get("angle_id") is not None)
+            state["batches"].append(_new_batch("ondemand", picks))
+            specs = _pick_specs(picks, date_ct, "ondemand")
             log.info("mlb marketing: on-demand posted %d picks", len(picks))
         else:
             specs = [_empty_note_spec()]
@@ -79,39 +83,35 @@ def _build(memory, config, now: float) -> list:
     state = _load_state(memory, date_ct)
     specs: list = []
 
-    # --- Picks pack: once/day. On/after the send hour, fire as soon as it's a
-    # real batch (angles across >= min_games), or at the deadline with whatever
-    # exists; if nothing's ready yet, post a one-time 'oven warming' heads-up so
-    # the channel is never silent (games later in the day publish angles later).
+    # --- Scheduled picks batch: once/day. On/after the send hour, fire as soon
+    # as it's a real batch (angles across >= min_games), or at the deadline with
+    # whatever exists; if nothing's ready yet, post a one-time 'oven warming'
+    # heads-up so the channel is never silent (games later publish angles later).
     send_hour = int(cfg_get(config, "mlb_marketing_send_hour_ct", 11))
     if state["picks_sent_at"] is None and now_ct.hour >= send_hour:
-        # Exclude anything already posted on-demand earlier today (no repeats).
-        picks = _select(memory, config, date_ct,
-                        exclude_ids=set(state["selected"]))
+        # Exclude anything already posted (on-demand earlier today) — no repeats.
+        picks = _select(memory, config, date_ct, exclude_ids=_posted_ids(state))
         min_games = int(cfg_get(config, "mlb_marketing_min_games", 2))
         deadline = int(cfg_get(config, "mlb_marketing_deadline_hour", 17))
         games = len({p.get("game_pk") for p in picks
                      if p.get("game_pk") is not None})
         if picks and (games >= min_games or now_ct.hour >= deadline):
-            specs.extend(_pick_specs(picks, date_ct, state["labels"]))
-            state["selected"].extend(int(a["angle_id"]) for a in picks
-                                     if a.get("angle_id") is not None)
+            state["batches"].append(_new_batch("scheduled", picks))
+            specs.extend(_pick_specs(picks, date_ct, "scheduled"))
             state["picks_sent_at"] = now
-            log.info("mlb marketing: posted %d picks for %s",
+            log.info("mlb marketing: posted %d scheduled picks for %s",
                      len(picks), date_ct)
         elif not state.get("status_note_sent"):
             specs.append(_status_note_spec(date_ct))
             state["status_note_sent"] = True
             log.info("mlb marketing: posted 'warming up' note for %s", date_ct)
 
-    # --- Receipts: TRICKLE as games settle, but strictly IN ORDER — post the
-    # next receipt only when it and everything before it is ready, so they come
-    # out early yet never out of sequence.
-    pending = [aid for aid in state["selected"]
-               if aid not in state["receipts_sent"]]
-    if pending:
-        specs.extend(_receipt_specs(memory, pending, state, date_ct,
-                                    config, now_ct))
+    # --- Receipts: each batch trickles its OWN receipts as its games settle,
+    # strictly in order within the batch, with its own receipts opener — so the
+    # scheduled set and each on-demand set read as clearly separate threads and
+    # never block one another.
+    for batch in state["batches"]:
+        specs.extend(_batch_receipt_specs(memory, batch, date_ct, config, now_ct))
 
     _save_state(memory, state)
     return specs
@@ -182,23 +182,39 @@ def _type_scores(memory) -> dict:
             return {}
 
 
+# --------------------------------------------------------------- batch helpers
+def _new_batch(kind: str, picks: list) -> dict:
+    """A fresh batch record for a just-posted set of picks."""
+    return {
+        "kind": kind,
+        "angle_ids": [int(a["angle_id"]) for a in picks
+                      if a.get("angle_id") is not None],
+        "receipts_opener_sent": False,
+        "receipts_sent": [],
+    }
+
+
+def _posted_ids(state: dict) -> set:
+    """Every angle_id posted today across all batches — the dedup set."""
+    out: set = set()
+    for batch in state["batches"]:
+        out.update(int(a) for a in batch["angle_ids"])
+    return out
+
+
 # -------------------------------------------------------------- spec builders
 # The thread is delivered as PLAIN-TEXT Discord messages (not embeds) so a phone
 # can copy them: a code block in message content shows a mobile copy button, an
-# embed can't be copied. A day's thread = one OPENER (the hero hook + the single
-# mascot image prompt) then one reply per pick (text only). ``labels`` records
-# each pick's ``[index, total]`` so its receipt prints the SAME number.
-def _pick_specs(picks: list, date_ct: str, labels: dict,
-                on_demand: bool = False) -> list:
+# embed can't be copied. A batch's thread = one OPENER (the hero hook + the single
+# mascot image prompt) then one reply per pick (text only), numbered i/n WITHIN
+# the batch. Its receipts later print the SAME i/n.
+def _pick_specs(picks: list, date_ct: str, kind: str) -> list:
     n = len(picks)
     lead = ("📣 ON-DEMAND OPENER — post this first, then the picks as replies 👇"
-            if on_demand
+            if kind == "ondemand"
             else "📣 THREAD OPENER — post this first, then the picks as replies 👇")
     specs = _opener_specs(lead, copy.render_opener(picks, date_ct=date_ct))
     for i, angle in enumerate(picks, 1):
-        aid = angle.get("angle_id")
-        if aid is not None:
-            labels[str(int(aid))] = [i, n]
         rendered = copy.render_pick(angle, date_ct=date_ct, index=i, total=n)
         label = (f"🧁 Angle {i}/{n} — {angle.get('away_team') or '?'} @ "
                  f"{angle.get('home_team') or '?'}")
@@ -206,21 +222,26 @@ def _pick_specs(picks: list, date_ct: str, labels: dict,
     return specs
 
 
-def _receipt_specs(memory, pending: list, state: dict, date_ct: str,
-                   config, now_ct) -> list:
+def _batch_receipt_specs(memory, batch: dict, date_ct: str, config,
+                         now_ct) -> list:
+    """One batch's settled receipts: post the leading run of settled results IN
+    ORDER and STOP at the first not-settled yet, so a later receipt never jumps
+    an earlier one. The first result triggers this batch's own receipts opener.
+    After the late-night cutoff, a still-unsettled pick (a postponed game) is
+    skipped rather than blocking the rest forever."""
     repo = getattr(memory, "output_feed", None)
     if repo is None:
         return []
+    sent = set(int(a) for a in batch["receipts_sent"])
+    pending = [aid for aid in batch["angle_ids"] if int(aid) not in sent]
+    if not pending:
+        return []
     results = {int(r["angle_id"]): r for r in repo.results_for_angles(pending)
                if r.get("angle_id") is not None}
-    # In-order trickle: post the leading run of settled receipts and STOP at the
-    # first one not settled yet, so a later-numbered receipt never jumps ahead of
-    # an earlier one. After the late-night cutoff, skip a still-unsettled pick
-    # (a postponed game) rather than letting it block the rest forever.
     cutoff = int(cfg_get(config, "mlb_marketing_receipts_cutoff_hour", 23))
     skip_stuck = now_ct.hour >= cutoff
     to_post: list = []
-    for aid in pending:                    # pending is in index order
+    for aid in pending:                    # in batch (index) order
         if int(aid) in results:
             to_post.append(aid)
         elif skip_stuck:
@@ -230,26 +251,29 @@ def _receipt_specs(memory, pending: list, state: dict, date_ct: str,
     if not to_post:
         return []
     specs: list = []
-    # The receipts thread gets its own opener ONCE, when the first result posts.
-    if not state.get("receipts_opener_sent"):
-        day_picks = [repo.get_angle(int(a)) for a in state.get("selected", [])]
-        day_picks = [a for a in day_picks if a]
+    n = len(batch["angle_ids"])
+    if not batch.get("receipts_opener_sent"):
+        angles = [repo.get_angle(int(a)) for a in batch["angle_ids"]]
+        angles = [a for a in angles if a]
+        lead = ("📣 ON-DEMAND RECEIPTS OPENER — post this first, then the results "
+                "as replies 👇" if batch["kind"] == "ondemand"
+                else "📣 RECEIPTS OPENER — post this first, then the results as "
+                "replies 👇")
         specs.extend(_opener_specs(
-            "📣 RECEIPTS OPENER — post this first, then the results as replies 👇",
-            copy.render_receipts_opener(day_picks, date_ct=date_ct)))
-        state["receipts_opener_sent"] = True
+            lead, copy.render_receipts_opener(angles, date_ct=date_ct)))
+        batch["receipts_opener_sent"] = True
     for aid in to_post:
         angle = repo.get_angle(int(aid))
         if angle is None:
-            state["receipts_sent"].append(int(aid))
+            batch["receipts_sent"].append(int(aid))
             continue
-        index, total = _label_for(state, aid)
+        index = batch["angle_ids"].index(int(aid)) + 1
         rendered = copy.render_receipt(angle, results[int(aid)], date_ct=date_ct,
-                                       index=index, total=total)
+                                       index=index, total=n)
         mark = "✓ cashed" if rendered["won"] else "✗ no cash"
         specs.append(_content_spec(
-            _reply_body(f"🧾 Receipt {index}/{total} — {mark}", rendered)))
-        state["receipts_sent"].append(int(aid))
+            _reply_body(f"🧾 Receipt {index}/{n} — {mark}", rendered)))
+        batch["receipts_sent"].append(int(aid))
     return specs
 
 
@@ -289,15 +313,6 @@ def _content_spec(content: str) -> dict:
     return {"content": content[:2000], "priority": None, "marketing": True}
 
 
-def _label_for(state: dict, angle_id) -> tuple:
-    """The ``(index, total)`` a pick was posted with — so its receipt prints the
-    same number. Falls back to ``(1, 1)`` for a pick with no recorded label."""
-    entry = (state.get("labels") or {}).get(str(int(angle_id)))
-    if isinstance(entry, (list, tuple)) and len(entry) == 2:
-        return int(entry[0]), int(entry[1])
-    return 1, 1
-
-
 # ------------------------------------------------------------------ state
 def _load_state(memory, date_ct: str) -> dict:
     try:
@@ -305,19 +320,68 @@ def _load_state(memory, date_ct: str) -> dict:
     except Exception:  # noqa: BLE001
         raw = None
     if isinstance(raw, dict) and raw.get("date_ct") == date_ct:
-        return {
-            "date_ct": date_ct,
-            "picks_sent_at": raw.get("picks_sent_at"),
-            "selected": [int(a) for a in (raw.get("selected") or [])],
-            "receipts_sent": [int(a) for a in (raw.get("receipts_sent") or [])],
-            "labels": dict(raw.get("labels") or {}),
-            "receipts_opener_sent": bool(raw.get("receipts_opener_sent")),
-            "status_note_sent": bool(raw.get("status_note_sent")),
-        }
-    # New day (or first run) — fresh state.
-    return {"date_ct": date_ct, "picks_sent_at": None, "selected": [],
-            "receipts_sent": [], "labels": {}, "receipts_opener_sent": False,
-            "status_note_sent": False}
+        if "batches" in raw:
+            return _normalize_v2(raw, date_ct)
+        return _migrate_v1(raw, date_ct)      # today's in-flight v1 state
+    return {"date_ct": date_ct, "picks_sent_at": None,
+            "status_note_sent": False, "batches": []}
+
+
+def _normalize_v2(raw: dict, date_ct: str) -> dict:
+    batches = []
+    for b in raw.get("batches") or []:
+        if not isinstance(b, dict):
+            continue
+        batches.append({
+            "kind": str(b.get("kind") or "scheduled"),
+            "angle_ids": [int(a) for a in (b.get("angle_ids") or [])],
+            "receipts_opener_sent": bool(b.get("receipts_opener_sent")),
+            "receipts_sent": [int(a) for a in (b.get("receipts_sent") or [])],
+        })
+    return {
+        "date_ct": date_ct,
+        "picks_sent_at": raw.get("picks_sent_at"),
+        "status_note_sent": bool(raw.get("status_note_sent")),
+        "batches": batches,
+    }
+
+
+def _migrate_v1(raw: dict, date_ct: str) -> dict:
+    """Wrap a pre-batch (v1) same-day state into batches so today's already-posted
+    picks still get their receipts. Splits the flat ``selected`` list into batches
+    by each pick's recorded ``total`` (5 for the scheduled set, 12 for an
+    on-demand set), preserving order — so the two sets stay distinct."""
+    selected = [int(a) for a in (raw.get("selected") or [])]
+    labels = raw.get("labels") or {}
+    receipts_sent = set(int(a) for a in (raw.get("receipts_sent") or []))
+    opener_already = bool(raw.get("receipts_opener_sent"))
+    groups: dict = {}
+    order: list = []
+    for aid in selected:
+        entry = labels.get(str(aid))
+        total = (int(entry[1]) if isinstance(entry, (list, tuple))
+                 and len(entry) == 2 else len(selected))
+        if total not in groups:
+            groups[total] = []
+            order.append(total)
+        groups[total].append(aid)
+    batches = []
+    for i, total in enumerate(order):
+        aids = groups[total]
+        batches.append({
+            "kind": "scheduled" if i == 0 else "ondemand",
+            "angle_ids": aids,
+            # If a shared v1 receipts opener already went out, don't re-open per
+            # batch; otherwise let each batch open its own thread.
+            "receipts_opener_sent": opener_already,
+            "receipts_sent": [a for a in aids if a in receipts_sent],
+        })
+    return {
+        "date_ct": date_ct,
+        "picks_sent_at": raw.get("picks_sent_at"),
+        "status_note_sent": bool(raw.get("status_note_sent")),
+        "batches": batches,
+    }
 
 
 def _save_state(memory, state: dict) -> None:

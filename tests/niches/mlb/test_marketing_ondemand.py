@@ -49,7 +49,9 @@ def test_on_demand_picks_only_upcoming_games(tmp_path):
         # All marketing-flagged so the marketing-only channel accepts them.
         assert all(s["marketing"] for s in specs)
         state = mem.system.get_system_state(STATE_KEY)
-        assert len(state["selected"]) == 2
+        assert len(state["batches"]) == 1
+        b = state["batches"][0]
+        assert b["kind"] == "ondemand" and len(b["angle_ids"]) == 2
     finally:
         mem.close()
 

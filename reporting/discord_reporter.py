@@ -189,7 +189,8 @@ class _WebhookClient:
 
     def __init__(self, url: str, max_queue: int = 50, rate_limit: int = 30,
                  window_seconds: float = 60.0, autostart: bool = True,
-                 block_timeout: float = 10.0) -> None:
+                 block_timeout: float = 10.0, min_send_interval: float = 0.0,
+                 max_retries_429: int = 4, max_retry_sleep: float = 5.0) -> None:
         self.url = url
         # Total soft capacity across all priorities (per-priority caps also
         # apply). Saturation triggers priority-aware shedding.
@@ -197,6 +198,17 @@ class _WebhookClient:
         self.rate_limit = rate_limit
         self.window_seconds = window_seconds
         self.block_timeout = block_timeout
+        # Minimum spacing between consecutive sends. Discord's per-webhook
+        # SHORT-TERM burst bucket is tighter than our 30/60s window, so firing a
+        # whole marketing thread back-to-back gets some messages 429'd; a small
+        # gap keeps every message under that bucket. Default 0 (off) so tests
+        # that drain synchronously are unaffected; production sets it.
+        self.min_send_interval = min_send_interval
+        # On a 429 (Discord and our limiter disagreeing), honor Discord's
+        # retry_after and re-send rather than dropping the payload — a marketing
+        # message must not silently vanish under a burst.
+        self.max_retries_429 = max_retries_429
+        self.max_retry_sleep = max_retry_sleep
         self.queues: dict[MessagePriority, deque] = {
             p: deque() for p in MessagePriority}
         self._sent_at: list[float] = []             # monotonic send times
@@ -283,13 +295,26 @@ class _WebhookClient:
 
     def _seconds_until_slot(self) -> float:
         """0.0 when a rate slot is free, else seconds until one frees up.
-        Caller must hold the condition lock."""
+        Caller must hold the condition lock. This is the sliding-window ceiling
+        only; the min-send-gap pacing lives in the real-time drain loop so the
+        deterministic ``drain_pending`` flush (tests) still empties the queue."""
         now = time.monotonic()
         self._sent_at = [t for t in self._sent_at
                          if now - t < self.window_seconds]
         if len(self._sent_at) < self.rate_limit:
             return 0.0
         return self._sent_at[0] + self.window_seconds - now
+
+    def _gap_wait_locked(self) -> float:
+        """Seconds until the minimum inter-send gap elapses since the last send,
+        so we never machine-gun the webhook into Discord's short-term burst
+        limit. 0.0 when pacing is off or enough time has passed. Caller holds the
+        lock. Applied by the daemon drain loop only (not the deterministic
+        flush)."""
+        if self.min_send_interval <= 0 or not self._sent_at:
+            return 0.0
+        return max(0.0, self._sent_at[-1] + self.min_send_interval
+                   - time.monotonic())
 
     def _next_payload_locked(self):
         """Pop the highest-priority queued payload, or None. Caller holds lock."""
@@ -327,7 +352,7 @@ class _WebhookClient:
                     self._cv.wait(timeout=1.0)
                 if self.stop_event.is_set() and self._total_locked() == 0:
                     return
-                delay = self._seconds_until_slot()
+                delay = max(self._seconds_until_slot(), self._gap_wait_locked())
                 payload = None if delay > 0 else self._next_payload_locked()
                 if payload is not None:
                     self._cv.notify()
@@ -341,15 +366,42 @@ class _WebhookClient:
             self._post(payload)
 
     def _post(self, payload: dict) -> None:
-        try:
-            resp = requests.post(self.url, json=payload, timeout=10)
-            if resp.status_code == 429:
-                log.warning("discord: 429 from webhook — our limiter and "
-                            "Discord's disagree; backing off via window")
-        except Exception as exc:  # noqa: BLE001 — reporting must never break trading
-            log.warning("discord: send failed: %s", exc)
+        # Send, and on a 429 honor Discord's retry_after and try again (bounded)
+        # rather than dropping the payload — the burst that trips Discord's
+        # short-term bucket must never silently eat a marketing-thread message.
+        for attempt in range(self.max_retries_429 + 1):
+            try:
+                resp = requests.post(self.url, json=payload, timeout=10)
+            except Exception as exc:  # noqa: BLE001 — reporting must never break trading
+                log.warning("discord: send failed: %s", exc)
+                break
+            if resp.status_code != 429:
+                break
+            if attempt >= self.max_retries_429:
+                log.warning("discord: 429 after %d retries — message dropped",
+                            attempt)
+                break
+            wait = min(self._retry_after_seconds(resp), self.max_retry_sleep)
+            log.warning("discord: 429 from webhook — retrying in %.2fs "
+                        "(attempt %d)", wait, attempt + 1)
+            time.sleep(wait)
         with self._cv:
             self._sent_at.append(time.monotonic())
+
+    @staticmethod
+    def _retry_after_seconds(resp) -> float:
+        """Seconds to wait after a 429, from Discord's JSON ``retry_after`` (its
+        preferred signal), falling back to the ``Retry-After`` header, then 1s."""
+        try:
+            ra = (resp.json() or {}).get("retry_after")
+            if ra is not None:
+                return max(0.0, float(ra))
+        except Exception:  # noqa: BLE001 — malformed body → fall back to header
+            pass
+        try:
+            return max(0.0, float(resp.headers.get("Retry-After", 1.0)))
+        except (TypeError, ValueError):
+            return 1.0
 
 
 class DiscordReporter:
@@ -400,6 +452,11 @@ class DiscordReporter:
         self.niche_webhooks: dict = dict(
             cfg_get(config, "discord_niche_webhooks", {}) or {})
         self.queue_max = cfg_get(config, "discord_queue_max_size", 50)
+        # Space consecutive webhook sends so a full marketing thread (opener +
+        # a dozen replies fired in one scan) never trips Discord's short-term
+        # burst bucket and drops messages. ~0.6s keeps us comfortably under it.
+        self.min_send_interval = cfg_get(config,
+                                         "discord_min_send_interval_seconds", 0.6)
         # Niches whose channel is marketing-only (nothing but marketing packs may
         # post there) and whether system messages may fall back to a niche
         # channel when no system webhook is set (off → they drop instead).
@@ -460,8 +517,9 @@ class DiscordReporter:
         with self._clients_lock:
             client = self._clients.get(url)
             if client is None:
-                client = _WebhookClient(url, max_queue=self.queue_max,
-                                        autostart=self._autostart)
+                client = _WebhookClient(
+                    url, max_queue=self.queue_max, autostart=self._autostart,
+                    min_send_interval=self.min_send_interval)
                 self._clients[url] = client
             return client
 
