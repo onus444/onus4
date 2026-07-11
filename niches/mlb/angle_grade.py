@@ -39,7 +39,7 @@ def grade_angle(evidence: dict | None, track_entry: dict | None) -> str:
     """The angle's grade from its (post-shrink) pricing stamp and its side's
     settled record. Never raises; a bare, unpriced angle grades ``solid``."""
     ev = evidence or {}
-    if _proven_negative(track_entry):
+    if proven_negative(track_entry):
         return GRADE_PASS
     edge = ev.get("edge_vs_market")
     if ev.get("market_prob") is not None and edge is not None and edge < 0.0:
@@ -60,7 +60,11 @@ def stamp_grades(cards: list, track: dict | None) -> None:
                                     track.get(key))
 
 
-def _proven_negative(track_entry: dict | None) -> bool:
+def proven_negative(track_entry: dict | None) -> bool:
+    """Whether a side's settled record is provably working against it — a
+    money-losing ROI or negative closing-line value at real sample. The single
+    'stop selling this side' rule, shared by the sportsbook grade AND the pick'em
+    grade (a known-bad side is bad on any app, regardless of today's price)."""
     if not track_entry:
         return False
     roi, bets = track_entry.get("roi"), int(track_entry.get("bets") or 0)

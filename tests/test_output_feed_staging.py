@@ -181,7 +181,10 @@ def test_honest_odds_fields_round_trip_through_the_feed():
                 "ev_pct_offered": 0.13,
                 "simple_call": "Logan Webb under 5.5 strikeouts — we make it "
                                "68% (fair -213); books say -150 → value on "
-                               "our side"}
+                               "our side",
+                "pickem_tier": "top",
+                "pickem_call": "Logan Webb under 5.5 strikeouts — 68% to hit "
+                               "· top pick"}
         mem.output_feed.append(angle_row(
             card, {"home_team": "LAD", "away_team": "SF",
                    "game_datetime": "2026-07-08T23:07:00Z"},
@@ -194,5 +197,8 @@ def test_honest_odds_fields_round_trip_through_the_feed():
         assert view["book_american"] == -150
         assert view["ev_pct_offered"] == 0.13
         assert "value on our side" in view["simple_call"]
+        # Pick'em-lens fields (migration 41) round-trip too.
+        assert view["pickem_tier"] == "top"
+        assert "68% to hit" in view["pickem_call"]
     finally:
         mem.close()

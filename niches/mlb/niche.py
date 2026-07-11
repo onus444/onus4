@@ -435,6 +435,11 @@ class MLBNiche(Niche):
         # only; unpriced cards keep the current rendering).
         from niches.mlb.odds_display import stamp_display
         stamp_display(cards)
+        # The pick'em lens (Chalkboard / PrizePicks / Underdog): grade each angle
+        # as a fixed-multiplier LEG by how likely our side is to hit — the same
+        # honest probability, judged for a pick'em app instead of a book price.
+        from niches.mlb.pickem_grade import stamp_pickem
+        stamp_pickem(cards, ctx.get("mlb_side_track"))
         starters = tuple(n for n in (book.away_starter.name,
                                      book.home_starter.name) if n)
         return classify_build(

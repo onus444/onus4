@@ -1261,6 +1261,24 @@ def _mem_040_output_feed_honest_odds(conn: sqlite3.Connection) -> None:
                 f"ALTER TABLE output_feed_angles ADD COLUMN {col} {decl}")
 
 
+@MEMORY.register(41, "output_feed_pickem_lens")
+def _mem_041_output_feed_pickem_lens(conn: sqlite3.Connection) -> None:
+    """Pick'em-lens columns on a published angle — the probability view for
+    fixed-multiplier apps (Chalkboard / PrizePicks / Underdog).
+
+    ``pickem_tier`` (``top`` / ``good`` / ``thin`` / ``skip``) grades the leg by
+    how likely our called side is to hit — the calibrated probability judged for
+    a pick'em app, where the sportsbook price is irrelevant. ``pickem_call`` is
+    the plain 'X% to hit · top pick' one-liner the site leads with. Additive +
+    PRAGMA-guarded; old rows read None (the site falls back to its odds view)."""
+    existing = {row[1] for row in
+                conn.execute("PRAGMA table_info(output_feed_angles)").fetchall()}
+    for col in ("pickem_tier", "pickem_call"):
+        if col not in existing:
+            conn.execute(
+                f"ALTER TABLE output_feed_angles ADD COLUMN {col} TEXT")
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

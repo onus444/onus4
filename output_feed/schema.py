@@ -96,6 +96,12 @@ def angle_row(card: dict, game: dict | None = None, *,
         "book_american": card.get("book_american"),
         "ev_pct_offered": card.get("ev_pct_offered"),
         "simple_call": card.get("simple_call"),
+        # The pick'em lens (fixed-multiplier apps): the leg's tier by how likely
+        # our side is to hit, and the plain 'X% to hit' call. The site's default
+        # (Chalkboard-style) view ranks by these; the sportsbook view ranks by
+        # the odds fields above. Both read the SAME calibrated_prob.
+        "pickem_tier": card.get("pickem_tier"),
+        "pickem_call": card.get("pickem_call"),
         "reasons_json": json.dumps(reasons) if reasons else None,
         "thesis_ledger_id": thesis_ledger_id,
         "validation_gated": 1,
