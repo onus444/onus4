@@ -160,6 +160,24 @@ def test_heads_up_note_when_no_spread_yet_then_batch_fires():
         mem.close()
 
 
+def test_solid_and_prime_market_but_pass_never_does():
+    # Default (prime_only off): prime + solid angles across 2 games post; a pass
+    # is dropped. Receipts/hook/threads are unchanged — only the gate widened.
+    mem = MarketMemory(":memory:")
+    try:
+        for pk, player, grade in ((10, "Prime", "prime"), (11, "Solid", "solid"),
+                                  (12, "Nope", "pass")):
+            mem.output_feed.append(angle_row(
+                _card(pk, player, grade=grade), _game(pk), date_ct=_DATE,
+                published_at="2026-07-08T16:00:00Z", stage="final"))
+        due_marketing(mem, _Cfg(), _NOW)
+        b = mem.system.get_system_state(STATE_KEY)["batches"][0]
+        players = {mem.output_feed.get_angle(a)["player"] for a in b["angle_ids"]}
+        assert players == {"Prime", "Solid"}        # both graded, the pass dropped
+    finally:
+        mem.close()
+
+
 def test_disabled_is_a_silent_noop():
     mem = MarketMemory(":memory:")
     try:

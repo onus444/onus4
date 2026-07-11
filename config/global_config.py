@@ -363,11 +363,12 @@ class GlobalConfig:
         self.mlb_marketing_per_game_cap = 4      # spread across games, not one
         self.mlb_marketing_per_type_cap = 4      # spread across bet TYPES, not 12 HRs
         self.mlb_marketing_min_confidence = 0.55  # only market ones we're sure of
-        # Market ONLY prime-graded angles (honest, post-shrink +EV on a side whose
-        # settled record isn't against it) — the cream of the crop. When no angle
-        # is prime yet, the channel stays quiet (or posts the 'oven warming' note)
-        # rather than featuring a lesser lean.
-        self.mlb_marketing_prime_only = True
+        # Market both PRIME and SOLID angles (everything but a ``pass`` — a
+        # proven-negative / -EV side). Prime (honest, post-shrink +EV on a side
+        # whose record isn't against it) still leads the thread; solid real leans
+        # ride along so the channel isn't bare on thin days. Flip to True to show
+        # ONLY the cream (prime) and let the channel go quiet otherwise.
+        self.mlb_marketing_prime_only = False
         # Receipts post as ONE ordered batch once every posted pick has settled;
         # this CT hour is the fallback so a postponed game can't hold them forever.
         self.mlb_marketing_receipts_cutoff_hour = 23

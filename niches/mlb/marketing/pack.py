@@ -139,7 +139,7 @@ def _rank(candidates: list, memory, config) -> list:
         per_type_cap=int(cfg_get(config, "mlb_marketing_per_type_cap", 4)),
         min_confidence=float(cfg_get(config, "mlb_marketing_min_confidence",
                                      DEFAULT_MIN_CONFIDENCE)),
-        prime_only=bool(cfg_get(config, "mlb_marketing_prime_only", True)))
+        prime_only=bool(cfg_get(config, "mlb_marketing_prime_only", False)))
 
 
 def _is_upcoming(angle: dict, now: float) -> bool:
