@@ -13,6 +13,10 @@ no thesis generation. Pure functions over plain dicts; never raises.
 
 from __future__ import annotations
 
+# The generic outcome semantics live in the sport-agnostic core; re-exported
+# here so every existing import path keeps working.
+from props_core.outcomes import event_occurred, thesis_won  # noqa: F401
+
 # Batting prop type -> the box-score batting keys that sum to the settled stat.
 _BATTING_KEYS = {
     "player_home_run": ("homeRuns",),
@@ -49,38 +53,6 @@ def actual_value(market_type: str, stats: dict) -> float | None:
             total += v
             seen = True
     return total if seen else None
-
-
-def thesis_won(side: str, line, threshold_mode: str,
-               actual: float | None) -> bool | None:
-    """Whether the thesis's lean was right. The YES 'event' is the over /
-    at-least happening; a BACK (side=YES) thesis wins when it does, a FADE
-    (side=NO) wins when it doesn't. None when the actual or line is missing."""
-    if actual is None or line is None:
-        return None
-    try:
-        line = float(line)
-    except (TypeError, ValueError):
-        return None
-    if (threshold_mode or "over") == "at_least":
-        event = actual >= line
-    else:
-        event = actual > line
-    return event if str(side).upper() == "YES" else (not event)
-
-
-def event_occurred(row: dict) -> int | None:
-    """For an ALREADY-settled ledger row, recover whether the prop EVENT happened
-    (the over / at-least came in) from the stored win/loss and side — the inverse
-    of ``thesis_won``. A YES lean's win means the event happened; a NO lean's win
-    means it didn't. ``1`` / ``0`` / ``None`` (unsettled). The single rule the
-    calibration and baseline learners both read, so 'did it happen' is defined
-    once."""
-    outcome = row.get("outcome")
-    if outcome is None:
-        return None
-    return int(outcome) if str(row.get("side")).upper() == "YES" \
-        else 1 - int(outcome)
 
 
 def settle_thesis(thesis_row: dict, stats: dict) -> tuple[bool | None, float | None]:
