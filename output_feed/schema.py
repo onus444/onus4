@@ -47,7 +47,8 @@ def angle_row(card: dict, game: dict | None = None, *,
               published_at: str | None = None,
               stage: str = "final",
               pending: list | None = None,
-              caveat: str | None = None) -> dict:
+              caveat: str | None = None,
+              sport: str = "mlb") -> dict:
     """The durable v1 row for one gate-passed angle card (the shape
     ``OutputFeedRepo.append`` persists). ``game`` is the slate game dict the
     angle belongs to (teams + first pitch); identity fields degrade to None
@@ -62,6 +63,9 @@ def angle_row(card: dict, game: dict | None = None, *,
     pend = [str(p) for p in (pending or []) if p]
     return {
         "feed_version": FEED_VERSION,
+        # Which sport's engine published this row — the multi-sport seam the
+        # consumer filters on (?sport=). Every pre-existing row is 'mlb'.
+        "sport": str(sport or "mlb"),
         "game_pk": card.get("game_pk"),
         "date_ct": date_ct,
         "home_team": game.get("home_team"),
@@ -115,13 +119,15 @@ def angle_row(card: dict, game: dict | None = None, *,
 def result_row(receipt: dict, *, angle_id: int,
                thesis_ledger_id: int | None = None,
                settled_at: str | None = None,
-               published_at: str | None = None) -> dict:
+               published_at: str | None = None,
+               sport: str = "mlb") -> dict:
     """The durable v1 receipt row for one settled published angle (the shape
     ``OutputFeedRepo.append_result`` persists). ``receipt`` is the niche's
     accuracy receipt (projected vs actual, projection_error, cleared_by, note);
     this only maps it onto the contract columns and stamps identity."""
     receipt = receipt or {}
     return {
+        "sport": str(sport or "mlb"),
         "angle_id": int(angle_id),
         "thesis_ledger_id": thesis_ledger_id,
         "game_pk": receipt.get("game_pk"),

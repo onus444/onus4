@@ -72,10 +72,12 @@ def create_app(memory_db_path: str, api_key: Optional[str] = None):
     guarded = [Depends(require_key)]
 
     @app.get("/feed", dependencies=guarded)
-    def feed() -> dict:
-        """The full current feed document (free + paid surfaces; the consumer
-        gates the paid ``angles`` by entitlement)."""
-        return store.snapshot()
+    def feed(sport: str = "mlb") -> dict:
+        """The full current feed document for one sport (free + paid surfaces;
+        the consumer gates the paid ``angles`` by entitlement). ``?sport=``
+        selects the sport; the default is MLB, so the pre-multi-sport consumer
+        call is unchanged."""
+        return store.snapshot(sport=str(sport or "mlb").lower())
 
     @app.get("/games/{game_pk}/angles", dependencies=guarded)
     def game_angles(game_pk: int) -> dict:

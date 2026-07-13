@@ -23,29 +23,38 @@ from output_feed.schema import (DISCLAIMER, FEED_VERSION, angle_view,
 
 def build_feed(memory, board: dict | None = None,
                scan_interval_seconds: float | None = None,
-               now_fn=time.time) -> dict:
-    """The current feed document (contract v1). Every block degrades to empty
-    rather than raising — a partially-warm engine still produces a valid feed."""
-    board = board if board is not None else _stored_board(memory)
+               now_fn=time.time, sport: str = "mlb") -> dict:
+    """The current feed document (contract v1) for ONE sport. Every block
+    degrades to empty rather than raising — a partially-warm engine still
+    produces a valid feed.
+
+    ``sport`` selects which niche's stores the document is assembled from, by
+    the shared naming convention every sport follows: the board under
+    ``{sport}_live_board``, throughput under ``{sport}_angle_metrics``, the
+    graded ledger at ``memory.{sport}_thesis``, and the durable angle/receipt
+    rows tagged ``sport``. The default ('mlb') produces exactly the document v1
+    consumers have always read, plus the additive ``sport`` field."""
+    board = board if board is not None else _stored_board(memory, sport)
     date_ct = _today_ct()
     # Assemble the two shipped arrays FIRST, then derive the throughput game/angle
     # counters from exactly these — so throughput can never contradict the game
     # list in the same document (the counters are consistent by construction).
     games = [_free_game_view(g, memory)
              for g in (board or {}).get("games") or []]
-    angles = _published_angles(memory, date_ct)
+    angles = _published_angles(memory, date_ct, sport)
     return {
         "feed_version": FEED_VERSION,
+        "sport": sport,
         "generated_at": now_fn(),
         "date_ct": date_ct,
         "disclaimer": DISCLAIMER,
         "scan": _scan_block(board, scan_interval_seconds),
-        "throughput": _throughput(memory, games, angles),
+        "throughput": _throughput(memory, games, angles, sport),
         "games": games,
         "angles": angles,
-        "results": _recent_results(memory),
-        "track_record": _track_record(memory),
-        "bet_type_predictability": _predictability(memory),
+        "results": _recent_results(memory, sport=sport),
+        "track_record": _track_record(memory, sport),
+        "bet_type_predictability": _predictability(memory, sport),
     }
 
 
@@ -55,9 +64,9 @@ def _today_ct() -> str:
     return to_central(now_utc()).date().isoformat()
 
 
-def _stored_board(memory) -> dict:
+def _stored_board(memory, sport: str = "mlb") -> dict:
     try:
-        raw = memory.system.get_system_state("mlb_live_board") or {}
+        raw = memory.system.get_system_state(f"{sport}_live_board") or {}
     except Exception:  # noqa: BLE001
         return {}
     return raw if isinstance(raw, dict) else {}
@@ -71,14 +80,15 @@ def _scan_block(board: dict | None, scan_interval_seconds) -> dict:
     }
 
 
-def _throughput(memory, games: list, angles: list) -> dict:
+def _throughput(memory, games: list, angles: list,
+                sport: str = "mlb") -> dict:
     """The free-tier angle-throughput summary. The game/angle counters are
     derived HERE from the same ``games``/``angles`` shipped in this document, so
     they can never contradict the game list. The scan-only fields (gate
     suppressions, thin-enrichment rate, cached count) are carried over from the
     per-scan snapshot the niche published. Empty when neither is available."""
     try:
-        raw = memory.system.get_system_state("mlb_angle_metrics") or {}
+        raw = memory.system.get_system_state(f"{sport}_angle_metrics") or {}
     except Exception:  # noqa: BLE001
         raw = {}
     stored = raw if isinstance(raw, dict) else {}
@@ -206,7 +216,7 @@ def _has_results(memory, game_pk) -> bool:
         return False
 
 
-def _recent_results(memory, limit: int = 150) -> list[dict]:
+def _recent_results(memory, limit: int = 150, sport: str = "mlb") -> list[dict]:
     """The rolling receipts block: the most recently settled published angles,
     graded for accuracy (projected vs actual + the plain-language note). Free
     tier by design — the receipts ARE the trust mechanism."""
@@ -214,25 +224,27 @@ def _recent_results(memory, limit: int = 150) -> list[dict]:
     if repo is None:
         return []
     try:
-        return [result_view(r) for r in repo.recent_results(limit=limit)]
+        return [result_view(r)
+                for r in repo.recent_results(limit=limit, sport=sport)]
     except Exception:  # noqa: BLE001 — an empty block beats a broken feed
         return []
 
 
-def _published_angles(memory, date_ct: str) -> list[dict]:
+def _published_angles(memory, date_ct: str, sport: str = "mlb") -> list[dict]:
     repo = getattr(memory, "output_feed", None) if memory else None
     if repo is None:
         return []
     try:
-        return [angle_view(r) for r in repo.angles_for_date(date_ct)]
+        return [angle_view(r) for r in repo.angles_for_date(date_ct, sport)]
     except Exception:  # noqa: BLE001 — an empty block beats a broken feed
         return []
 
 
-def _track_record(memory) -> dict:
+def _track_record(memory, sport: str = "mlb") -> dict:
     """The per-bet-type track record since inception (§ trust hook): win-rates,
-    realized ROI, calibration, and the gate's honest suppression counts."""
-    repo = getattr(memory, "mlb_thesis", None) if memory else None
+    realized ROI, calibration, and the gate's honest suppression counts. Reads
+    the sport's OWN graded ledger (``memory.{sport}_thesis``)."""
+    repo = getattr(memory, f"{sport}_thesis", None) if memory else None
     if repo is None:
         return {"winrates": [], "roi": [], "calibration": [],
                 "projection_accuracy": [], "clv": [], "by_confidence": [],
@@ -255,12 +267,19 @@ def _track_record(memory) -> dict:
     return out
 
 
-def _predictability(memory) -> list[dict]:
+def _predictability(memory, sport: str = "mlb") -> list[dict]:
     """The bet-type predictability ranking (structural priors, empirically
-    tilted once types have a settled record) — what the product leads with."""
+    tilted once types have a settled record) — what the product leads with.
+    The structural priors are per-sport; a sport that hasn't registered its
+    profile yet gets an empty ranking rather than another sport's types."""
     try:
         from bet_priority import rank_bet_types, score_bet_types
-        repo = getattr(memory, "mlb_thesis", None) if memory else None
+        if sport != "mlb":
+            # Per-sport structural priors land with each sport's niche
+            # (basketball's arrive in its labels/priors module). Until then the
+            # honest ranking for an unknown sport is empty, never MLB's.
+            return []
+        repo = getattr(memory, f"{sport}_thesis", None) if memory else None
         if repo is None:
             return rank_bet_types()
         return rank_bet_types(score_bet_types(

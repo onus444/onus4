@@ -27,6 +27,7 @@ COLUMNS = (
     "stage", "pending_json", "caveat",
     "grade", "calibrated_prob", "fair_american", "book_american",
     "ev_pct_offered", "simple_call", "pickem_tier", "pickem_call",
+    "sport",
 )
 
 # The subset an in-place maturation (preliminary → final) is allowed to refresh:
@@ -49,6 +50,7 @@ RESULT_COLUMNS = (
     "market_type", "side", "line", "line_label", "projected", "projected_stat",
     "actual", "call_hit", "event_hit", "projection_error", "cleared_by",
     "note", "model_prob", "confidence", "settled_at", "published_at",
+    "sport",
 )
 
 
@@ -135,13 +137,21 @@ class OutputFeedRepo:
              str(player), str(market_type)))
         return dict(rows[0]) if rows else None
 
-    def angles_for_date(self, date_ct: str) -> list[dict]:
-        """Every published angle for one CT date, publication order. Pure read."""
+    def angles_for_date(self, date_ct: str, sport: str | None = None
+                        ) -> list[dict]:
+        """Every published angle for one CT date, publication order. ``sport``
+        scopes the read to one sport's rows (the multi-sport feed seam); None —
+        the pre-multi-sport call shape — returns every sport's. Pure read."""
         if not date_ct:
             return []
-        rows = self._db.query(
-            "SELECT * FROM output_feed_angles WHERE date_ct=? ORDER BY angle_id",
-            (str(date_ct),))
+        if sport:
+            rows = self._db.query(
+                "SELECT * FROM output_feed_angles WHERE date_ct=? AND sport=? "
+                "ORDER BY angle_id", (str(date_ct), str(sport)))
+        else:
+            rows = self._db.query(
+                "SELECT * FROM output_feed_angles WHERE date_ct=? "
+                "ORDER BY angle_id", (str(date_ct),))
         return [dict(r) for r in rows]
 
     def get_angle(self, angle_id: int) -> Optional[dict]:
@@ -208,12 +218,20 @@ class OutputFeedRepo:
             tuple(ids))
         return [dict(r) for r in rows]
 
-    def recent_results(self, limit: int = 150) -> list[dict]:
+    def recent_results(self, limit: int = 150, sport: str | None = None
+                       ) -> list[dict]:
         """Most recently settled receipts, newest first — the feed's rolling
-        'receipts' block. Pure read."""
-        rows = self._db.query(
-            "SELECT * FROM output_feed_results ORDER BY result_id DESC LIMIT ?",
-            (int(max(1, limit)),))
+        'receipts' block. ``sport`` scopes to one sport; None returns all.
+        Pure read."""
+        if sport:
+            rows = self._db.query(
+                "SELECT * FROM output_feed_results WHERE sport=? "
+                "ORDER BY result_id DESC LIMIT ?",
+                (str(sport), int(max(1, limit))))
+        else:
+            rows = self._db.query(
+                "SELECT * FROM output_feed_results "
+                "ORDER BY result_id DESC LIMIT ?", (int(max(1, limit)),))
         return [dict(r) for r in rows]
 
     def result_count(self) -> int:

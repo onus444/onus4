@@ -16,7 +16,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 
-from output_feed.publisher import FEED_STATE_KEY
+from output_feed.publisher import feed_state_key
 from output_feed.schema import FEED_VERSION, angle_view, result_view
 
 
@@ -38,14 +38,16 @@ class FeedReadStore:
         finally:
             conn.close()
 
-    def snapshot(self) -> dict:
-        """The latest published ``output_feed_v1`` document, or an empty-but-valid
-        v1 doc when the engine hasn't published one yet (fresh DB / first scan)."""
+    def snapshot(self, sport: str = "mlb") -> dict:
+        """The latest published feed document for one sport (MLB reads the
+        frozen ``output_feed_v1`` key), or an empty-but-valid v1 doc when the
+        engine hasn't published one yet (fresh DB / first scan / a sport not
+        enabled)."""
         try:
             with self._ro() as conn:
                 row = conn.execute(
                     "SELECT value_json FROM system_state WHERE key=?",
-                    (FEED_STATE_KEY,)).fetchone()
+                    (feed_state_key(sport),)).fetchone()
         except sqlite3.Error:
             row = None
         if row and row["value_json"]:
@@ -53,8 +55,9 @@ class FeedReadStore:
                 return json.loads(row["value_json"])
             except (json.JSONDecodeError, TypeError, ValueError):
                 pass
-        return {"feed_version": FEED_VERSION, "games": [], "angles": [],
-                "track_record": {}, "bet_type_predictability": []}
+        return {"feed_version": FEED_VERSION, "sport": sport, "games": [],
+                "angles": [], "track_record": {},
+                "bet_type_predictability": []}
 
     def angles_for_game(self, game_pk) -> list[dict]:
         """Every published angle for one game (the token-unlock unit), as

@@ -1279,6 +1279,25 @@ def _mem_041_output_feed_pickem_lens(conn: sqlite3.Connection) -> None:
                 f"ALTER TABLE output_feed_angles ADD COLUMN {col} TEXT")
 
 
+@MEMORY.register(42, "output_feed_sport_column")
+def _mem_042_output_feed_sport(conn: sqlite3.Connection) -> None:
+    """``sport`` on every published angle and receipt — the multi-sport seam.
+
+    The feed contract was implicitly MLB; the basketball (WNBA-first) expansion
+    tags each row with its sport so one consumer site can filter per sport
+    (``?sport=``) and the two ledgers can never blur. Additive + PRAGMA-guarded;
+    every existing row backfills to ``'mlb'``, so the v1 consumer's view of the
+    current feed is byte-for-byte unchanged."""
+    for table in ("output_feed_angles", "output_feed_results"):
+        existing = {row[1] for row in
+                    conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if "sport" not in existing:
+            conn.execute(f"ALTER TABLE {table} "
+                         f"ADD COLUMN sport TEXT NOT NULL DEFAULT 'mlb'")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_output_feed_angles_sport "
+                 "ON output_feed_angles (sport, date_ct)")
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================
