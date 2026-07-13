@@ -1,0 +1,359 @@
+"""Basketball angles from a game's substrate — the thesis builder.
+
+Single responsibility: for one game, walk both rosters, project every rotation
+player's five stats (points / rebounds / assists / threes / PRA), price each
+against the player's OWN line — the market's when quoted, their season median
+otherwise — and frame the strong leans as typed angle objects the shared
+pipeline (staking → shrink → grades → feed) consumes exactly like MLB's.
+
+Selection mirrors MLB's ``_select_leans``: every covered player's strongest
+lean survives (the card covers the cast), plus any extra lean that clears the
+conviction bar. A player ruled OUT gets no angle, ever.
+
+Owns no pricing math (models.py), no data fetching (the ctx carries what the
+niche already assembled), no staging (staging.py) and no publishing.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+
+from engine.confidence import compute_confidence
+from niches.basketball import models
+from niches.basketball.labels import STATS, BasketballLabels
+from niches.basketball.minutes import (per_minute_rate, project_minutes,
+                                       stat_stddev)
+from niches.basketball.pace_defense import opponent_factor
+from niches.basketball.usage_shift import usage_factor, vacated_stat_pg
+from props_core.lines import prop_line_label
+from props_core.verdicts import market_verdict, recommendation_tier
+
+log = logging.getLogger(__name__)
+
+# A rotation player worth an angle projects at least this many minutes.
+_MIN_PROJ_MINUTES = 12.0
+# |model - 0.5| that makes a lean 'convincing' on a market-median line.
+_MIN_EDGE = 0.06
+# Season-median fallback lines snap to the half-point below the average
+# (an 16.9 ppg player's fallback line is 16.5 — the book convention).
+_PRA_STATS = ("points", "rebounds", "assists")
+
+
+@dataclass
+class BasketballAngle:
+    """One data-backed lean, shaped for the shared props pipeline (staking
+    reads the attributes; ``to_dict`` emits the feed card)."""
+    game_pk: int | None
+    player: str
+    player_id: int | None
+    player_team: str | None
+    market_type: str
+    line: float
+    threshold_mode: str
+    side: str                    # YES (over) / NO (under)
+    headline: str
+    model_prob: float            # P(over) — the EVENT probability
+    baseline: float
+    conviction: float
+    confidence: float
+    convincing: bool = False
+    availability: str = "active"   # 'active' | 'questionable'
+    reasons: list = field(default_factory=list)
+    evidence: dict = field(default_factory=dict)
+    features: dict = field(default_factory=dict)
+
+    def to_dict(self, labels: BasketballLabels) -> dict:
+        d = {
+            "game_pk": self.game_pk,
+            "player": self.player,
+            "player_id": self.player_id,
+            "player_team": self.player_team,
+            "market_type": self.market_type,
+            "line": self.line,
+            "threshold_mode": self.threshold_mode,
+            "side": self.side,
+            "headline": self.headline,
+            "model_prob": self.model_prob,
+            "baseline": self.baseline,
+            "conviction": self.conviction,
+            "confidence": self.confidence,
+            "confidence_pct": round(self.confidence * 100),
+            "availability": self.availability,
+            "reasons": list(self.reasons),
+            "evidence": dict(self.evidence),
+            "features": dict(self.features),
+            "label": labels.bet_type_label(self.market_type),
+            "line_label": prop_line_label(self.line, self.threshold_mode,
+                                          labels.stat_noun(self.market_type)),
+        }
+        ev = self.evidence or {}
+        value = ev.get(f"expected_{labels.stat_of(self.market_type)}")
+        stat = labels.stat_noun(self.market_type)
+        d["expected_value"] = value
+        d["expected_stat"] = stat
+        d["expected_display"] = (f"{value:.1f} {stat}"
+                                 if value is not None else None)
+        d["strength"] = recommendation_tier(self.convincing, ev)
+        d["market_verdict"] = market_verdict(ev)
+        for key in ("market_prob", "edge_vs_market", "ev_pct",
+                    "kelly_fraction", "stake_units", "bet_recommended",
+                    "market_line", "calibrated_prob", "shrink_weight",
+                    "offered_dec", "ev_pct_offered"):
+            d[key] = ev.get(key)
+        return d
+
+
+def build_game_angles(game: dict, ctx: dict) -> list[BasketballAngle]:
+    """Every selected lean for one slate game. ``ctx`` is the per-scan bundle
+    the niche assembled: ``data`` (BasketballData), ``labels``, ``env`` (team
+    env dict), ``consensus`` (a ``for_player(name, market_type)`` lookup or
+    None), ``injuries_by_team`` ({team_id: [records]}), and optional
+    ``prob_adjust_fn(market_type, p)`` (the learned calibration shift).
+    Best-effort per player — one broken log never drops the game."""
+    data, labels = ctx.get("data"), ctx.get("labels")
+    if data is None or labels is None:
+        return []
+    game_pk = _int(game.get("game_id") or game.get("game_pk"))
+    candidates: list[BasketballAngle] = []
+    for team_id, team_name, opp_id, opp_name in (
+            (game.get("home_team_id"), game.get("home_team"),
+             game.get("away_team_id"), game.get("away_team")),
+            (game.get("away_team_id"), game.get("away_team"),
+             game.get("home_team_id"), game.get("home_team"))):
+        try:
+            candidates.extend(_team_angles(
+                data, labels, ctx, game_pk, team_id, team_name, opp_id,
+                opp_name))
+        except Exception:  # noqa: BLE001 — one side ≠ lose the game
+            log.exception("basketball: angles failed for team %s", team_id)
+    return _select_leans(candidates)
+
+
+# ------------------------------------------------------------------ internals
+def _team_angles(data, labels: BasketballLabels, ctx, game_pk, team_id,
+                 team_name, opp_id, opp_name) -> list:
+    out_names, questionable = _availability(ctx, team_id)
+    roster = data.roster(team_id)
+    # The usage shift: what the ruled-out players' production vacates.
+    out_logs = [data.gamelog_rows(p.get("player_id")) for p in roster
+                if _name_key(p.get("player")) in out_names
+                and p.get("player_id")]
+    env = ctx.get("env") or {}
+    opp = opponent_factor(env, opp_id)
+    team_pts_pg = (env.get(_int(team_id)) or {}).get("pts_for_pg")
+    angles: list = []
+    for p in roster:
+        name = p.get("player")
+        if not name or _name_key(name) in out_names:
+            continue        # an OUT player never gets an angle
+        rows = data.gamelog_rows(p.get("player_id"))
+        minutes, n_games = project_minutes(rows)
+        if minutes is None or minutes < _MIN_PROJ_MINUTES:
+            continue
+        avail = ("questionable" if _name_key(name) in questionable
+                 else "active")
+        for stat in STATS:
+            a = _stat_angle(labels, ctx, game_pk, p, team_name, opp_name,
+                            stat, rows, minutes, n_games, opp,
+                            out_logs, team_pts_pg, avail)
+            if a is not None:
+                angles.append(a)
+    return angles
+
+
+def _stat_angle(labels: BasketballLabels, ctx, game_pk, player: dict,
+                team_name, opp_name, stat: str, rows, minutes, n_games,
+                opp_factor_val, out_logs, team_pts_pg, avail):
+    market_type = labels.league.market_type(stat)
+    rate = _stat_rate(rows, stat)
+    if rate is None:
+        return None
+    usage = usage_factor(vacated_stat_pg(out_logs, "pts"), team_pts_pg) \
+        if out_logs else 1.0
+    mean = models.expected_value(rate, minutes, opp_factor_val, usage)
+    line, line_source, market_rec = _resolve_line(
+        ctx.get("consensus"), player.get("player"), market_type, rows, stat,
+        mean)
+    if line is None or mean is None:
+        return None
+    sd = _stat_sd(rows, stat)
+    p_over = models.prob_over(stat, mean, line, sd=sd)
+    if p_over is None:
+        return None
+    adjust = ctx.get("prob_adjust_fn")
+    if adjust is not None:
+        try:
+            p_over = float(adjust(market_type, p_over))
+        except Exception:  # noqa: BLE001 — the shift is best-effort
+            pass
+    side = "YES" if p_over >= 0.5 else "NO"
+    edge = abs(p_over - 0.5)
+    confidence = _confidence(ctx, market_type, n_games, market_rec,
+                             opp_factor_val, usage, sd)
+    noun = labels.stat_noun(market_type)
+    call = ("over" if side == "YES" else "under")
+    evidence = {
+        f"expected_{stat}": round(mean, 3),
+        "per_minute_rate": round(rate, 4),
+        "projected_minutes": minutes,
+        "gamelog_games": n_games,
+        "opponent_factor": opp_factor_val,
+        "usage_factor": usage,
+        "stat_sd": sd,
+        "line_source": line_source,
+        "prop_target": (f"{noun} O/U {line} (YES = over); model expects "
+                        f"{mean:.1f}"),
+    }
+    reasons = [f"projects {mean:.1f} {noun} ({rate:.2f}/min × "
+               f"{minutes:.0f} projected minutes)"]
+    if opp_factor_val != 1.0 and opp_name:
+        reasons.append(f"opponent ({opp_name}) scoring environment "
+                       f"×{opp_factor_val:.2f}")
+    if usage > 1.0:
+        reasons.append(f"teammates ruled out lift usage ×{usage:.2f}")
+    if avail == "questionable":
+        reasons.append("listed questionable — confirm before tip")
+    return BasketballAngle(
+        game_pk=game_pk, player=player.get("player"),
+        player_id=player.get("player_id"), player_team=team_name,
+        market_type=market_type, line=float(line), threshold_mode="over",
+        side=side,
+        headline=f"{player.get('player')} {call} {line:g} {noun}",
+        model_prob=round(p_over, 4), baseline=0.5,
+        conviction=round(edge * confidence, 4), confidence=confidence,
+        convincing=bool(edge >= _MIN_EDGE), availability=avail,
+        reasons=reasons, evidence=evidence,
+        features={"market_type": market_type, **evidence})
+
+
+def _stat_rate(rows, stat: str):
+    if stat == "pra":
+        parts = [per_minute_rate(rows, k) for k in ("pts", "reb", "ast")]
+        if any(p is None for p in parts):
+            return None
+        return sum(parts)
+    key = {"points": "pts", "rebounds": "reb", "assists": "ast",
+           "threes": "tpm"}[stat]
+    return per_minute_rate(rows, key)
+
+
+def _stat_sd(rows, stat: str):
+    if stat == "pra":
+        # The combo's own distribution (components correlate — measuring the
+        # sum directly sidesteps the covariance).
+        vals = []
+        for r in rows or []:
+            parts = [r.get(k) for k in ("pts", "reb", "ast")]
+            if r.get("min") and all(p is not None for p in parts):
+                vals.append({"min": r["min"], "x": sum(map(float, parts))})
+        return stat_stddev([{"min": v["min"], "pts": v["x"]} for v in vals],
+                           "pts")
+    key = {"points": "pts", "rebounds": "reb", "assists": "ast",
+           "threes": "tpm"}[stat]
+    return stat_stddev(rows, key)
+
+
+def _resolve_line(consensus, player_name, market_type, rows, stat, mean):
+    """The player's OWN line: the market's quote when a book carries it (the
+    honest reference), else the season-median fallback snapped to the half-
+    point below their per-game average. ``(line, source, market_record)``."""
+    if consensus is not None and hasattr(consensus, "for_player"):
+        try:
+            rec = consensus.for_player(player_name, market_type)
+        except Exception:  # noqa: BLE001 — a lookup failure ≠ no angle
+            rec = None
+        if rec and rec.get("point") is not None:
+            return float(rec["point"]), "market", rec
+    pg = _per_game(rows, stat)
+    if pg is None:
+        return None, None, None
+    import math
+    return max(0.5, math.floor(pg) + 0.5), "season_median", None
+
+
+def _per_game(rows, stat: str):
+    key = {"points": "pts", "rebounds": "reb", "assists": "ast",
+           "threes": "tpm"}.get(stat)
+    vals: list[float] = []
+    for r in rows or []:
+        if not r.get("min") or float(r["min"]) <= 0:
+            continue
+        if stat == "pra":
+            parts = [r.get(k) for k in ("pts", "reb", "ast")]
+            if any(p is None for p in parts):
+                continue
+            vals.append(sum(map(float, parts)))
+        elif r.get(key) is not None:
+            vals.append(float(r[key]))
+    if len(vals) < 3:
+        return None
+    return sum(vals) / len(vals)
+
+
+def _confidence(ctx, market_type, n_games, market_rec, opp, usage, sd) -> float:
+    memory = ctx.get("memory")
+    brier, n = (memory.get_model_calibration(
+        ctx.get("sport", "wnba"), "basketball_props_v1", market_type)
+        if memory and hasattr(memory, "get_model_calibration") else (None, 0))
+    comps = compute_confidence(
+        required_features_present={"gamelog_rate": True,
+                                   "projected_minutes": True,
+                                   "line": True},
+        optional_features_present={
+            "market_line": market_rec is not None,
+            "sample_depth": n_games >= 8,
+            "opponent_env": opp != 1.0,
+            "usage_read": usage != 1.0,
+            "own_variance": sd is not None,
+        },
+        historical_brier=brier, settled_sample_size=n)
+    return comps.overall
+
+
+def _select_leans(candidates: list) -> list:
+    """Every player's strongest lean always survives; extra leans survive only
+    when convincing — MLB's whole-cast selection rule, unchanged."""
+    best: dict = {}
+    for a in candidates:
+        key = (a.player_id, _name_key(a.player))
+        cur = best.get(key)
+        if cur is None or a.conviction > cur.conviction:
+            best[key] = a
+    out = []
+    for a in candidates:
+        key = (a.player_id, _name_key(a.player))
+        if a is best[key] or a.convincing:
+            out.append(a)
+    out.sort(key=lambda a: a.conviction, reverse=True)
+    return out
+
+
+def _availability(ctx, team_id) -> tuple[set, set]:
+    """(ruled-OUT name keys, questionable name keys) from the team's injury
+    records. Anything clearly out (out / injured reserve / suspended) blocks
+    an angle; day-to-day/questionable rides as a caveat."""
+    out_keys: set = set()
+    q_keys: set = set()
+    for rec in (ctx.get("injuries_by_team") or {}).get(_int(team_id)) or []:
+        status = str(rec.get("status") or "").lower()
+        name = _name_key(rec.get("player"))
+        if not name:
+            continue
+        if any(w in status for w in ("out", "injured reserve", "suspend")):
+            out_keys.add(name)
+        elif any(w in status for w in ("day-to-day", "questionable",
+                                       "doubtful", "probable")):
+            q_keys.add(name)
+    return out_keys, q_keys
+
+
+def _name_key(name) -> str:
+    return " ".join(str(name or "").lower().split())
+
+
+def _int(v):
+    try:
+        return int(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None

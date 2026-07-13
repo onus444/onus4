@@ -34,6 +34,8 @@ from niches.mlb.game_book import GameBook
 from niches.mlb.known_teams import SHORT_BY_ID
 from niches.mlb.labels import prop_line_label
 from niches.mlb.player_names import normalize_player_name
+from props_core.verdicts import (market_verdict,  # noqa: F401
+                                 recommendation_tier)
 
 log = logging.getLogger(__name__)
 
@@ -179,39 +181,8 @@ _EXPECTED_METRIC: dict[str, tuple[str, str]] = {
 }
 
 
-def recommendation_tier(convincing: bool, evidence: dict) -> str:
-    """The market-aware presentation tier for an angle: ``"strong"`` or
-    ``"lean"``.
-
-    A model that isn't convincing is always a lean. A convincing model is
-    ``strong`` only when the market agrees — i.e. there is no market price to
-    check (``strong`` on model conviction alone), OR a price exists and the angle
-    cleared the +EV bar (``bet_recommended``). A convincing model the market
-    prices as ``-EV`` is demoted to a lean, so a fundamentally unprofitable lean
-    is never surfaced as a strong play. Pure — reads only the staking stamp."""
-    if not convincing:
-        return "lean"
-    ev = evidence or {}
-    if ev.get("market_prob") is None:
-        return "strong"
-    return "strong" if ev.get("bet_recommended") else "lean"
-
-
-def market_verdict(evidence: dict) -> str | None:
-    """A one-word read of how the angle prices against the market: ``"+EV"`` /
-    ``"-EV"`` / ``"fair"`` when a line exists, else None. Lets a surface explain
-    WHY a model-strong lean was shown as a lean (the market fades it)."""
-    ev = evidence or {}
-    if ev.get("market_prob") is None:
-        return None
-    edge = ev.get("edge_vs_market")
-    if edge is None:
-        return None
-    if edge > 0.0:
-        return "+EV"
-    if edge < 0.0:
-        return "-EV"
-    return "fair"
+# recommendation_tier / market_verdict moved to props_core.verdicts (pure
+# evidence readers every props sport shares); re-imported for all callers.
 
 
 def _batting_slot_label(slot) -> str | None:
