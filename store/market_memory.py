@@ -86,6 +86,10 @@ class MarketMemory:
         self.wnba_thesis = MLBThesisRepo(
             self._db, table="wnba_thesis_ledger",
             rejections_table="wnba_angle_rejections")
+        # Basketball player identity (ESPN athlete ids) — per-league table.
+        from store.repos.basketball_players import BasketballPlayerRepo
+        self.wnba_players = BasketballPlayerRepo(self._db,
+                                                 table="wnba_players")
         self.output_feed = OutputFeedRepo(self._db)
         self.api_credits = ApiCreditRepo(self._db)
         self.titled_tuesday = TitledTuesdayRepo(self._db)

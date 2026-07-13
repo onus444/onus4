@@ -1362,6 +1362,30 @@ def _mem_043_wnba_thesis_tables(conn: sqlite3.Connection) -> None:
     """)
 
 
+@MEMORY.register(44, "wnba_players_identity")
+def _mem_044_wnba_players(conn: sqlite3.Connection) -> None:
+    """WNBA player identity — the basketball sport's identity spine, keyed by
+    ESPN athlete id, with the normalized-name lookup the odds join uses.
+    Deliberately NOT the mlb_players schema (that table is batting-stat-shaped);
+    basketball keys per-game rates off live game logs, so identity is all that
+    persists. The NBA later gets its own mirror (nba_players)."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS wnba_players (
+            player_id INTEGER PRIMARY KEY,
+            name_key TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            team_id INTEGER,
+            position TEXT,
+            status TEXT,
+            updated_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_wnba_players_name
+            ON wnba_players (name_key);
+        CREATE INDEX IF NOT EXISTS idx_wnba_players_team
+            ON wnba_players (team_id);
+    """)
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

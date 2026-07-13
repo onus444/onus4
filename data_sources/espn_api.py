@@ -17,6 +17,14 @@ Query kinds (the base get() path), all optionally scoped by ``sport``/``league``
     injuries        — {kind:'injuries', team_id}            → IL / day-to-day list
     depthchart      — {kind:'depthchart', team_id}          → depth chart entries
     probable_pitcher— {kind:'probable_pitcher', game_id}    → announced starters
+    summary         — {kind:'summary', game_id}             → full game summary
+                      (box score with per-player stat lines) as ONE passthrough
+                      record; the consuming niche owns the sport's parsing
+    roster          — {kind:'roster', team_id}              → team roster
+                      passthrough (athlete ids/names/positions)
+    gamelog         — {kind:'gamelog', athlete_id}          → athlete game-by-
+                      game stat log passthrough (season rates + variance live
+                      in the consuming niche's parser)
 
 Reference endpoint list: https://github.com/pseudo-r/Public-ESPN-API
 """
@@ -35,6 +43,7 @@ log = logging.getLogger(__name__)
 
 _SITE = "https://site.api.espn.com/apis/site/v2/sports"
 _CORE = "https://sports.core.api.espn.com/v2/sports"
+_WEB = "https://site.web.api.espn.com/apis/common/v3/sports"
 
 # Per-kind cache volatility: injuries change through the day; depth charts and
 # finished schedules are stable.
@@ -43,6 +52,9 @@ _KIND_TTL = {
     "injuries": 300.0,          # 5 min — injuries update fast
     "depthchart": 3600.0,       # 1 h
     "probable_pitcher": 600.0,
+    "summary": 300.0,           # box scores move while a game is live
+    "roster": 3600.0,           # 1 h
+    "gamelog": 1800.0,          # 30 min — one new row per game day at most
 }
 
 
@@ -101,6 +113,26 @@ class ESPNSource(DataSource):
             return {"kind": kind, "game_id": gid,
                     "data": self._get_json(f"{base}/summary",
                                            params={"event": gid})}
+        if kind == "summary":
+            gid = query.get("game_id")
+            if not gid:
+                raise ValueError("espn summary query requires 'game_id'")
+            return {"kind": kind, "game_id": gid,
+                    "data": self._get_json(f"{base}/summary",
+                                           params={"event": gid})}
+        if kind == "roster":
+            tid = query.get("team_id")
+            if not tid:
+                raise ValueError("espn roster query requires 'team_id'")
+            return {"kind": kind, "team_id": tid,
+                    "data": self._get_json(f"{base}/teams/{tid}/roster")}
+        if kind == "gamelog":
+            aid = query.get("athlete_id")
+            if not aid:
+                raise ValueError("espn gamelog query requires 'athlete_id'")
+            url = f"{_WEB}/{sport}/{league}/athletes/{aid}/gamelog"
+            return {"kind": kind, "athlete_id": aid,
+                    "data": self._get_json(url)}
         raise ValueError(f"unknown espn query kind: {kind}")
 
     def normalize(self, raw: Any) -> list[dict]:
@@ -116,6 +148,14 @@ class ESPNSource(DataSource):
                 return self._normalize_depthchart(raw)
             if kind == "probable_pitcher":
                 return self._normalize_probable_pitcher(raw)
+            if kind in ("summary", "roster", "gamelog"):
+                # Deep, sport-shaped payloads: pass through as ONE record; the
+                # consuming niche owns its sport's parsing (the source stays a
+                # dumb pipe), while get() still provides cache + throttle.
+                return [{"source": "espn_api", "record_type": kind,
+                         "payload": raw.get("data") or {},
+                         **{k: raw[k] for k in ("game_id", "team_id",
+                                                "athlete_id") if k in raw}}]
         except Exception as exc:  # noqa: BLE001 — a drift in the undocumented
             # schema degrades to no records, never crashes the niche.
             log.info("espn: normalize(%s) failed (schema drift?): %s", kind, exc)
@@ -274,6 +314,49 @@ class ESPNSource(DataSource):
             log.info("espn: probable pitcher for game %s failed: %s",
                      game_id, exc)
             return []
+
+    def get_game_summary(self, game_id, sport: str = "baseball",
+                         league: str = "mlb") -> dict:
+        """One game's full summary payload (box score with per-player stat
+        lines), for any sport. {} on failure — the consuming niche's parser
+        owns the sport-specific shape."""
+        if not game_id:
+            return {}
+        try:
+            recs = self.get({"kind": "summary", "game_id": game_id,
+                             "sport": sport, "league": league})
+            return (recs[0].get("payload") or {}) if recs else {}
+        except Exception as exc:  # noqa: BLE001
+            log.info("espn: summary for game %s failed: %s", game_id, exc)
+            return {}
+
+    def get_team_roster(self, team_id, sport: str = "baseball",
+                        league: str = "mlb") -> dict:
+        """One team's roster payload (athlete ids/names/positions), any sport.
+        {} on failure."""
+        if not team_id:
+            return {}
+        try:
+            recs = self.get({"kind": "roster", "team_id": team_id,
+                             "sport": sport, "league": league})
+            return (recs[0].get("payload") or {}) if recs else {}
+        except Exception as exc:  # noqa: BLE001
+            log.info("espn: roster for team %s failed: %s", team_id, exc)
+            return {}
+
+    def get_athlete_gamelog(self, athlete_id, sport: str = "baseball",
+                            league: str = "mlb") -> dict:
+        """One athlete's game-by-game stat log payload, any sport. {} on
+        failure. Season rates and variance are the consuming niche's math."""
+        if not athlete_id:
+            return {}
+        try:
+            recs = self.get({"kind": "gamelog", "athlete_id": athlete_id,
+                             "sport": sport, "league": league})
+            return (recs[0].get("payload") or {}) if recs else {}
+        except Exception as exc:  # noqa: BLE001
+            log.info("espn: gamelog for athlete %s failed: %s", athlete_id, exc)
+            return {}
 
     # -------------------------------------------------------------- health
     def health_check(self) -> SourceHealth:
