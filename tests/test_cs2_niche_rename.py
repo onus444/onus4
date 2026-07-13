@@ -33,9 +33,9 @@ def test_prompt_loaded_from_cs2_module(config):
 
 def test_config_has_no_esports_niche_keys():
     cfg = GlobalConfig()
-    # Default profile is MLB-only now; the rename invariant is that no 'esports'
-    # key leaks anywhere and the per-niche maps still know the cs2 key.
-    assert cfg.enabled_niches == ["mlb"]
+    # Default profile is MLB + WNBA now; the rename invariant is that no
+    # 'esports' key leaks anywhere and the per-niche maps still know cs2.
+    assert cfg.enabled_niches == ["mlb", "wnba"]
     assert set(cfg.max_predictions_per_cycle) == {"chess", "cs2", "mlb"}
     assert "esports" not in cfg.max_predictions_per_cycle
 

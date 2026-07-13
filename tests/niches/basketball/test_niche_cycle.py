@@ -1,0 +1,169 @@
+"""The WNBA niche end-to-end over stubbed ESPN data: scan → angles published
+to the feed (preliminary early, final near tip, sport-tagged), board + snapshot
+under wnba_* keys, then settlement from the box score → graded ledger →
+receipts speaking basketball nouns."""
+
+import time
+from datetime import datetime, timedelta, timezone
+
+import niches.basketball.niche as niche_mod
+from niches.basketball.niche import WNBANiche
+from store.market_memory import MarketMemory
+
+
+def _iso(dt):
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _log(pts, reb=8, ast=3, tpm=1, minutes=32, n=8):
+    return {"labels": ["MIN", "REB", "AST", "3PT", "PTS"],
+            "categories": [{"events": [
+                {"eventId": f"e{i}",
+                 "stats": [str(minutes), str(reb), str(ast), f"{tpm}-5",
+                           str(pts)]} for i in range(n)]}]}
+
+
+class _ESPN:
+    """A one-game WNBA world: pregame now, final later, with a box score."""
+
+    def __init__(self, tip_dt):
+        self.tip = tip_dt
+        self.final = False
+
+    def get(self, q):
+        if q.get("kind") == "scoreboard":
+            if q.get("date"):
+                return []                       # no history → neutral env
+            return [{"record_type": "game", "game_id": "401736001",
+                     "game_datetime": _iso(self.tip),
+                     "status": ("STATUS_FINAL" if self.final
+                                else "STATUS_SCHEDULED"),
+                     "home_team": "Atlanta Dream", "home_team_id": "3",
+                     "away_team": "Los Angeles Sparks", "away_team_id": "20"}]
+        if q.get("kind") == "injuries":
+            return []
+        return []
+
+    def get_team_roster(self, tid, sport=None, league=None):
+        if int(tid) == 3:
+            return {"athletes": [{"id": "555", "displayName": "Rhyne Howard",
+                                  "position": {"abbreviation": "G"}}]}
+        return {"athletes": [{"id": "2529130",
+                              "displayName": "Nneka Ogwumike",
+                              "position": {"abbreviation": "F"}}]}
+
+    def get_athlete_gamelog(self, aid, sport=None, league=None):
+        return _log(18 if str(aid) == "555" else 17)
+
+    def get_game_summary(self, gid, sport=None, league=None):
+        if not self.final:
+            return {"header": {"competitions": [
+                {"status": {"type": {"name": "STATUS_SCHEDULED"}}}]}}
+        return {
+            "header": {"competitions": [
+                {"status": {"type": {"name": "STATUS_FINAL"}}}]},
+            "boxscore": {"players": [
+                {"team": {"id": "3"},
+                 "statistics": [{
+                     "labels": ["MIN", "3PT", "REB", "AST", "PTS"],
+                     "athletes": [{"athlete": {"id": "555", "displayName":
+                                               "Rhyne Howard"},
+                                   "starter": True,
+                                   "stats": ["33", "2-6", "5", "4", "21"]}]}]},
+                {"team": {"id": "20"},
+                 "statistics": [{
+                     "labels": ["MIN", "3PT", "REB", "AST", "PTS"],
+                     "athletes": [{"athlete": {"id": "2529130", "displayName":
+                                               "Nneka Ogwumike"},
+                                   "starter": True,
+                                   "stats": ["30", "1-3", "9", "2", "12"]}]}]},
+            ]},
+        }
+
+
+class _Cfg:
+    the_odds_api_event_odds_enabled = False    # unpriced leans, like MLB keyless
+    mlb_marketing_enabled = False              # marketing off for the cycle test
+
+
+def _niche(monkeypatch, mem, espn):
+    monkeypatch.setattr(niche_mod, "get_source",
+                        lambda name: espn if name == "espn_api" else None)
+    n = WNBANiche(_Cfg())
+    n.memory = mem
+    n.normalizers = {}
+    return n
+
+
+def test_scan_publishes_preliminary_then_final_then_settles(monkeypatch):
+    mem = MarketMemory(":memory:")
+    try:
+        espn = _ESPN(datetime.now(timezone.utc) + timedelta(hours=5))
+        n = _niche(monkeypatch, mem, espn)
+
+        # --- Early scan (tip 5h out) → preliminary rows, sport-tagged.
+        assert n.due_notifications(time.time()) == []
+        rows = mem.output_feed.angles_for_date(_today_ct(), "wnba")
+        assert rows and all(r["sport"] == "wnba" for r in rows)
+        assert all(r["stage"] == "preliminary" for r in rows)
+        assert {r["market_type"] for r in rows} <= {
+            "wnba_player_points", "wnba_player_rebounds",
+            "wnba_player_assists", "wnba_player_threes", "wnba_player_pra"}
+        # Board + snapshot landed under the wnba keys; MLB's v1 key untouched.
+        assert mem.system.get_system_state("wnba_live_board")["games"]
+        snap = mem.system.get_system_state("output_feed_v1_wnba")
+        assert snap["sport"] == "wnba" and snap["angles"]
+        assert mem.system.get_system_state("output_feed_v1") is None
+
+        # --- Near-tip scan → the SAME angle_ids mature to final + ledger rows.
+        espn.tip = datetime.now(timezone.utc) + timedelta(minutes=30)
+        prelim_ids = {r["angle_id"] for r in rows}
+        n.due_notifications(time.time())
+        rows = mem.output_feed.angles_for_date(_today_ct(), "wnba")
+        assert {r["angle_id"] for r in rows} == prelim_ids   # matured in place
+        assert all(r["stage"] == "final" for r in rows)
+        assert mem.wnba_thesis.pending_game_pks() == [401736001]
+
+        # --- Game finals → settlement + receipts with basketball nouns.
+        espn.final = True
+        settled = n.settle_due_theses(time.time())
+        assert settled > 0
+        results = mem.output_feed.recent_results(sport="wnba")
+        assert results
+        # Every receipt's actual matches the box score for its stat, and the
+        # stat noun speaks basketball.
+        box = {"Rhyne Howard": {"points": 21.0, "rebounds": 5.0,
+                                "assists": 4.0, "threes": 2.0, "pra": 30.0},
+               "Nneka Ogwumike": {"points": 12.0, "rebounds": 9.0,
+                                  "assists": 2.0, "threes": 1.0, "pra": 23.0}}
+        for r in results:
+            noun = r["projected_stat"]
+            assert noun in ("points", "rebounds", "assists", "threes",
+                            "pts+reb+ast")
+            stat = "pra" if noun == "pts+reb+ast" else noun
+            assert r["actual"] == box[r["player"]][stat]
+        # The ledger is graded — the learning loop has fuel.
+        roi_types = {r["market_type"] for r in mem.wnba_thesis.type_winrates()}
+        assert any(t.startswith("wnba_") for t in roi_types)
+        # And MLB's ledger never heard about any of it.
+        assert mem.mlb_thesis.pending_game_pks() == []
+    finally:
+        mem.close()
+
+
+def test_registry_builds_the_wnba_niche():
+    from niches.registry import build_niches
+
+    class _C:
+        enabled_niches = ["wnba"]
+
+    niches = build_niches(_C())
+    assert "wnba" in niches
+    assert niches["wnba"].name == "wnba"
+    assert niches["wnba"].predictions_live is False
+    assert niches["wnba"].match_market(object()) is False
+
+
+def _today_ct():
+    from core.timefmt import now_utc, to_central
+    return to_central(now_utc()).date().isoformat()

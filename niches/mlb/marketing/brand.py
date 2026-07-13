@@ -134,6 +134,14 @@ STATUS_NOTES = (
 FLAVOR_TAGS = ("nya~", "uwu~", "sugoi~", "teehee~", "ehe~", "mwah~", "≧◡≦")
 
 # Rotating hashtag sets — discovery for a new account, kept varied.
+# Basketball picks rotate their own sets (see ``hashtag_sets_for``).
+HASHTAG_SETS_WNBA = (
+    "#WNBA #WNBAPicks",
+    "#WNBA #PlayerProps",
+    "#WNBA #GamblingTwitter",
+    "#WNBA #PrizePicks",
+    "#WNBA #SportsBetting",
+)
 HASHTAG_SETS = (
     "#MLB #GamblingX",
     "#MLB #MLBPicks",
@@ -194,6 +202,14 @@ RECEIPT_TAGLINES = (
     "THE HONEST RECEIPTS YOU CAN EXPECT",
     "WE GRADE EVERY ANGLE — WIN OR LOSE",
 )
+
+
+def hashtag_sets_for(market_type) -> tuple:
+    """The hashtag rotation for a pick's sport, keyed off the market-type
+    namespace (basketball types are prefixed)."""
+    if str(market_type or "").startswith(("wnba_", "nba_")):
+        return HASHTAG_SETS_WNBA
+    return HASHTAG_SETS
 
 
 def theme_for_date(date_ct: str) -> dict:

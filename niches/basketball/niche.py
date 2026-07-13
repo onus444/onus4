@@ -1,0 +1,418 @@
+"""The basketball niche — WNBA first, thesis-only from day one.
+
+Single responsibility: orchestrate one basketball league's scan cycle over the
+pieces the package already owns. Per scan (``due_notifications``): slate →
+per-game angles (thesis.py) → staking against the league's own odds instance →
+the shared grade/odds/pick'em stamps → durable publish (preliminary early,
+final near tip) → board + feed snapshot under the ``{key}_*`` state keys →
+marketing specs. Per settlement pass (``settle_due_theses``): final box scores
+→ graded ledger → receipts → once-daily CLV.
+
+No Kalshi pipeline at all (``match_market`` is always False; the prediction
+ledger is never written) — like MLB's thesis-only mode, the product is the
+published angle, judged by its own settled record.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Optional
+
+from config import cfg_get
+from data_sources import get_source
+from niches.base import Niche
+from niches.basketball.espn_data import BasketballData
+from niches.basketball.labels import BasketballLabels
+from niches.basketball.league import WNBA, LeagueSpec
+from niches.basketball.priors import structural_profiles
+from niches.basketball.researcher_prompt import \
+    BASKETBALL_RESEARCHER_SYSTEM_PROMPT
+from niches.basketball.staging import stage_cards
+from niches.basketball.thesis import build_game_angles
+
+log = logging.getLogger(__name__)
+
+# ESPN status names that mean the game hasn't started / is live / is done.
+_FINAL_STATUSES = ("STATUS_FINAL", "STATUS_FULL_TIME")
+
+
+class BasketballNiche(Niche):
+    """One basketball league's niche. ``WNBANiche`` pins the league; an
+    ``NBANiche`` later is the same class with a different spec + config key."""
+
+    name = "basketball"
+    data_source_names = ["espn_api"]
+
+    def __init__(self, config, league: LeagueSpec = WNBA) -> None:
+        super().__init__(config)
+        self.league = league
+        self.name = league.key
+        self.labels = BasketballLabels(league)
+        self._env_cache: tuple[float, dict] | None = None
+
+    # ------------------------------------------------- Kalshi ABC (unused)
+    def match_market(self, market) -> bool:
+        return False                      # thesis-only: no venue markets
+
+    def predict(self, market):
+        return None
+
+    def should_standalone_price(self, market) -> bool:
+        return False
+
+    def backtest(self, limit: int = 200) -> dict:
+        return {"model": "basketball_props_v1", "n": 0,
+                "note": "thesis-only niche; judged by the settled angle ledger"}
+
+    @property
+    def predictions_live(self) -> bool:
+        return False
+
+    @property
+    def researcher_system_prompt(self) -> str:
+        return BASKETBALL_RESEARCHER_SYSTEM_PROMPT
+
+    @property
+    def scope_definition(self) -> str:
+        return (f"IN SCOPE: single-game {self.league.display_name} player "
+                "props (points, rebounds, assists, made threes, pts+reb+ast). "
+                "OUT OF SCOPE: game winners, futures, other leagues.")
+
+    # --------------------------------------------------------- scan cycle
+    def due_notifications(self, now: float) -> list[dict]:
+        """The league's whole scan cycle, returning any marketing specs to
+        post. Cheap when the slate is empty. Never raises."""
+        specs: list[dict] = []
+        try:
+            self._scan_cycle(now)
+        except Exception:  # noqa: BLE001 — the cycle must never kill the scan
+            log.exception("%s: scan cycle failed", self.name)
+        try:
+            from niches.mlb.marketing.pack import due_marketing
+            specs.extend(due_marketing(
+                self.memory, self.config, now, sport=self.league.key,
+                structural=structural_profiles(self.league)))
+        except Exception:  # noqa: BLE001 — marketing is best-effort
+            log.exception("%s: marketing failed", self.name)
+        return specs
+
+    def _scan_cycle(self, now: float) -> None:
+        if self.memory is None:
+            return
+        data = self._data()
+        if data is None:
+            return
+        games = data.slate()
+        board_games: list[dict] = []
+        ctx = self._build_ctx(data, games) if games else {}
+        for game in games:
+            status = str(game.get("status") or "")
+            state = ("final" if status in _FINAL_STATUSES
+                     else "live" if "IN_PROGRESS" in status else "pregame")
+            entry = {"game_pk": _int(game.get("game_id")),
+                     "home_team": game.get("home_team"),
+                     "away_team": game.get("away_team"),
+                     "game_datetime": game.get("game_datetime"),
+                     "state": state, "intel": [],
+                     "theses_status": "empty", "theses": []}
+            if state == "pregame":
+                try:
+                    entry.update(self._publish_game(data, ctx, game, now))
+                except Exception:  # noqa: BLE001 — one game ≠ lose the slate
+                    log.exception("%s: publish failed for %s", self.name,
+                                  game.get("game_id"))
+            board_games.append(entry)
+        self._publish_board(board_games, now)
+
+    def _publish_game(self, data, ctx, game: dict, now: float) -> dict:
+        angles = build_game_angles(game, ctx)
+        if not angles:
+            return {"theses_status": "empty"}
+        from props_core.staking import attach_staking
+        attach_staking(angles, ctx, self.config, sport=self.league.key)
+        cards = [a.to_dict(self.labels) for a in angles]
+        for card in cards:
+            card["game_pk"] = card.get("game_pk") or _int(game.get("game_id"))
+        # The shared trust stack — identical order to MLB's.
+        from bet_priority import score_bet_types, stamp_predictability
+        from props_core.angle_grade import stamp_grades
+        from props_core.odds_display import stamp_display
+        from props_core.pickem_grade import stamp_pickem
+        stamp_predictability(cards, ctx.get("bet_priority"))
+        stamp_grades(cards, ctx.get(f"{self.league.key}_side_track"))
+        stamp_display(cards, self.labels.angle_call_label)
+        stamp_pickem(cards, ctx.get(f"{self.league.key}_side_track"),
+                     self.labels.angle_call_label)
+        final = self._is_final_publish(game, now)
+        if final:
+            self._record_theses(cards)
+        from output_feed.publisher import publish_game_angles
+        n = publish_game_angles(
+            self.memory, {"home_team": game.get("home_team"),
+                          "away_team": game.get("away_team"),
+                          "game_datetime": game.get("game_datetime")},
+            cards, final=final, sport=self.league.key, stage_fn=stage_cards)
+        log.info("%s: published %d angle(s) for %s (%s)", self.name, n,
+                 game.get("game_id"), "final" if final else "preliminary")
+        return {"theses_status": "ready", "theses": cards}
+
+    def _build_ctx(self, data, games: list) -> dict:
+        """The per-scan bundle every game's build shares — env, injuries,
+        consensus, learned shifts, the side track. Each part best-effort."""
+        key = self.league.key
+        ctx: dict = {"data": data, "labels": self.labels, "memory": self.memory,
+                     "sport": key}
+        try:
+            ctx["env"] = self._team_env(data)
+        except Exception:  # noqa: BLE001
+            log.exception("%s: env build failed", self.name)
+            ctx["env"] = {}
+        try:
+            inj: dict = {}
+            team_ids = {t for g in games
+                        for t in (_int(g.get("home_team_id")),
+                                  _int(g.get("away_team_id"))) if t}
+            for tid in team_ids:
+                inj[tid] = data.team_injuries(tid)
+            ctx["injuries_by_team"] = inj
+        except Exception:  # noqa: BLE001
+            ctx["injuries_by_team"] = {}
+        ctx[f"{key}_prop_consensus"] = self._prop_consensus()
+        repo = getattr(self.memory, f"{key}_thesis", None)
+        try:
+            from props_core.calibration_shift import learn_shifts
+            shifts = learn_shifts(repo.settled_sample(limit=600)) if repo else {}
+            if shifts:
+                from props_core.calibration_shift import apply_shift
+                ctx["prob_adjust_fn"] = \
+                    lambda mt, p: apply_shift(p, mt, shifts)
+        except Exception:  # noqa: BLE001
+            log.exception("%s: calibration shifts failed", self.name)
+        try:
+            from props_core.market_shrink import side_track
+            ctx[f"{key}_side_track"] = side_track(
+                repo.type_roi(), repo.side_clv()) if repo else {}
+        except Exception:  # noqa: BLE001
+            ctx[f"{key}_side_track"] = {}
+        try:
+            from bet_priority import score_bet_types
+            ctx["bet_priority"] = score_bet_types(
+                roi_rows=repo.type_roi() if repo else None,
+                calibration_rows=repo.type_calibration() if repo else None,
+                structural=structural_profiles(self.league))
+        except Exception:  # noqa: BLE001
+            ctx["bet_priority"] = {}
+        return ctx
+
+    def _team_env(self, data) -> dict:
+        """The league scoring environment over the last two weeks of finals,
+        cached for the scan interval (the scoreboard reads are source-cached
+        underneath anyway)."""
+        ttl = float(cfg_get(self.config, f"{self.league.key}_env_cache_seconds",
+                            1800.0))
+        now = time.time()
+        if self._env_cache and now - self._env_cache[0] < ttl:
+            return self._env_cache[1]
+        import datetime
+        from niches.basketball.pace_defense import team_env
+        finals: list[dict] = []
+        for back in range(1, 15):
+            d = (datetime.date.today()
+                 - datetime.timedelta(days=back)).strftime("%Y%m%d")
+            finals.extend(g for g in data.slate(d)
+                          if str(g.get("status") or "") in _FINAL_STATUSES)
+        env = team_env(finals)
+        self._env_cache = (now, env)
+        return env
+
+    def _prop_consensus(self):
+        """The league's player-prop consensus over its OWN odds instance, or
+        None when the odds source isn't wired (angles stay directional leans,
+        exactly like MLB without a key)."""
+        if not cfg_get(self.config, "the_odds_api_event_odds_enabled", False):
+            return None
+        norm = (self.normalizers or {}).get(self.league.odds_source)
+        if norm is None:
+            return None
+        from niches.mlb.prop_consensus import MLBPropConsensus
+        keys = self.labels.odds_api_keys()
+        return MLBPropConsensus(
+            norm,
+            max_games=int(cfg_get(self.config,
+                                  f"{self.league.key}_odds_max_games", 20)),
+            markets=sorted(set(keys.values())),
+            window_hours=cfg_get(self.config,
+                                 f"{self.league.key}_odds_window_hours", 12.0),
+            market_keys=keys)
+
+    def _is_final_publish(self, game: dict, now: float) -> bool:
+        """Final (availability-confirmed) once tip is inside the lead window;
+        preliminary before that. An unparseable tip time publishes final —
+        never hold an angle hostage to a bad timestamp."""
+        lead_min = float(cfg_get(self.config,
+                                 f"{self.league.key}_final_lead_minutes", 75))
+        tip = _epoch(game.get("game_datetime"))
+        return tip is None or (tip - now) <= lead_min * 60.0
+
+    def _record_theses(self, cards: list[dict]) -> None:
+        repo = getattr(self.memory, f"{self.league.key}_thesis", None)
+        if repo is None:
+            return
+        from core.timefmt import now_utc, to_central
+        date_ct = to_central(now_utc()).date().isoformat()
+        for card in cards:
+            try:
+                repo.record({**card, "date_ct": date_ct})
+            except Exception:  # noqa: BLE001 — one row ≠ lose the batch
+                log.exception("%s: thesis record failed", self.name)
+
+    def _publish_board(self, board_games: list, now: float) -> None:
+        key = self.league.key
+        board = {"as_of": now, "games": board_games}
+        try:
+            self.memory.system.set_system_state(f"{key}_live_board", board)
+            self.memory.system.set_system_state(f"{key}_angle_metrics", {
+                "as_of": now, "scanned_games": len(board_games)})
+        except Exception:  # noqa: BLE001
+            log.exception("%s: board publish failed", self.name)
+        try:
+            from output_feed.publisher import publish_feed_snapshot
+            publish_feed_snapshot(
+                self.memory, board=board,
+                scan_interval_seconds=cfg_get(self.config,
+                                              "scan_interval_seconds", None),
+                sport=key)
+        except Exception:  # noqa: BLE001
+            log.exception("%s: feed snapshot failed", self.name)
+
+    # --------------------------------------------------------- settlement
+    def settle_due_theses(self, now: float) -> int:
+        """Settle pending angles for FINAL games from the box score, publish
+        their receipts, and (once daily) grade yesterday vs the close."""
+        repo = getattr(self.memory, f"{self.league.key}_thesis", None) \
+            if self.memory else None
+        data = self._data()
+        if repo is None or data is None:
+            return 0
+        settled = 0
+        try:
+            for pk in repo.pending_game_pks()[:25]:
+                settled += self._settle_game(repo, data, pk)
+        except Exception:  # noqa: BLE001 — settlement is best-effort
+            log.exception("%s: settlement failed", self.name)
+        self._publish_receipts()
+        self._grade_clv_once_daily()
+        if settled:
+            log.info("%s: settled %d angle(s)", self.name, settled)
+        return settled
+
+    def _settle_game(self, repo, data, game_pk) -> int:
+        if str(data.game_status(game_pk)) not in _FINAL_STATUSES:
+            return 0
+        lines = data.box_player_lines(game_pk)
+        by_id = {ln["player_id"]: ln for ln in lines if ln.get("player_id")}
+        by_name = {_name_key(ln.get("player")): ln for ln in lines}
+        from props_core.outcomes import thesis_won
+        n = 0
+        for row in repo.pending_for_game(game_pk):
+            line = by_id.get(row.get("player_id")) \
+                or by_name.get(_name_key(row.get("player")))
+            if line is None:
+                continue                    # not in the box yet — stay pending
+            actual = self.labels.actual_value(row.get("market_type"), line)
+            won = thesis_won(row.get("side"), row.get("line"),
+                             row.get("threshold_mode"), actual)
+            if won is None:
+                continue
+            try:
+                repo.settle(row["id"], won, actual)
+                n += 1
+            except Exception:  # noqa: BLE001
+                log.exception("%s: settle persist failed id=%s", self.name,
+                              row.get("id"))
+        return n
+
+    def _publish_receipts(self) -> None:
+        feed = getattr(self.memory, "output_feed", None) if self.memory else None
+        if feed is None:
+            return
+        try:
+            from output_feed.publisher import publish_results
+            from props_core.receipts import build_receipt
+            receipts = []
+            for row in feed.pending_results(limit=300, sport=self.league.key):
+                rec = build_receipt(row, stat_label_fn=self.labels.stat_noun)
+                if rec is None:
+                    continue
+                receipts.append({**rec, "angle_id": row.get("angle_id"),
+                                 "thesis_ledger_id": row.get("thesis_ledger_id"),
+                                 "settled_at": row.get("settled_at")})
+            if receipts:
+                n = publish_results(self.memory, receipts,
+                                    sport=self.league.key)
+                log.info("%s: published %d receipt(s)", self.name, n)
+        except Exception:  # noqa: BLE001 — receipts are best-effort
+            log.exception("%s: publish receipts failed", self.name)
+
+    def _grade_clv_once_daily(self) -> None:
+        key = self.league.key
+        norm = (self.normalizers or {}).get(self.league.odds_source)
+        if norm is None or self.memory is None:
+            return
+        try:
+            from core.timefmt import now_utc, to_central
+            import datetime
+            yesterday = (to_central(now_utc()).date()
+                         - datetime.timedelta(days=1)).isoformat()
+            state_key = f"{key}_clv_graded_date"
+            if self.memory.system.get_system_state(state_key) == yesterday:
+                return
+            from niches.mlb.clv import grade_closing_lines
+            grade_closing_lines(
+                self.memory, norm, yesterday, sport=key,
+                market_keys=self.labels.odds_api_keys(),
+                daily_credit_cap=int(cfg_get(
+                    self.config, f"{key}_clv_daily_credit_cap", 250)))
+            self.memory.system.set_system_state(state_key, yesterday)
+        except Exception:  # noqa: BLE001 — CLV is decoration on the ledger
+            log.exception("%s: clv grading failed", self.name)
+
+    # ------------------------------------------------------------ helpers
+    def _data(self) -> Optional[BasketballData]:
+        src = get_source("espn_api")
+        if src is None:
+            return None
+        return BasketballData(src, self.league)
+
+    def data_freshness(self) -> float:
+        return time.time()
+
+
+class WNBANiche(BasketballNiche):
+    """The WNBA — the registry entry (league pinned)."""
+
+    def __init__(self, config) -> None:
+        super().__init__(config, league=WNBA)
+
+
+def _epoch(value):
+    if not value:
+        return None
+    import datetime
+    try:
+        return datetime.datetime.fromisoformat(
+            str(value).replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
+def _name_key(name) -> str:
+    return " ".join(str(name or "").lower().split())
+
+
+def _int(v):
+    try:
+        return int(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None

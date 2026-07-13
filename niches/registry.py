@@ -13,6 +13,7 @@ from niches.base import Niche
 def build_niches(config) -> dict[str, Niche]:
     """Instantiate every niche enabled in config."""
     from config import cfg_get
+    from niches.basketball.niche import WNBANiche
     from niches.chess.niche import ChessNiche
     from niches.cs2.niche import Cs2Niche
     from niches.mlb.niche import MLBNiche
@@ -21,6 +22,7 @@ def build_niches(config) -> dict[str, Niche]:
         "chess": ChessNiche,
         "cs2": Cs2Niche,
         "mlb": MLBNiche,
+        "wnba": WNBANiche,
     }
     enabled = cfg_get(config, "enabled_niches", list(available))
     out: dict[str, Niche] = {}

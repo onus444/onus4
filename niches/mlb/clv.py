@@ -33,7 +33,8 @@ _LINE_TOLERANCE = 0.5
 
 def grade_closing_lines(memory, normalizer, date_ct: str, *,
                         daily_credit_cap: int = 250,
-                        cost_fn=None) -> int:
+                        cost_fn=None, sport: str = "mlb",
+                        market_keys: dict | None = None) -> int:
     """Grade every still-ungraded settled published angle for ``date_ct``
     against its game's closing consensus. Returns rows graded. Best-effort —
     any per-game failure skips that game, never raises.
@@ -42,10 +43,11 @@ def grade_closing_lines(memory, normalizer, date_ct: str, *,
     (defaults to the documented 10 x markets x 1 region) so the daily cap is
     enforced BEFORE spending."""
     feed = getattr(memory, "output_feed", None) if memory else None
-    thesis = getattr(memory, "mlb_thesis", None) if memory else None
+    thesis = getattr(memory, f"{sport}_thesis", None) if memory else None
+    keys = market_keys if market_keys is not None else ODDS_API_MARKET_KEYS
     if feed is None or thesis is None or normalizer is None:
         return 0
-    pending = feed.angles_needing_clv(date_ct)
+    pending = feed.angles_needing_clv(date_ct, sport=sport)
     if not pending:
         return 0
     cost_fn = cost_fn or (lambda markets: 10 * max(1, len(markets)))
@@ -55,12 +57,13 @@ def grade_closing_lines(memory, normalizer, date_ct: str, *,
     events_cache: dict[str, list] = {}
     by_game = _group_by_game(pending)
     for game_pk, angles in by_game.items():
-        market_keys = sorted({ODDS_API_MARKET_KEYS.get(a.get("market_type"))
-                              for a in angles} - {None})
-        if not market_keys:
+        market_keys_game = sorted({keys.get(a.get("market_type"))
+                                   for a in angles} - {None})
+        if not market_keys_game:
             continue
         first_pitch = angles[0].get("first_pitch")
-        cost = cost_fn(market_keys) + (0 if first_pitch in events_cache else 1)
+        cost = cost_fn(market_keys_game) \
+            + (0 if first_pitch in events_cache else 1)
         if spent + cost > daily_credit_cap:
             log.info("mlb clv: daily credit cap reached (%d/%d) — %d game(s) "
                      "resume tomorrow", spent, daily_credit_cap,
@@ -73,12 +76,12 @@ def grade_closing_lines(memory, normalizer, date_ct: str, *,
             continue
         try:
             records = normalizer.get_player_props_at(event_id, first_pitch,
-                                                     market_keys)
+                                                     market_keys_game)
         except Exception as exc:  # noqa: BLE001 — one game ≠ stop the pass
             log.info("mlb clv: closing props failed for %s: %s", game_pk, exc)
             continue
         spent += cost
-        graded += _grade_game(thesis, angles, records)
+        graded += _grade_game(thesis, angles, records, keys)
     if graded:
         log.info("mlb clv: graded %d angle(s) vs the close (~%d credits)",
                  graded, spent)
@@ -113,7 +116,8 @@ def _match_event(normalizer, cache: dict, first_pitch, home, away):
     return None
 
 
-def _grade_game(thesis_repo, angles: list[dict], records: list[dict]) -> int:
+def _grade_game(thesis_repo, angles: list[dict], records: list[dict],
+                keys: dict | None = None) -> int:
     """Stamp each angle in one game against its matching closing record."""
     index: dict[tuple, dict] = {}
     for r in records or []:
@@ -121,8 +125,9 @@ def _grade_game(thesis_repo, angles: list[dict], records: list[dict]) -> int:
         if nk and r.get("prob") is not None:
             index[(r.get("market_key"), nk)] = r
     graded = 0
+    keys = keys if keys is not None else ODDS_API_MARKET_KEYS
     for a in angles:
-        key = (ODDS_API_MARKET_KEYS.get(a.get("market_type")),
+        key = (keys.get(a.get("market_type")),
                normalize_player_name(a.get("player") or ""))
         rec = index.get(key)
         if rec is None:

@@ -53,7 +53,8 @@ def render_pick(angle: dict, *, date_ct: str, index: int, total: int) -> dict:
     key = angle.get("angle_id") or angle.get("player")
     hook = brand.choose(brand.HOOK_TEMPLATES, date_ct, key, index, "hook")
     cta = brand.choose(brand.CTA_LINES, date_ct, key, index, "cta")
-    tail = _tail(f"🧁 angle {index}/{total}", date_ct, key, index)
+    tail = _tail(f"🧁 angle {index}/{total}", angle.get("market_type"),
+                 date_ct, key, index)
     body = "\n".join(p for p in (pick, _edge_line(angle), _game_line(angle)) if p)
     return {"x_text": f"{hook}\n\n{body}\n\n{cta}\n{tail}"}
 
@@ -70,7 +71,8 @@ def render_receipt(angle: dict, result: dict, *, date_ct: str,
     hooks = brand.RECEIPT_WIN_HOOKS if won else brand.RECEIPT_LOSS_HOOKS
     hook = brand.choose(hooks, date_ct, key, index, "rhook")
     mark = "✓ cashed" if won else "✗ no cash"
-    tail = _tail(f"🧾 receipt {index}/{total}", date_ct, key, index)
+    tail = _tail(f"🧾 receipt {index}/{total}", angle.get("market_type"),
+                 date_ct, key, index)
     line = f"{pick} → {_result_phrase(result)} {mark}"
     body = "\n".join(p for p in (line, _game_line(angle)) if p)
     return {"x_text": f"{hook}\n\n{body}\n\n{tail}", "won": won}
@@ -115,17 +117,23 @@ def _american(odds) -> str:
 
 def _game_line(angle: dict) -> str:
     """The one-line 'what game is this' under a reply's angle — the matchup, so a
-    reader knows the game without leaving the tweet. Empty when teams are absent."""
+    reader knows the game without leaving the tweet. Empty when teams are absent.
+    The ball emoji follows the sport (basketball types are namespaced)."""
     away = str(angle.get("away_team") or "").strip()
     home = str(angle.get("home_team") or "").strip()
-    return f"⚾️ {away} @ {home}" if away and home else ""
+    if not (away and home):
+        return ""
+    ball = "🏀" if str(angle.get("market_type") or "").startswith(
+        ("wnba_", "nba_")) else "⚾️"
+    return f"{ball} {away} @ {home}"
 
 
-def _tail(number: str, *seed) -> str:
-    """The last line: the batch number + a kawaii flavor + a rotating hashtag set,
-    each seeded independently so the tail varies pick to pick."""
+def _tail(number: str, market_type, *seed) -> str:
+    """The last line: the batch number + a kawaii flavor + a rotating hashtag set
+    (the pick's SPORT's sets), each seeded independently so the tail varies pick
+    to pick."""
     flavor = brand.choose(brand.FLAVOR_TAGS, *seed, "flavor")
-    tags = brand.choose(brand.HASHTAG_SETS, *seed, "tags")
+    tags = brand.choose(brand.hashtag_sets_for(market_type), *seed, "tags")
     return f"{number} {flavor} {tags}"
 
 
@@ -136,7 +144,7 @@ def pick_phrase(angle: dict) -> str:
     is the market's side-agnostic line ('over 5.5 K'); our call must state the
     side we actually took, so a fade (side=NO) reads as the under it is. Goes
     through ``prop_call_label``, the one side-aware formatter."""
-    from niches.mlb.labels import prop_call_label, prop_stat_noun
+    from niches.mlb.labels import prop_call_label
     player = str(angle.get("player") or "").strip()
     side = str(angle.get("side") or "").strip()
     line = angle.get("line")
@@ -144,7 +152,7 @@ def pick_phrase(angle: dict) -> str:
     if side.upper() in ("NO", "UNDER"):         # a fade must read as the under
         if line is not None:
             call = prop_call_label(side, line, angle.get("threshold_mode"),
-                                   prop_stat_noun(angle.get("market_type")))
+                                   _stat_noun(angle.get("market_type")))
             return f"{player} {call}".strip()
         if label:                                # no line stored — flip the label
             label = (label.replace("over ", "under ", 1)
@@ -156,6 +164,22 @@ def pick_phrase(angle: dict) -> str:
     tail = " ".join(p for p in (side, (str(line) if line is not None else ""),
                                 bet) if p)
     return f"{player} {tail}".strip()
+
+
+def _stat_noun(market_type) -> str:
+    """The stat noun for ANY sport's market type — MLB's map first, then the
+    basketball labels for the namespaced types. The one cross-sport dispatch in
+    marketing, kept here so copy stays a single renderer for the channel."""
+    mt = str(market_type or "")
+    from niches.mlb.labels import prop_stat_noun
+    noun = prop_stat_noun(mt)
+    if noun:
+        return noun
+    if mt.startswith("wnba_"):
+        from niches.basketball.labels import BasketballLabels
+        from niches.basketball.league import WNBA
+        return BasketballLabels(WNBA).stat_noun(mt)
+    return ""
 
 
 def _result_phrase(result: dict) -> str:

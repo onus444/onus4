@@ -376,7 +376,7 @@ class GlobalConfig:
         # non-marketing message aimed at them, so nothing but the marketing packs
         # can reach that channel (belt-and-suspenders over the niche-level gate).
         self.discord_marketing_only_niches = (
-            ["mlb"] if self.mlb_discord_marketing_only else [])
+            ["mlb", "wnba"] if self.mlb_discord_marketing_only else [])
         self.mlb_require_slate_game = True
         self.mlb_only_actionable_games = True
         # Confirmed lineups / officials cache (short — moves near first pitch).
@@ -728,7 +728,9 @@ class GlobalConfig:
         # MLB-only focus profile. Chess and CS2 remain fully implemented and can
         # be re-enabled by adding their names back here — disabling a niche is a
         # one-line config change, never a code change (see niches/registry.py).
-        self.enabled_niches = ["mlb"]
+        # The WNBA runs alongside MLB — same engine, its own ledgers, feed rows
+        # tagged sport='wnba' (the site gates who sees them).
+        self.enabled_niches = ["mlb", "wnba"]
         # Gate the chess-only data sources (Lichess, Chess.com). With chess out
         # of ``enabled_niches`` they are dead weight; keeping them off avoids
         # needless startup health probes. Flip True (and re-add "chess" above)

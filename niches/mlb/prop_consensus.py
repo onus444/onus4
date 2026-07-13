@@ -25,8 +25,13 @@ log = logging.getLogger(__name__)
 class MLBPropConsensus:
     def __init__(self, normalizer, max_games: int = 3,
                  markets: Optional[list] = None,
-                 window_hours: Optional[float] = None) -> None:
+                 window_hours: Optional[float] = None,
+                 market_keys: Optional[dict] = None) -> None:
         self._normalizer = normalizer
+        # market_type → odds-api key: MLB's crosswalk by default; another sport
+        # (basketball) injects its own so this lookup stays sport-agnostic.
+        self._market_keys = market_keys if market_keys is not None \
+            else _MARKET_KEY
         self._max_games = max(0, int(max_games))
         self._markets = markets
         # Only spend credits on games within this many hours of first pitch (or
@@ -45,7 +50,7 @@ class MLBPropConsensus:
         bettor actually gets, for honest EV and the displayed book line."""
         if self._normalizer is None or self._max_games <= 0:
             return None
-        market_key = _MARKET_KEY.get(market_type)
+        market_key = self._market_keys.get(market_type)
         if not market_key:
             return None
         name_key = normalize_player_name(player)

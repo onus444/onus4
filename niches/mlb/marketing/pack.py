@@ -29,20 +29,27 @@ log = logging.getLogger(__name__)
 STATE_KEY = "mlb_marketing_v1"
 
 
-def due_marketing(memory, config, now: float) -> list:
+def _state_key(sport: str) -> str:
+    """One sport's marketing dedup-state key. MLB keeps the original."""
+    return STATE_KEY if sport == "mlb" else f"{sport}_marketing_v1"
+
+
+def due_marketing(memory, config, now: float, sport: str = "mlb",
+                  structural: dict | None = None) -> list:
     """The marketing specs due this scan (scheduled picks batch once/day + each
     batch's settled receipts). Empty when disabled, not yet time, or nothing new.
     Never raises."""
     if memory is None or not cfg_get(config, "mlb_marketing_enabled", True):
         return []
     try:
-        return _build(memory, config, now)
+        return _build(memory, config, now, sport, structural)
     except Exception:  # noqa: BLE001 — marketing must never touch the scan
         log.exception("mlb marketing: pack build failed")
         return []
 
 
-def run_now(memory, config, now: float) -> list:
+def run_now(memory, config, now: float, sport: str = "mlb",
+            structural: dict | None = None) -> list:
     """The ON-DEMAND batch (the phone-tapped trigger): pick the best marketable
     angles for the games ABOUT TO START right now (first pitch still ahead), post
     them as their OWN batch (own opener, own receipts later), and register them so
@@ -55,32 +62,33 @@ def run_now(memory, config, now: float) -> list:
     try:
         from core.timefmt import from_epoch, to_central
         date_ct = to_central(from_epoch(now)).date().isoformat()
-        state = _load_state(memory, date_ct)
+        state = _load_state(memory, date_ct, sport)
         repo = getattr(memory, "output_feed", None)
         already = _posted_ids(state)
         candidates = [] if repo is None else [
-            a for a in repo.angles_for_date(date_ct)
+            a for a in repo.angles_for_date(date_ct, sport)
             if _is_upcoming(a, now)
             and int(a.get("angle_id") or 0) not in already]
-        picks = _rank(candidates, memory, config)
+        picks = _rank(candidates, memory, config, sport, structural)
         if picks:
             state["batches"].append(_new_batch("ondemand", picks))
             specs = _pick_specs(picks, date_ct, "ondemand")
             log.info("mlb marketing: on-demand posted %d picks", len(picks))
         else:
             specs = [_empty_note_spec()]
-        _save_state(memory, state)
+        _save_state(memory, state, sport)
         return specs
     except Exception:  # noqa: BLE001 — on-demand must never touch the scan
         log.exception("mlb marketing: on-demand run failed")
         return []
 
 
-def _build(memory, config, now: float) -> list:
+def _build(memory, config, now: float, sport: str = "mlb",
+           structural: dict | None = None) -> list:
     from core.timefmt import from_epoch, to_central
     now_ct = to_central(from_epoch(now))
     date_ct = now_ct.date().isoformat()
-    state = _load_state(memory, date_ct)
+    state = _load_state(memory, date_ct, sport)
     specs: list = []
 
     # --- Scheduled picks batch: once/day. On/after the send hour, fire as soon
@@ -90,7 +98,8 @@ def _build(memory, config, now: float) -> list:
     send_hour = int(cfg_get(config, "mlb_marketing_send_hour_ct", 11))
     if state["picks_sent_at"] is None and now_ct.hour >= send_hour:
         # Exclude anything already posted (on-demand earlier today) — no repeats.
-        picks = _select(memory, config, date_ct, exclude_ids=_posted_ids(state))
+        picks = _select(memory, config, date_ct, sport, structural,
+                        exclude_ids=_posted_ids(state))
         min_games = int(cfg_get(config, "mlb_marketing_min_games", 2))
         deadline = int(cfg_get(config, "mlb_marketing_deadline_hour", 17))
         games = len({p.get("game_pk") for p in picks
@@ -113,27 +122,29 @@ def _build(memory, config, now: float) -> list:
     for batch in state["batches"]:
         specs.extend(_batch_receipt_specs(memory, batch, date_ct, config, now_ct))
 
-    _save_state(memory, state)
+    _save_state(memory, state, sport)
     return specs
 
 
 # ------------------------------------------------------------------ selection
-def _select(memory, config, date_ct: str, exclude_ids=()) -> list:
+def _select(memory, config, date_ct: str, sport: str = "mlb",
+            structural: dict | None = None, exclude_ids=()) -> list:
     repo = getattr(memory, "output_feed", None)
     if repo is None:
         return []
     exclude = set(exclude_ids or ())
-    candidates = [a for a in repo.angles_for_date(date_ct)
+    candidates = [a for a in repo.angles_for_date(date_ct, sport)
                   if int(a.get("angle_id") or 0) not in exclude]
-    return _rank(candidates, memory, config)
+    return _rank(candidates, memory, config, sport, structural)
 
 
-def _rank(candidates: list, memory, config) -> list:
+def _rank(candidates: list, memory, config, sport: str = "mlb",
+          structural: dict | None = None) -> list:
     """Apply the marketing selection (type-strength × quality, per-game spread)
     with the configured knobs — the one place both the scheduled and on-demand
     paths choose their batch."""
     return select_marketing_angles(
-        candidates, _type_scores(memory),
+        candidates, _type_scores(memory, sport, structural),
         batch_size=int(cfg_get(config, "mlb_marketing_batch_size", 3)),
         per_game_cap=int(cfg_get(config, "mlb_marketing_per_game_cap", 4)),
         per_type_cap=int(cfg_get(config, "mlb_marketing_per_type_cap", 4)),
@@ -163,22 +174,25 @@ def _to_epoch(value):
         return None
 
 
-def _type_scores(memory) -> dict:
+def _type_scores(memory, sport: str = "mlb",
+                 structural: dict | None = None) -> dict:
     """Per-type marketing weight — the 'we've been better at strikeouts' signal
-    (bet_priority blended with realized ROI/calibration). Structural priors when
-    the ledger isn't wired."""
+    (bet_priority blended with realized ROI/calibration). ``structural`` is the
+    sport's own prior profile (MLB's defaults when None); the ledger resolves
+    by the {sport}_thesis convention."""
     try:
         from bet_priority import score_bet_types
-        repo = getattr(memory, "mlb_thesis", None)
+        repo = getattr(memory, f"{sport}_thesis", None)
         if repo is None:
-            return score_bet_types()
+            return score_bet_types(structural=structural)
         return score_bet_types(roi_rows=repo.type_roi(),
-                               calibration_rows=repo.type_calibration())
+                               calibration_rows=repo.type_calibration(),
+                               structural=structural)
     except Exception:  # noqa: BLE001 — fall back to structural priors
-        log.exception("mlb marketing: type scoring failed")
+        log.exception("marketing: type scoring failed (%s)", sport)
         try:
             from bet_priority import score_bet_types
-            return score_bet_types()
+            return score_bet_types(structural=structural)
         except Exception:  # noqa: BLE001
             return {}
 
@@ -315,9 +329,9 @@ def _content_spec(content: str) -> dict:
 
 
 # ------------------------------------------------------------------ state
-def _load_state(memory, date_ct: str) -> dict:
+def _load_state(memory, date_ct: str, sport: str = "mlb") -> dict:
     try:
-        raw = memory.system.get_system_state(STATE_KEY)
+        raw = memory.system.get_system_state(_state_key(sport))
     except Exception:  # noqa: BLE001
         raw = None
     if isinstance(raw, dict) and raw.get("date_ct") == date_ct:
@@ -385,8 +399,8 @@ def _migrate_v1(raw: dict, date_ct: str) -> dict:
     }
 
 
-def _save_state(memory, state: dict) -> None:
+def _save_state(memory, state: dict, sport: str = "mlb") -> None:
     try:
-        memory.system.set_system_state(STATE_KEY, state)
+        memory.system.set_system_state(_state_key(sport), state)
     except Exception:  # noqa: BLE001 — dedup state is best-effort
         log.exception("mlb marketing: state save failed")
