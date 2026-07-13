@@ -549,6 +549,18 @@ class MLBNiche(Niche):
             log.exception("mlb: side track build failed")
             return {}
 
+    def _team_injury_index(self) -> dict:
+        """The team-keyed injury index for the opponent-side read. Best-effort;
+        {} degrades every consumer to 'no opponent signal'."""
+        try:
+            from data_sources import get_source
+            from niches.mlb.availability import build_team_injury_index
+            return build_team_injury_index(
+                {"espn_api": get_source("espn_api")})
+        except Exception:  # noqa: BLE001
+            log.exception("mlb: team injury index failed")
+            return {}
+
     def _publish_angle_metrics(self, slate, now: float) -> None:
         """Snapshot per-scan angle throughput to system_state for the dashboard +
         feed. Best-effort — an observability write never affects the scan."""
@@ -1011,6 +1023,8 @@ class MLBNiche(Niche):
             # Today's injury report (normalized name -> status), built once per
             # scan from ESPN. A player ruled OUT gets no angle; day-to-day warns.
             "mlb_injury_index": self._injury_index(),
+            # Team-keyed OUT lists (the opponent-side read for pitcher props).
+            "mlb_team_injury_index": self._team_injury_index(),
             # Sprint 15: models append CanonicalMeta dicts here as they consult
             # normalizers; predict() attaches the list to the Prediction.
             "data_sources_consulted": [],

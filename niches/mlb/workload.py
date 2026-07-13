@@ -35,13 +35,35 @@ def workload_patch(meta: dict, context: dict) -> dict:
     if not starts:
         return {}
     ip, opener = _project_ip(starts)
-    return {
+    patch = {
         "expected_ip": round(ip, 2),
         "workload_starts": len(starts),
         "is_opener_or_bulk": opener,
         "recent_ip_avg": round(
             sum(s.get("ip") or 0 for s in starts) / len(starts), 2),
     }
+    # The trust stat: how often this pitcher's recent starts actually cleared
+    # THIS line — stamped as the raw [cleared, games] pair (the SIDE isn't
+    # decided yet; the card renders it side-aware). Display + a training
+    # feature, never a probability input. K's read the K column; outs read 3×IP.
+    rate = _recent_line_rate(meta, starts)
+    if rate is not None:
+        patch["recent_line_rate"] = list(rate)
+    return patch
+
+
+def _recent_line_rate(meta: dict, starts: list):
+    from props_core.hit_rate import hit_rate_vs_line
+    mtype = str(meta.get("market_type") or "")
+    if mtype == "player_strikeouts":
+        values = [s.get("strikeouts") for s in reversed(starts)]
+    elif mtype == "player_pitcher_outs":
+        values = [round(float(s["ip"]) * 3) if s.get("ip") is not None else None
+                  for s in reversed(starts)]
+    else:
+        return None
+    return hit_rate_vs_line(values, meta.get("threshold"),
+                            threshold_mode=meta.get("threshold_mode") or "over")
 
 
 def _project_ip(starts: list[dict]) -> tuple[float, bool]:

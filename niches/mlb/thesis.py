@@ -151,6 +151,11 @@ class Thesis:
         d["regression_delta"] = ev.get("regression_delta")
         d["regression_strength"] = ev.get("regression_strength")
         d["injury_note"] = ev.get("injury_note")        # day-to-day warning
+        # 'cleared in 7 of last 10' vs THIS line, side-aware — trust display
+        # from the raw pair the enrichment stamped (never a prob input).
+        from props_core.hit_rate import hit_rate_display
+        d["recent_hit_rate"] = hit_rate_display(ev.get("recent_line_rate"),
+                                                self.side)
         # The staking assessment (present only when an angle was priced against a
         # market line): the edge, EV, Kelly stake, and the +EV bet flag.
         for _s in ("market_prob", "edge_vs_market", "ev_pct", "kelly_fraction",
@@ -345,6 +350,7 @@ def _pitcher_theses(spec, model, gb: GameBook, context,
             "subject_player_team_id": team_id,
             "threshold": spec.threshold, "threshold_mode": spec.threshold_mode,
             "opp_team_k_pct": opp_k_pct, "opponent_team_id": opp_team_id,
+            "opponent_team_name": opp_name,
             "expected_ip": starter.ip_per_start,
             "matched_game_pk": gb.game_pk,
         }

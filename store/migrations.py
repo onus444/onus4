@@ -1386,6 +1386,30 @@ def _mem_044_wnba_players(conn: sqlite3.Connection) -> None:
     """)
 
 
+@MEMORY.register(45, "angle_line_move_and_hit_rate")
+def _mem_045_line_move_hit_rate(conn: sqlite3.Connection) -> None:
+    """Two trust signals on a published angle (both sports).
+
+    ``line_move`` — the signed market move between the preliminary publish and
+    its final maturation, oriented to OUR side (positive = the market moved
+    toward the call after we made it: the live steam read, the pre-game cousin
+    of CLV). Computed by the repo at maturation; NULL for never-preliminary
+    rows. ``recent_hit_rate`` — 'cleared in 7 of last 10' vs this line from the
+    player's own recent games: display + a training feature, never a
+    probability input. Additive + PRAGMA-guarded."""
+    existing = {row[1] for row in
+                conn.execute("PRAGMA table_info(output_feed_angles)").fetchall()}
+    adds = (("line_move", "REAL"), ("recent_hit_rate", "TEXT"),
+            # The market's event probability at each publish — what line_move
+            # is measured from (the ledger had it; the angle row now keeps its
+            # own copy so the move is computable at maturation).
+            ("market_prob", "REAL"))
+    for col, decl in adds:
+        if col not in existing:
+            conn.execute(
+                f"ALTER TABLE output_feed_angles ADD COLUMN {col} {decl}")
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

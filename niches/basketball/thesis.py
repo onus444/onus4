@@ -26,6 +26,7 @@ from niches.basketball.minutes import (per_minute_rate, project_minutes,
                                        stat_stddev)
 from niches.basketball.pace_defense import opponent_factor
 from niches.basketball.usage_shift import usage_factor, vacated_stat_pg
+from props_core.hit_rate import hit_rate_display, hit_rate_vs_line
 from props_core.lines import prop_line_label
 from props_core.verdicts import market_verdict, recommendation_tier
 
@@ -95,6 +96,8 @@ class BasketballAngle:
         d["expected_display"] = (f"{value:.1f} {stat}"
                                  if value is not None else None)
         d["strength"] = recommendation_tier(self.convincing, ev)
+        d["recent_hit_rate"] = hit_rate_display(ev.get("recent_line_rate"),
+                                                self.side)
         d["market_verdict"] = market_verdict(ev)
         for key in ("market_prob", "edge_vs_market", "ev_pct",
                     "kelly_fraction", "stake_units", "bet_recommended",
@@ -193,8 +196,10 @@ def _stat_angle(labels: BasketballLabels, ctx, game_pk, player: dict,
                              opp_factor_val, usage, sd)
     noun = labels.stat_noun(market_type)
     call = ("over" if side == "YES" else "under")
+    line_rate = hit_rate_vs_line(_recent_values(rows, stat), line)
     evidence = {
         f"expected_{stat}": round(mean, 3),
+        "recent_line_rate": list(line_rate) if line_rate else None,
         "per_minute_rate": round(rate, 4),
         "projected_minutes": minutes,
         "gamelog_games": n_games,
@@ -270,6 +275,24 @@ def _resolve_line(consensus, player_name, market_type, rows, stat, mean):
         return None, None, None
     import math
     return max(0.5, math.floor(pg) + 0.5), "season_median", None
+
+
+def _recent_values(rows, stat: str) -> list:
+    """The player's recent values for one stat (newest first, played games
+    only) — what the hit-rate trust stat counts against the line."""
+    out = []
+    for r in rows or []:
+        if not r.get("min") or float(r["min"]) <= 0:
+            continue
+        if stat == "pra":
+            parts = [r.get(k) for k in ("pts", "reb", "ast")]
+            out.append(sum(map(float, parts))
+                       if all(p is not None for p in parts) else None)
+        else:
+            key = {"points": "pts", "rebounds": "reb", "assists": "ast",
+                   "threes": "tpm"}[stat]
+            out.append(r.get(key))
+    return out
 
 
 def _per_game(rows, stat: str):

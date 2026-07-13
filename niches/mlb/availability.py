@@ -58,6 +58,61 @@ def build_injury_index(context: dict) -> dict:
     return index
 
 
+def build_team_injury_index(context: dict) -> dict:
+    """``{normalized_team_name: {"out": [player names]}}`` for every team on
+    today's ESPN scoreboard — the OPPONENT-side read (a weakened opposing
+    lineup is context the subject-scoped index can't see). Built once per scan;
+    ``{}`` when ESPN is unavailable."""
+    espn = (context or {}).get("espn_api")
+    if espn is None or not hasattr(espn, "get_scoreboard"):
+        return {}
+    try:
+        games = espn.get_scoreboard() or []
+    except Exception:  # noqa: BLE001 — availability is best-effort
+        return {}
+    name_by_tid: dict = {}
+    for g in games:
+        for tid_key, name_key in (("home_id", "home_team"),
+                                  ("away_id", "away_team"),
+                                  ("home_team_id", "home_team"),
+                                  ("away_team_id", "away_team")):
+            tid, name = g.get(tid_key), g.get(name_key)
+            if tid and name:
+                name_by_tid[tid] = name
+    index: dict = {}
+    for tid, team_name in name_by_tid.items():
+        try:
+            injuries = espn.get_team_injuries(tid) or []
+        except Exception:  # noqa: BLE001
+            continue
+        out_names = [inj.get("player") for inj in injuries
+                     if inj.get("player") and _is_out(inj.get("status"))]
+        if out_names:
+            index[_team_key(team_name)] = {"out": out_names}
+    return index
+
+
+def opp_injury_patch(meta: dict, context: dict) -> dict:
+    """The opponent-side injury read for a PITCHER prop: how many of the
+    opposing team's players are ruled OUT (a weakened lineup shifts K/hit
+    expectations). Stamped as evidence + a training feature — deliberately NOT
+    a probability factor until the settled record earns it a coefficient.
+    ``{}`` when the opponent or index is unknown."""
+    index = (context or {}).get("mlb_team_injury_index") or {}
+    opp_name = meta.get("opponent_team_name")
+    if not index or not opp_name:
+        return {}
+    rec = index.get(_team_key(opp_name))
+    if not rec or not rec.get("out"):
+        return {}
+    out = rec["out"]
+    return {"opp_injuries_out": len(out), "opp_out_names": out[:5]}
+
+
+def _team_key(name) -> str:
+    return " ".join(str(name or "").lower().split())
+
+
 def _is_out(status: str) -> bool:
     s = (status or "").lower()
     return any(m in s for m in _OUT_MARKERS)

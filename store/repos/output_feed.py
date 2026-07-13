@@ -27,7 +27,7 @@ COLUMNS = (
     "stage", "pending_json", "caveat",
     "grade", "calibrated_prob", "fair_american", "book_american",
     "ev_pct_offered", "simple_call", "pickem_tier", "pickem_call",
-    "sport",
+    "sport", "recent_hit_rate", "market_prob",
 )
 
 # The subset an in-place maturation (preliminary → final) is allowed to refresh:
@@ -42,6 +42,7 @@ MATURABLE_COLUMNS = (
     "thesis_ledger_id", "stage", "pending_json", "caveat",
     "grade", "calibrated_prob", "fair_american", "book_american",
     "ev_pct_offered", "simple_call", "pickem_tier", "pickem_call",
+    "recent_hit_rate", "market_prob",
 )
 
 # The insertable receipt columns (see output_feed.schema.result_row).
@@ -52,6 +53,22 @@ RESULT_COLUMNS = (
     "note", "model_prob", "confidence", "settled_at", "published_at",
     "sport",
 )
+
+
+def _line_move(side, prelim_event_prob, final_event_prob):
+    """The signed market move oriented to OUR side: the market's EVENT (over)
+    probability delta, flipped for a NO (under) call — so positive always
+    means 'the market moved toward us after we published'. None when either
+    read lacked a price."""
+    if prelim_event_prob is None or final_event_prob is None:
+        return None
+    try:
+        delta = float(final_event_prob) - float(prelim_event_prob)
+    except (TypeError, ValueError):
+        return None
+    if str(side or "").upper() in ("NO", "UNDER"):
+        delta = -delta
+    return round(delta, 4)
 
 
 class OutputFeedRepo:
@@ -108,6 +125,16 @@ class OutputFeedRepo:
             f"UPDATE output_feed_angles SET {sets} WHERE angle_id=?",
             (*(row.get(c) for c in MATURABLE_COLUMNS),
              int(existing["angle_id"])))
+        # The line-move signal: how far the market moved between the
+        # preliminary publish and this final read, oriented to OUR side
+        # (positive = the market came toward the call — pre-game steam, the
+        # live cousin of CLV). Only computable when both reads carried a price.
+        move = _line_move(existing.get("side"), existing.get("market_prob"),
+                          row.get("market_prob"))
+        if move is not None:
+            self._db.execute(
+                "UPDATE output_feed_angles SET line_move=? WHERE angle_id=?",
+                (move, int(existing["angle_id"])))
         return "matured"
 
     def invalidate(self, angle_id: int, reason: str,

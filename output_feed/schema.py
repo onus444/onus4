@@ -106,6 +106,12 @@ def angle_row(card: dict, game: dict | None = None, *,
         # the odds fields above. Both read the SAME calibrated_prob.
         "pickem_tier": card.get("pickem_tier"),
         "pickem_call": card.get("pickem_call"),
+        # Trust signals (v1-additive): the market's event probability at this
+        # publish (what line_move is measured from at maturation) and the
+        # player's own recent hit-rate vs this line ('cleared in 7 of last
+        # 10'). line_move itself is repo-computed at maturation.
+        "market_prob": card.get("market_prob"),
+        "recent_hit_rate": card.get("recent_hit_rate"),
         "reasons_json": json.dumps(reasons) if reasons else None,
         "thesis_ledger_id": thesis_ledger_id,
         "validation_gated": 1,

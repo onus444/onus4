@@ -144,6 +144,9 @@ class MLBPitcherStrikeoutsModel(QuantModel):
                 "opponent_team_id": metadata.get("opponent_team_id"),
                 "matched_game_pk": metadata.get("matched_game_pk"),
                 "matchup_history": mh,
+                "recent_line_rate": metadata.get("recent_line_rate"),
+                "opp_injuries_out": metadata.get("opp_injuries_out"),
+                "opp_out_names": metadata.get("opp_out_names"),
                 "consensus_prob_over": (consensus_info["prob"]
                                         if consensus_info else None),
             },
