@@ -44,6 +44,11 @@ class TheOddsAPINormalizer:
 
     def __init__(self, source) -> None:
         self.source = source
+        # Label meta with the actual instance's name (the WNBA instance
+        # registers as 'the_odds_api_wnba'), so provenance stays truthful.
+        instance_name = getattr(source, "name", None)
+        if instance_name:
+            self.source_name = str(instance_name)
 
     def get_consensus_board(self) -> ConsensusBoard:
         """Every upcoming MLB game's de-vigged consensus, or an empty board with

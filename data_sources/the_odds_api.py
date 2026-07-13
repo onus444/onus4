@@ -1,10 +1,14 @@
-"""The Odds API — bookmaker CONSENSUS odds for MLB (https://the-odds-api.com).
+"""The Odds API — bookmaker CONSENSUS odds, one instance per sport
+(https://the-odds-api.com).
 
-A dumb pipe (no prediction logic): it fetches sportsbook odds for MLB games and
-reduces the many bookmakers to a single median consensus per outcome. The MLB
-niche treats that consensus as a sharp external prior to anchor its sabermetric
-quant against, and as the disagreement signal that makes Kalshi market selection
-more intentional.
+A dumb pipe (no prediction logic): it fetches sportsbook odds for one sport's
+games and reduces the many bookmakers to a single median consensus per outcome.
+A niche treats that consensus as a sharp external prior to anchor its quant
+against. The class is SPORT-PARAMETERIZED: the default instance is MLB
+(``baseball_mlb``); a second registered instance serves basketball
+(``basketball_wnba``, later ``basketball_nba``) under its own source name. All
+instances share ONE monthly credit budget, because The Odds API meters per API
+key — not per sport.
 
 Budget discipline is the defining feature here. The free tier is 500 credits per
 calendar month; one ``/odds`` request returns moneyline + totals for EVERY MLB
@@ -33,27 +37,41 @@ from data_sources.quota import MonthlyCreditBudget
 
 log = logging.getLogger(__name__)
 
-# The Odds API sport key for Major League Baseball.
+# The Odds API sport key for Major League Baseball — the default instance.
 SPORT_KEY = "baseball_mlb"
+
+# The budget bucket every instance shares: The Odds API meters credits per API
+# KEY, so the MLB and basketball instances must draw from one tracked pool or
+# the plan's allowance would be double-counted.
+_BUDGET_KEY = "the_odds_api"
 
 
 class TheOddsAPISource(DataSource):
     name = "the_odds_api"
     description = (
-        "Bookmaker consensus odds for MLB (The Odds API). Query "
-        "{kind: 'odds'} returns one record per upcoming MLB game with the "
+        "Bookmaker consensus odds for ONE sport per instance (The Odds API; "
+        "the default instance is MLB, 'the_odds_api_wnba' serves WNBA). Query "
+        "{kind: 'odds'} returns one record per upcoming game with the "
         "median moneyline (h2h) and totals (over/under) across US sportsbooks — "
-        "a sharp external prior to compare against Kalshi prices. Featured "
-        "markets only; player props are not fetched (credit budget). Requires "
-        "THE_ODDS_API_KEY; free tier is 500 credits/month and the source stops "
-        "calling when its monthly budget is spent, resuming next month."
+        "a sharp external prior for the niche's quant. Event-odds queries fetch "
+        "player props per game. Requires THE_ODDS_API_KEY; every instance "
+        "shares one monthly credit budget (the provider meters per key) and "
+        "stops calling when it's spent, resuming next month."
     )
     # Polite spacing; the budget guard is the real limiter, not the interval.
     min_request_interval = 2.0
     cache_ttl = 3600.0
 
-    def __init__(self, config=None, memory=None) -> None:
+    def __init__(self, config=None, memory=None, *, sport_key: str | None = None,
+                 name: str | None = None,
+                 default_prop_markets: list | None = None) -> None:
         super().__init__()
+        # Per-instance identity: the default instance keeps the class name
+        # ("the_odds_api", MLB); a second sport registers under its own name
+        # (e.g. "the_odds_api_wnba") with its Odds-API sport key.
+        if name:
+            self.name = name
+        self.sport_key = sport_key or SPORT_KEY
         self.base_url = cfg_get(config, "the_odds_api_base",
                                 "https://api.the-odds-api.com/v4").rstrip("/")
         self.api_key = cfg_get(config, "the_odds_api_key", "")
@@ -64,11 +82,12 @@ class TheOddsAPISource(DataSource):
         self.cache_ttl = float(cfg_get(config, "the_odds_api_cache_seconds",
                                        3600.0))
         budget = cfg_get(config, "the_odds_api_monthly_credit_budget", 480)
-        self.budget = MonthlyCreditBudget(self.name, budget, memory=memory)
-        # Phase 2 seam (player props / event-odds), off by default.
+        # SHARED across instances — the provider meters per key, not per sport.
+        self.budget = MonthlyCreditBudget(_BUDGET_KEY, budget, memory=memory)
+        # Player props / event-odds seam, off by default.
         self.event_odds_enabled = bool(
             cfg_get(config, "the_odds_api_event_odds_enabled", False))
-        self.player_prop_markets = cfg_get(
+        self.player_prop_markets = default_prop_markets or cfg_get(
             config, "the_odds_api_player_prop_markets", ["batter_home_runs"])
 
     # ------------------------------------------------------------------
@@ -101,7 +120,7 @@ class TheOddsAPISource(DataSource):
             return {"backend": "rate_limited", "data": []}
         markets = ",".join(self.markets) if isinstance(
             self.markets, (list, tuple)) else str(self.markets)
-        url = f"{self.base_url}/sports/{SPORT_KEY}/odds"
+        url = f"{self.base_url}/sports/{self.sport_key}/odds"
         params = {"regions": self.regions, "markets": markets,
                   "oddsFormat": "decimal", "apiKey": self.api_key}
         try:
@@ -141,7 +160,7 @@ class TheOddsAPISource(DataSource):
         if not self.budget.can_spend(1):
             return {"backend": "rate_limited", "kind": "historical_events",
                     "data": []}
-        url = f"{self.base_url}/historical/sports/{SPORT_KEY}/events"
+        url = f"{self.base_url}/historical/sports/{self.sport_key}/events"
         params = {"date": str(date), "apiKey": self.api_key}
         return self._get_and_record(url, params, "historical_events", 1)
 
@@ -165,7 +184,7 @@ class TheOddsAPISource(DataSource):
                     "data": []}
         mkts = ",".join(markets) if isinstance(markets, (list, tuple)) \
             else str(markets)
-        url = (f"{self.base_url}/historical/sports/{SPORT_KEY}/events/"
+        url = (f"{self.base_url}/historical/sports/{self.sport_key}/events/"
                f"{event_id}/odds")
         params = {"date": str(date), "regions": self.regions, "markets": mkts,
                   "oddsFormat": "decimal", "apiKey": self.api_key}
@@ -207,7 +226,7 @@ class TheOddsAPISource(DataSource):
             return {"backend": "rate_limited", "kind": "event_odds", "data": []}
         mkts = ",".join(markets) if isinstance(markets, (list, tuple)) \
             else str(markets)
-        url = f"{self.base_url}/sports/{SPORT_KEY}/events/{event_id}/odds"
+        url = f"{self.base_url}/sports/{self.sport_key}/events/{event_id}/odds"
         params = {"regions": self.regions, "markets": mkts,
                   "oddsFormat": "decimal", "apiKey": self.api_key}
         try:
@@ -356,12 +375,12 @@ class TheOddsAPISource(DataSource):
         for bk in event.get("bookmakers", []) or []:
             for mkt in bk.get("markets", []) or []:
                 key = str(mkt.get("key") or "")
-                # Any player-prop market (batter_*/pitcher_*): the de-vig is
-                # generic over the two complementary sides (Yes/No or
-                # Over/Under), so a newly REQUESTED market works without a
-                # whitelist edit here — the credit-capped request list decides
-                # what's fetched, not this parser.
-                if not key.startswith(("batter_", "pitcher_")):
+                # Any player-prop market (MLB's batter_*/pitcher_*, basketball's
+                # player_*): the de-vig is generic over the two complementary
+                # sides (Yes/No or Over/Under), so a newly REQUESTED market
+                # works without a whitelist edit here — the credit-capped
+                # request list decides what's fetched, not this parser.
+                if not key.startswith(("batter_", "pitcher_", "player_")):
                     continue
                 # Group this book's outcomes by player so we can de-vig the
                 # two complementary sides (Yes/No or Over/Under) together.

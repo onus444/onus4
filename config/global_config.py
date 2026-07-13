@@ -478,6 +478,12 @@ class GlobalConfig:
                                                  "batter_hits_runs_rbis",
                                                  "pitcher_strikeouts",
                                                  "pitcher_outs"]
+        # WNBA player-prop markets (the 'the_odds_api_wnba' instance's default
+        # request set) — the five Chalkboard-style props the basketball niche
+        # models. Same market keys as the NBA, so the NBA copy reuses this list.
+        self.the_odds_api_wnba_player_prop_markets = [
+            "player_points", "player_rebounds", "player_assists",
+            "player_threes", "player_points_rebounds_assists"]
         # Cap on how many distinct games per day we'll spend event-odds credits
         # on. On the paid plan this covers a full slate (max ~15 games); the
         # delivery-window filter below concentrates spend on games about to start.

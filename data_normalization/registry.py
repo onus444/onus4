@@ -42,6 +42,10 @@ _NORMALIZER_CLASSES = {
     "kalshi_odds": KalshiOddsNormalizer,
     "polymarket_odds": PolymarketOddsNormalizer,
     "the_odds_api": TheOddsAPINormalizer,
+    # The basketball (WNBA) instance of the same source class — the normalizer
+    # is sport-agnostic (it de-vigs whatever two-way prices the source returns),
+    # so both instances share one normalizer class under their own names.
+    "the_odds_api_wnba": TheOddsAPINormalizer,
     "sportsdataio": SportsDataIONormalizer,
 }
 

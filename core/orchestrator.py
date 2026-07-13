@@ -151,6 +151,14 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
         # budget-spent; SportsDataIO stays inert until a paid key flips it on.
         if cfg_get(config, "the_odds_api_enabled", True):
             register_source(TheOddsAPISource(config, memory=self.memory))
+            # Basketball (WNBA) instance — same API key, same SHARED monthly
+            # credit budget (the provider meters per key, not per sport). Inert
+            # until a niche queries it, so registering is free.
+            register_source(TheOddsAPISource(
+                config, memory=self.memory,
+                sport_key="basketball_wnba", name="the_odds_api_wnba",
+                default_prop_markets=cfg_get(
+                    config, "the_odds_api_wnba_player_prop_markets", None)))
         register_source(SportsDataIOSource(config, memory=self.memory))
 
         self.niches = build_niches(config)
