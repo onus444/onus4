@@ -1298,6 +1298,70 @@ def _mem_042_output_feed_sport(conn: sqlite3.Connection) -> None:
                  "ON output_feed_angles (sport, date_ct)")
 
 
+@MEMORY.register(43, "wnba_thesis_tables")
+def _mem_043_wnba_thesis_tables(conn: sqlite3.Connection) -> None:
+    """The WNBA's OWN graded ledger + gate-rejection tables — byte-for-byte
+    mirrors of the MLB pair, served by the same sport-parameterized ThesisRepo.
+
+    Per-sport tables (not a sport column on the MLB ledger) so each sport's
+    track record — the fuel for calibration, baselines, ROI/CLV learning, and
+    market-shrink trust — is isolated by construction: a cold-start WNBA can
+    never dilute MLB's settled history, and the NBA copy later gets its own
+    fresh pair the same way."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS wnba_thesis_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            game_pk INTEGER,
+            player TEXT NOT NULL,
+            player_id INTEGER,
+            market_type TEXT NOT NULL,
+            line REAL,
+            threshold_mode TEXT,
+            side TEXT NOT NULL,
+            model_prob REAL,
+            baseline REAL,
+            conviction REAL,
+            date_ct TEXT,
+            created_at TEXT,
+            outcome INTEGER,
+            actual_value REAL,
+            settled_at TEXT,
+            evidence_json TEXT,
+            edge REAL,
+            confidence REAL,
+            opposing_pitcher TEXT,
+            kalshi_market_id TEXT,
+            features_json TEXT,
+            market_prob REAL,
+            edge_vs_market REAL,
+            bet_recommended INTEGER,
+            expected_value REAL,
+            expected_stat TEXT,
+            closing_market_prob REAL,
+            clv REAL,
+            UNIQUE (game_pk, player, market_type)
+        );
+        CREATE INDEX IF NOT EXISTS idx_wnba_thesis_pending
+            ON wnba_thesis_ledger (outcome, game_pk);
+        CREATE INDEX IF NOT EXISTS idx_wnba_thesis_type
+            ON wnba_thesis_ledger (market_type, side, outcome);
+        CREATE TABLE IF NOT EXISTS wnba_angle_rejections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            game_pk INTEGER,
+            player TEXT,
+            player_id INTEGER,
+            market_type TEXT,
+            side TEXT,
+            reason TEXT NOT NULL,
+            date_ct TEXT,
+            created_at TEXT,
+            UNIQUE (game_pk, player, market_type, reason)
+        );
+        CREATE INDEX IF NOT EXISTS idx_wnba_angle_rejections_date
+            ON wnba_angle_rejections (date_ct, reason);
+    """)
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================

@@ -19,9 +19,17 @@ from typing import Optional
 from store.db import now_iso
 
 
-class MLBThesisRepo:
-    def __init__(self, db) -> None:
+class ThesisRepo:
+    """Sport-parameterized: the default tables are MLB's; a second sport passes
+    its own (``wnba_thesis_ledger`` / ``wnba_angle_rejections``) and gets the
+    identical ledger machinery — record, settle, ROI/calibration/CLV reads —
+    over its own isolated track record."""
+
+    def __init__(self, db, table: str = "mlb_thesis_ledger",
+                 rejections_table: str = "mlb_angle_rejections") -> None:
         self._db = db
+        self._t = table
+        self._rej = rejections_table
 
     # -------------------------------------------------------------- writes
     def record(self, thesis: dict) -> None:
@@ -39,7 +47,7 @@ class MLBThesisRepo:
         features = thesis.get("features")
         features_json = json.dumps(features, default=str) if features else None
         self._db.execute(
-            "INSERT OR IGNORE INTO mlb_thesis_ledger "
+            f"INSERT OR IGNORE INTO {self._t} "
             "(game_pk, player, player_id, market_type, line, threshold_mode, "
             "side, model_prob, baseline, conviction, date_ct, created_at, "
             "edge, confidence, opposing_pitcher, kalshi_market_id, evidence_json, "
@@ -69,7 +77,7 @@ class MLBThesisRepo:
         if not reason:
             return
         self._db.execute(
-            "INSERT OR IGNORE INTO mlb_angle_rejections "
+            f"INSERT OR IGNORE INTO {self._rej} "
             "(game_pk, player, player_id, market_type, side, reason, date_ct, "
             "created_at) VALUES (?,?,?,?,?,?,?,?)",
             (angle.get("game_pk"), angle.get("player"), angle.get("player_id"),
@@ -81,7 +89,7 @@ class MLBThesisRepo:
         "N angles suppressed for data-integrity" number the public track record
         cites. Pure read."""
         rows = self._db.query(
-            "SELECT reason, COUNT(*) AS n FROM mlb_angle_rejections "
+            f"SELECT reason, COUNT(*) AS n FROM {self._rej} "
             "GROUP BY reason ORDER BY n DESC")
         by_reason = {str(r["reason"]): int(r["n"]) for r in rows}
         return {"total": sum(by_reason.values()), "by_reason": by_reason}
@@ -91,7 +99,7 @@ class MLBThesisRepo:
         """Stamp a thesis's real outcome (1 = the lean was right). No-op if already
         settled (only rows with NULL outcome are touched)."""
         self._db.execute(
-            "UPDATE mlb_thesis_ledger SET outcome=?, actual_value=?, settled_at=? "
+            f"UPDATE {self._t} SET outcome=?, actual_value=?, settled_at=? "
             "WHERE id=? AND outcome IS NULL",
             (1 if outcome_won else 0, actual_value, now_iso(), int(thesis_id)))
 
@@ -104,7 +112,7 @@ class MLBThesisRepo:
         if game_pk is None or not (player and market_type):
             return None
         rows = self._db.query(
-            "SELECT id FROM mlb_thesis_ledger WHERE game_pk=? AND player=? "
+            f"SELECT id FROM {self._t} WHERE game_pk=? AND player=? "
             "AND market_type=? LIMIT 1", (int(game_pk), player, market_type))
         return int(rows[0]["id"]) if rows else None
 
@@ -112,7 +120,7 @@ class MLBThesisRepo:
         """Distinct game_pks that still have unsettled theses — the caller decides
         which of those games are final before settling them."""
         rows = self._db.query(
-            "SELECT DISTINCT game_pk FROM mlb_thesis_ledger "
+            f"SELECT DISTINCT game_pk FROM {self._t} "
             "WHERE outcome IS NULL AND game_pk IS NOT NULL LIMIT ?",
             (int(max(1, limit)),))
         return [int(r["game_pk"]) for r in rows]
@@ -122,7 +130,7 @@ class MLBThesisRepo:
         if game_pk is None:
             return []
         rows = self._db.query(
-            "SELECT * FROM mlb_thesis_ledger WHERE game_pk=? AND outcome IS NULL",
+            f"SELECT * FROM {self._t} WHERE game_pk=? AND outcome IS NULL",
             (int(game_pk),))
         return [dict(r) for r in rows]
 
@@ -132,7 +140,7 @@ class MLBThesisRepo:
         generator treats an unproven type as neutral."""
         rows = self._db.query(
             "SELECT COUNT(*) AS games, COALESCE(SUM(outcome),0) AS wins "
-            "FROM mlb_thesis_ledger WHERE market_type=? AND side=? "
+            f"FROM {self._t} WHERE market_type=? AND side=? "
             "AND outcome IS NOT NULL", (market_type, side))
         games = int(rows[0]["games"]) if rows else 0
         wins = int(rows[0]["wins"]) if rows else 0
@@ -144,7 +152,7 @@ class MLBThesisRepo:
         auditor and the dashboard 'which angles actually win' panel."""
         rows = self._db.query(
             "SELECT market_type, side, COUNT(*) AS games, "
-            "COALESCE(SUM(outcome),0) AS wins FROM mlb_thesis_ledger "
+            f"COALESCE(SUM(outcome),0) AS wins FROM {self._t} "
             "WHERE outcome IS NOT NULL GROUP BY market_type, side "
             "HAVING games >= ? ORDER BY games DESC", (int(max(1, min_games)),))
         out = []
@@ -165,7 +173,7 @@ class MLBThesisRepo:
         context. Pure read + arithmetic (no model logic)."""
         rows = self._db.query(
             "SELECT market_type, side, outcome, market_prob, bet_recommended "
-            "FROM mlb_thesis_ledger WHERE outcome IS NOT NULL "
+            f"FROM {self._t} WHERE outcome IS NOT NULL "
             "AND market_prob IS NOT NULL AND market_prob > 0")
         buckets: dict[tuple, dict] = {}
         for r in rows:
@@ -197,7 +205,7 @@ class MLBThesisRepo:
         un-priced) type neutral instead of fading a longshot for its low win
         rate."""
         rows = self._db.query(
-            "SELECT outcome, market_prob FROM mlb_thesis_ledger "
+            f"SELECT outcome, market_prob FROM {self._t} "
             "WHERE market_type=? AND side=? AND outcome IS NOT NULL "
             "AND market_prob IS NOT NULL AND market_prob > 0",
             (market_type, side))
@@ -212,7 +220,7 @@ class MLBThesisRepo:
         """Stamp a row's closing-line grade. Only fills empty grades (a closing
         line is a fact — never re-graded)."""
         self._db.execute(
-            "UPDATE mlb_thesis_ledger SET closing_market_prob=?, clv=? "
+            f"UPDATE {self._t} SET closing_market_prob=?, clv=? "
             "WHERE id=? AND closing_market_prob IS NULL",
             (closing_market_prob, clv, int(thesis_id)))
 
@@ -222,7 +230,7 @@ class MLBThesisRepo:
         weight (an over side and an under side can have opposite sharpness, as
         the strikeout ledger proved). Pure read + arithmetic."""
         rows = self._db.query(
-            "SELECT market_type, side, clv FROM mlb_thesis_ledger "
+            f"SELECT market_type, side, clv FROM {self._t} "
             "WHERE clv IS NOT NULL")
         buckets: dict[tuple, list[float]] = {}
         for r in rows:
@@ -246,7 +254,7 @@ class MLBThesisRepo:
         (positive = our calls beat the close on average — the sharpest quality
         signal) and ``beat_close_rate``. Pure read + arithmetic."""
         rows = self._db.query(
-            "SELECT market_type, clv FROM mlb_thesis_ledger "
+            f"SELECT market_type, clv FROM {self._t} "
             "WHERE clv IS NOT NULL")
         buckets: dict[str, list[float]] = {}
         for r in rows:
@@ -274,7 +282,7 @@ class MLBThesisRepo:
             "            WHEN confidence >= 0.45 THEN 'medium' "
             "            ELSE 'low' END AS tier, "
             "       COUNT(*) AS games, COALESCE(SUM(outcome),0) AS wins "
-            "FROM mlb_thesis_ledger "
+            f"FROM {self._t} "
             "WHERE outcome IS NOT NULL AND confidence IS NOT NULL "
             "GROUP BY tier")
         order = {"high": 0, "medium": 1, "low": 2}
@@ -299,7 +307,7 @@ class MLBThesisRepo:
         count. Pure read + arithmetic."""
         rows = self._db.query(
             "SELECT market_type, expected_value, actual_value "
-            "FROM mlb_thesis_ledger WHERE outcome IS NOT NULL "
+            f"FROM {self._t} WHERE outcome IS NOT NULL "
             "AND expected_value IS NOT NULL AND actual_value IS NOT NULL")
         buckets: dict[str, dict] = {}
         for r in rows:
@@ -327,7 +335,7 @@ class MLBThesisRepo:
         side). The honest 'is the model's number true' measure — a small gap means
         well-calibrated even when raw win rate looks low. Pure read + arithmetic."""
         rows = self._db.query(
-            "SELECT market_type, side, model_prob, outcome FROM mlb_thesis_ledger "
+            f"SELECT market_type, side, model_prob, outcome FROM {self._t} "
             "WHERE outcome IS NOT NULL AND model_prob IS NOT NULL")
         buckets: dict[str, dict] = {}
         for r in rows:
@@ -358,7 +366,7 @@ class MLBThesisRepo:
         probability, the outcome, and the actual stat. Pure read."""
         rows = self._db.query(
             "SELECT market_type, side, line, threshold_mode, model_prob, "
-            "confidence, outcome, actual_value FROM mlb_thesis_ledger "
+            f"confidence, outcome, actual_value FROM {self._t} "
             "WHERE outcome IS NOT NULL ORDER BY settled_at DESC, id DESC LIMIT ?",
             (int(max(1, limit)),))
         return [dict(r) for r in rows]
@@ -370,7 +378,7 @@ class MLBThesisRepo:
         rows = self._db.query(
             "SELECT id, game_pk, date_ct, player, market_type, side, line, "
             "threshold_mode, model_prob, confidence, outcome, actual_value, "
-            "features_json FROM mlb_thesis_ledger "
+            f"features_json FROM {self._t} "
             "WHERE outcome IS NOT NULL ORDER BY settled_at DESC, id DESC LIMIT ?",
             (int(max(1, limit)),))
         return [dict(r) for r in rows]
@@ -381,7 +389,7 @@ class MLBThesisRepo:
         angles are. Pure read."""
         rows = self._db.query(
             "SELECT player, player_id, market_type, side, confidence, "
-            "evidence_json, date_ct FROM mlb_thesis_ledger ORDER BY id DESC "
+            f"evidence_json, date_ct FROM {self._t} ORDER BY id DESC "
             "LIMIT ?", (int(max(1, limit)),))
         return [dict(r) for r in rows]
 
@@ -390,7 +398,11 @@ class MLBThesisRepo:
         half of a full MLB wipe (both tables are MLB-only, no niche column).
         Returns thesis rows removed."""
         n = self._db.query(
-            "SELECT COUNT(*) AS c FROM mlb_thesis_ledger")[0]["c"]
-        self._db.execute("DELETE FROM mlb_thesis_ledger")
-        self._db.execute("DELETE FROM mlb_angle_rejections")
+            f"SELECT COUNT(*) AS c FROM {self._t}")[0]["c"]
+        self._db.execute(f"DELETE FROM {self._t}")
+        self._db.execute(f"DELETE FROM {self._rej}")
         return int(n)
+
+
+# Back-compat alias — every existing import keeps working.
+MLBThesisRepo = ThesisRepo

@@ -79,6 +79,13 @@ class MarketMemory:
         self.mlb_ticker_patterns = MLBTickerPatternRepo(self._db)
         self.mlb_matchup = MLBMatchupRepo(self._db)
         self.mlb_thesis = MLBThesisRepo(self._db)
+        # The WNBA's graded ledger — the SAME sport-parameterized repo over its
+        # own isolated tables, so its cold-start learning never touches MLB's
+        # settled history. Every consumer resolves it by the naming convention
+        # (memory.{sport}_thesis).
+        self.wnba_thesis = MLBThesisRepo(
+            self._db, table="wnba_thesis_ledger",
+            rejections_table="wnba_angle_rejections")
         self.output_feed = OutputFeedRepo(self._db)
         self.api_credits = ApiCreditRepo(self._db)
         self.titled_tuesday = TitledTuesdayRepo(self._db)
