@@ -13,7 +13,8 @@ import pytest
 from config.global_config import GlobalConfig
 
 _WEBHOOK_VARS = ["DISCORD_WEBHOOK_CHESS", "DISCORD_WEBHOOK_ESPORTS",
-                 "DISCORD_WEBHOOK_CS2", "DISCORD_SYSTEM_WEBHOOK",
+                 "DISCORD_WEBHOOK_CS2", "DISCORD_WEBHOOK_MLB",
+                 "DISCORD_WEBHOOK_WNBA", "DISCORD_SYSTEM_WEBHOOK",
                  "DISCORD_WEBHOOK_URL"]
 
 
@@ -50,6 +51,16 @@ def test_cs2_takes_precedence_when_both_set(monkeypatch):
     cfg = GlobalConfig()
     # Canonical CS2 webhook wins; the legacy var is ignored when CS2 is set.
     assert cfg.discord_niche_webhooks["cs2"] == "https://discord.test/cs2"
+
+
+def test_wnba_webhook_env_var_is_read(monkeypatch):
+    # Regression: the niche list in _load_niche_webhooks omitted "wnba" when
+    # the basketball niche shipped, so DISCORD_WEBHOOK_WNBA was silently never
+    # read no matter what an operator set it to. WNBA marketing fell back to
+    # the system webhook (or dropped entirely) instead of its own channel.
+    monkeypatch.setenv("DISCORD_WEBHOOK_WNBA", "https://discord.test/wnba")
+    cfg = GlobalConfig()
+    assert cfg.discord_niche_webhooks["wnba"] == "https://discord.test/wnba"
 
 
 def test_cs2_routes_to_cs2_channel_via_reporter(monkeypatch):

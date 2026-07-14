@@ -752,7 +752,7 @@ class GlobalConfig:
         import logging
         log = logging.getLogger(__name__)
         result = {}
-        for niche in ["chess", "cs2", "mlb"]:
+        for niche in ["chess", "cs2", "mlb", "wnba"]:
             url = os.environ.get(f"DISCORD_WEBHOOK_{niche.upper()}", "")
             if url:
                 result[niche] = url
