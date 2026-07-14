@@ -110,10 +110,12 @@ class BasketballAngle:
 def build_game_angles(game: dict, ctx: dict) -> list[BasketballAngle]:
     """Every selected lean for one slate game. ``ctx`` is the per-scan bundle
     the niche assembled: ``data`` (BasketballData), ``labels``, ``env`` (team
-    env dict), ``consensus`` (a ``for_player(name, market_type)`` lookup or
-    None), ``injuries_by_team`` ({team_id: [records]}), and optional
-    ``prob_adjust_fn(market_type, p)`` (the learned calibration shift).
-    Best-effort per player — one broken log never drops the game."""
+    env dict), ``{sport}_prop_consensus`` (a ``for_player(name, market_type)``
+    lookup or None — the SAME key ``attach_staking`` and MLB read, so the market
+    line reaches both the thesis and the calibrator), ``injuries_by_team``
+    ({team_id: [records]}), and optional ``prob_adjust_fn(market_type, p)`` (the
+    learned calibration shift). Best-effort per player — one broken log never
+    drops the game."""
     data, labels = ctx.get("data"), ctx.get("labels")
     if data is None or labels is None:
         return []
@@ -176,7 +178,7 @@ def _stat_angle(labels: BasketballLabels, ctx, game_pk, player: dict,
         if out_logs else 1.0
     mean = models.expected_value(rate, minutes, opp_factor_val, usage)
     line, line_source, market_rec = _resolve_line(
-        ctx.get("consensus"), player.get("player"), market_type, rows, stat,
+        _consensus(ctx), player.get("player"), market_type, rows, stat,
         mean)
     if line is None or mean is None:
         return None
@@ -369,6 +371,16 @@ def _availability(ctx, team_id) -> tuple[set, set]:
                                        "doubtful", "probable")):
             q_keys.add(name)
     return out_keys, q_keys
+
+
+def _consensus(ctx):
+    """The prop consensus the niche published, read by the SAME
+    ``{sport}_prop_consensus`` convention MLB and ``attach_staking`` use — so
+    the market line reaches the thesis (which prices the model's line against it)
+    and the calibrator alike. None when odds aren't wired (season-median
+    fallback). Previously the thesis read a bare ``ctx['consensus']`` the niche
+    never set, so the market line silently never reached it."""
+    return ctx.get(f"{ctx.get('sport', '')}_prop_consensus")
 
 
 def _name_key(name) -> str:

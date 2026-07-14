@@ -124,7 +124,55 @@ def main() -> int:
     print(f"\nteam env over {len(finals)} final(s): {len(env)} team(s)")
     if tid is not None:
         print("  opponent_factor vs home team:", opponent_factor(env, tid))
+
+    _probe_prop_consensus()
     return 0
+
+
+def _probe_prop_consensus() -> None:
+    """Does The Odds API actually return WNBA player-prop lines? This is the
+    difference between 'firmed calibrated_prob' and 'early read forever' — an
+    angle only calibrates when a book quotes the player. Prints the board size
+    and a sample player line per game so the provider side is confirmed. Costs a
+    few Odds-API credits; skipped when no key is set."""
+    print("\n--- prop consensus (the_odds_api_wnba) ---")
+    try:
+        from config.global_config import GlobalConfig
+        from data_normalization.normalizers.the_odds_api import \
+            TheOddsAPINormalizer
+        from data_sources.the_odds_api import TheOddsAPISource
+    except Exception as exc:  # noqa: BLE001
+        print("  (skipped — import failed:", exc, ")")
+        return
+    cfg = GlobalConfig()
+    if not getattr(cfg, "the_odds_api_key", ""):
+        print("  (skipped — no THE_ODDS_API_KEY set)")
+        return
+    src = TheOddsAPISource(
+        cfg, sport_key="basketball_wnba", name="the_odds_api_wnba",
+        default_prop_markets=cfg.the_odds_api_wnba_player_prop_markets)
+    norm = TheOddsAPINormalizer(src)
+    board = norm.get_consensus_board()
+    games = getattr(board, "games", []) or []
+    print(f"  consensus board: {len(games)} game(s)  meta={board.meta.empty_reason}")
+    quoted = 0
+    for g in games[:4]:
+        eid = getattr(g, "event_id", None)
+        props = norm.get_player_props(
+            eid, cfg.the_odds_api_wnba_player_prop_markets) if eid else []
+        print(f"  {getattr(g, 'away_team', '?')} @ {getattr(g, 'home_team', '?')}"
+              f": {len(props)} player-prop line(s)")
+        for p in props[:3]:
+            print("    ", {k: p.get(k) for k in ("player", "market_key",
+                                                 "point", "prob", "pos_dec")})
+        quoted += len(props)
+    if quoted:
+        print(f"  => {quoted} lines seen — angles for these players WILL firm "
+              "(calibrated_prob set).")
+    else:
+        print("  => NO player-prop lines returned — angles stay early reads and "
+              "are dropped at the firm deadline. That's the provider, not the "
+              "engine.")
 
 
 if __name__ == "__main__":

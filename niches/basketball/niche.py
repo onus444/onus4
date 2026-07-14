@@ -144,18 +144,32 @@ class BasketballNiche(Niche):
         stamp_display(cards, self.labels.angle_call_label)
         stamp_pickem(cards, ctx.get(f"{self.league.key}_side_track"),
                      self.labels.angle_call_label)
-        final = self._is_final_publish(game, now)
-        if final:
-            self._record_theses(cards)
+        # Firm-or-drop: past the deadline (injury report final, lines up), an
+        # angle a market line never priced is not a real angle — withhold it
+        # (invalidating any already-published early read) rather than leave a
+        # "line firming up" card null-priced in front of a buyer at tip.
+        from props_core.firm_deadline import firm_or_drop
+        keep, drop = firm_or_drop(
+            cards, deadline_passed=self._firm_deadline_passed(game, now))
+        self._withhold(game, drop)
+        # Record ONLY the firmed final calls to the ledger — those are the ones
+        # that carry a real price and will settle/grade. An early read isn't
+        # graded until a line matures it to final.
+        from niches.basketball.staging import FINAL
+        staged = stage_cards(keep, final=self._is_final_publish(game, now))
+        final_cards = [c for c, stage, _ in staged if stage == FINAL]
+        if final_cards:
+            self._record_theses(final_cards)
         from output_feed.publisher import publish_game_angles
         n = publish_game_angles(
             self.memory, {"home_team": game.get("home_team"),
                           "away_team": game.get("away_team"),
                           "game_datetime": game.get("game_datetime")},
-            cards, final=final, sport=self.league.key, stage_fn=stage_cards)
-        log.info("%s: published %d angle(s) for %s (%s)", self.name, n,
-                 game.get("game_id"), "final" if final else "preliminary")
-        return {"theses_status": "ready", "theses": cards}
+            keep, final=self._is_final_publish(game, now),
+            sport=self.league.key, stage_fn=stage_cards)
+        log.info("%s: published %d angle(s) for %s (%d firmed, %d withheld)",
+                 self.name, n, game.get("game_id"), len(final_cards), len(drop))
+        return {"theses_status": "ready", "theses": keep}
 
     def _build_ctx(self, data, games: list) -> dict:
         """The per-scan bundle every game's build shares — env, injuries,
@@ -254,6 +268,42 @@ class BasketballNiche(Niche):
                                  f"{self.league.key}_final_lead_minutes", 75))
         tip = _epoch(game.get("game_datetime"))
         return tip is None or (tip - now) <= lead_min * 60.0
+
+    def _firm_deadline_passed(self, game: dict, now: float) -> bool:
+        """Whether the firm-or-drop deadline has passed for this game — a set
+        window before tip (the injury report finalizes, the book's lines are
+        up), after which an angle no market line ever priced is withheld. An
+        unparseable tip never forces a drop (fail open on a bad timestamp)."""
+        mins = float(cfg_get(self.config,
+                             f"{self.league.key}_firm_deadline_minutes", 45))
+        tip = _epoch(game.get("game_datetime"))
+        return tip is not None and (tip - now) <= mins * 60.0
+
+    def _withhold(self, game: dict, drop_cards: list) -> None:
+        """Pull the dropped early reads: invalidate any already-published,
+        not-yet-final row for a card the deadline withheld, so a buyer who saw
+        the early read is told honestly instead of left holding a null-priced
+        'line firming up' call at tip. Best-effort; a never-published drop simply
+        isn't published (it's absent from ``keep``)."""
+        if not drop_cards:
+            return
+        repo = getattr(self.memory, "output_feed", None) if self.memory else None
+        if repo is None:
+            return
+        pk = _int(game.get("game_id") or game.get("game_pk"))
+        try:
+            published = {(r.get("player"), r.get("market_type")): r
+                         for r in repo.angles_for_game(pk)}
+            dead = [r.get("angle_id") for c in drop_cards
+                    if (r := published.get((c.get("player"),
+                                            c.get("market_type"))))
+                    and not r.get("invalidated") and r.get("stage") != "final"]
+            if dead:
+                from output_feed import invalidate_game_angles
+                from props_core.firm_deadline import DROP_UNFIRMED
+                invalidate_game_angles(self.memory, dead, DROP_UNFIRMED)
+        except Exception:  # noqa: BLE001 — withholding is best-effort
+            log.exception("%s: withhold failed for %s", self.name, pk)
 
     def _record_theses(self, cards: list[dict]) -> None:
         repo = getattr(self.memory, f"{self.league.key}_thesis", None)

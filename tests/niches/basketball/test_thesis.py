@@ -60,9 +60,13 @@ class _Consensus:
 
 
 def _ctx(**over):
+    # The consensus is published under the {sport}_prop_consensus key — the SAME
+    # convention MLB and attach_staking read, so the market line reaches the
+    # thesis's line resolver (a bare ctx['consensus'] was never read).
     ctx = {"data": BasketballData(_Src(), WNBA),
            "labels": BasketballLabels(WNBA),
-           "consensus": _Consensus(),
+           "sport": "wnba",
+           "wnba_prop_consensus": _Consensus(),
            "env": {3: {"gp": 5, "pts_for_pg": 84.0, "pts_against_pg": 88.0},
                    20: {"gp": 5, "pts_for_pg": 80.0, "pts_against_pg": 78.0}},
            "injuries_by_team": {20: [{"player": "Star Guard",
@@ -111,7 +115,7 @@ def test_every_covered_player_keeps_their_strongest_lean():
         assert key in card
 
 
-def test_questionable_player_flagged_and_stays_preliminary_when_final():
+def test_firm_gates_final_and_questionable_stays_preliminary():
     ctx = _ctx(injuries_by_team={20: [
         {"player": "Star Guard", "status": "Out"},
         {"player": "Nneka Ogwumike", "status": "Questionable",
@@ -120,13 +124,23 @@ def test_questionable_player_flagged_and_stays_preliminary_when_final():
     nneka = next(a for a in angles if a.player == "Nneka Ogwumike")
     assert nneka.availability == "questionable"
     cards = [a.to_dict(BasketballLabels(WNBA)) for a in angles]
+    # Simulate a market line having FIRMED every card (calibrated_prob set).
+    for c in cards:
+        c["calibrated_prob"] = 0.6
     staged = {c["player"]: (stage, pending)
               for c, stage, pending in stage_cards(cards, final=True)}
-    assert staged["Nneka Ogwumike"][0] == "preliminary"
+    # A firmed, active player IS the final call...
     assert staged["Rhyne Howard"][0] == "final"
-    # A non-final pass stages EVERYTHING preliminary, pending availability.
-    assert all(s == "preliminary"
-               for _, s, _ in stage_cards(cards, final=False))
+    # ...but a questionable player stays an honest preliminary, pending the
+    # availability report even though it's priced.
+    assert staged["Nneka Ogwumike"][0] == "preliminary"
+    assert "availability_confirmed" in staged["Nneka Ogwumike"][1]
+    # An UN-priced card is an early read pending the market line — never final,
+    # regardless of the clock. This is the whole fix: no null-priced "final".
+    for c in cards:
+        c.pop("calibrated_prob", None)
+    assert all(s == "preliminary" and "market_line" in pend
+               for _, s, pend in stage_cards(cards, final=True))
 
 
 def test_prob_adjust_fn_is_applied():

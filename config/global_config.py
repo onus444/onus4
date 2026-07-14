@@ -491,6 +491,12 @@ class GlobalConfig:
         self.the_odds_api_wnba_player_prop_markets = [
             "player_points", "player_rebounds", "player_assists",
             "player_threes", "player_points_rebounds_assists"]
+        # Firm-or-drop deadline: minutes before tip by which a WNBA angle must be
+        # FIRM (a market line calibrated it → calibrated_prob set, stage final)
+        # or it's withheld/invalidated — no "line firming up, forever" card left
+        # live at tip. Set inside the final-lead window (75) so priced angles
+        # finalize while un-priced ones are pulled as the injury report closes.
+        self.wnba_firm_deadline_minutes = 45
         # Cap on how many distinct games per day we'll spend event-odds credits
         # on. On the paid plan this covers a full slate (max ~15 games); the
         # delivery-window filter below concentrates spend on games about to start.

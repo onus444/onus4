@@ -82,16 +82,31 @@ class _ESPN:
 
 
 class _Cfg:
-    the_odds_api_event_odds_enabled = False    # unpriced leans, like MLB keyless
+    the_odds_api_event_odds_enabled = True     # consensus is stubbed below
     mlb_marketing_enabled = False              # marketing off for the cycle test
 
 
-def _niche(monkeypatch, mem, espn):
+class _Consensus:
+    """A market line that arrives partway through the day: None until ``on`` is
+    flipped (an early read), then a real quote for every player (firms it)."""
+
+    def __init__(self):
+        self.on = False
+
+    def for_player(self, player, market_type):
+        if not self.on:
+            return None
+        return {"prob": 0.6, "point": 15.5, "books": 5,
+                "pos_dec": 1.80, "neg_dec": 2.05}
+
+
+def _niche(monkeypatch, mem, espn, consensus):
     monkeypatch.setattr(niche_mod, "get_source",
                         lambda name: espn if name == "espn_api" else None)
     n = WNBANiche(_Cfg())
     n.memory = mem
     n.normalizers = {}
+    monkeypatch.setattr(n, "_prop_consensus", lambda: consensus)
     return n
 
 
@@ -99,13 +114,17 @@ def test_scan_publishes_preliminary_then_final_then_settles(monkeypatch):
     mem = MarketMemory(":memory:")
     try:
         espn = _ESPN(datetime.now(timezone.utc) + timedelta(hours=5))
-        n = _niche(monkeypatch, mem, espn)
+        cons = _Consensus()
+        n = _niche(monkeypatch, mem, espn, cons)
 
-        # --- Early scan (tip 5h out) → preliminary rows, sport-tagged.
+        # --- Early scan (tip 5h out, no line yet) → preliminary early reads,
+        # sport-tagged, model_prob populated but calibrated_prob still null.
         assert n.due_notifications(time.time()) == []
         rows = mem.output_feed.angles_for_date(_today_ct(), "wnba")
         assert rows and all(r["sport"] == "wnba" for r in rows)
         assert all(r["stage"] == "preliminary" for r in rows)
+        assert all(r["model_prob"] is not None
+                   and r["calibrated_prob"] is None for r in rows)
         assert {r["market_type"] for r in rows} <= {
             "wnba_player_points", "wnba_player_rebounds",
             "wnba_player_assists", "wnba_player_threes", "wnba_player_pra"}
@@ -115,13 +134,18 @@ def test_scan_publishes_preliminary_then_final_then_settles(monkeypatch):
         assert snap["sport"] == "wnba" and snap["angles"]
         assert mem.system.get_system_state("output_feed_v1") is None
 
-        # --- Near-tip scan → the SAME angle_ids mature to final + ledger rows.
+        # --- The market line arrives + tip nears → the SAME angle_ids FIRM in
+        # place to final, now carrying calibrated_prob + a ledger row.
+        cons.on = True
         espn.tip = datetime.now(timezone.utc) + timedelta(minutes=30)
         prelim_ids = {r["angle_id"] for r in rows}
         n.due_notifications(time.time())
         rows = mem.output_feed.angles_for_date(_today_ct(), "wnba")
-        assert {r["angle_id"] for r in rows} == prelim_ids   # matured in place
+        # The early reads FIRMED in place (same angle_ids, now final + priced);
+        # a fresh line can also surface new leans, but nothing lingers un-priced.
+        assert prelim_ids <= {r["angle_id"] for r in rows}
         assert all(r["stage"] == "final" for r in rows)
+        assert all(r["calibrated_prob"] is not None for r in rows)
         assert mem.wnba_thesis.pending_game_pks() == [401736001]
 
         # --- Game finals → settlement + receipts with basketball nouns.
