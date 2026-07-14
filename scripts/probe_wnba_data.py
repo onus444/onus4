@@ -57,17 +57,8 @@ def main() -> int:
     for r in inj[:5]:
         print("  ", {k: r.get(k) for k in ("player", "status", "description")})
 
-    pid = next((r.get("player_id") for r in roster if r.get("player_id")), None)
-    if pid:
-        rows = data.gamelog_rows(pid)
-        print(f"\ngamelog for athlete {pid}: {len(rows)} row(s)")
-        for r in rows[:5]:
-            print("  ", r)
-        print("  projected minutes:", project_minutes(rows))
-        print("  pts/min:", per_minute_rate(rows, "pts"),
-              " pts stddev:", stat_stddev(rows, "pts"))
-
-    # Environment over the last two weeks of finals.
+    # Environment over the last two weeks of finals (also gives us a real
+    # FINAL game to verify the box-score parser, which a SCHEDULED game can't).
     import datetime
     finals = []
     for back in range(1, 15):
@@ -75,6 +66,60 @@ def main() -> int:
              - datetime.timedelta(days=back)).strftime("%Y%m%d")
         finals.extend(x for x in data.slate(d)
                       if "FINAL" in str(x.get("status") or "").upper())
+
+    if finals:
+        fg = finals[0]
+        flines = data.box_player_lines(fg.get("game_id"))
+        print(f"\nFINAL box lines for {fg.get('game_id')} "
+              f"({fg.get('away_team')} @ {fg.get('home_team')}): "
+              f"{len(flines)} player(s)")
+        for ln in flines[:6]:
+            print("  ", {k: ln.get(k) for k in ("player", "player_id", "min",
+                                                "pts", "reb", "ast", "tpm",
+                                                "starter", "dnp")})
+        played = [ln for ln in flines if ln.get("min")]
+        with_pts = sum(1 for ln in played if ln.get("pts") is not None)
+        if played:
+            print(f"  coverage: {with_pts}/{len(played)} played lines carry pts")
+
+    # Game log — probe an ESTABLISHED player (most minutes in the FINAL box),
+    # not roster[0] (often a rookie/two-way with a thin log).
+    pid = None
+    if finals and flines:
+        top = max((ln for ln in flines if ln.get("min")),
+                  key=lambda ln: ln.get("min") or 0.0, default=None)
+        if top:
+            pid = top.get("player_id")
+            print(f"\nprobing gamelog for {top.get('player')} "
+                  f"({top.get('min')} min in that final)")
+    if pid is None:
+        pid = next((r.get("player_id") for r in roster if r.get("player_id")),
+                   None)
+    if pid:
+        rows = data.gamelog_rows(pid)
+        print(f"gamelog for athlete {pid}: {len(rows)} row(s)")
+        for r in rows[:5]:
+            print("  ", r)
+        print("  projected minutes:", project_minutes(rows))
+        print("  pts/min:", per_minute_rate(rows, "pts"),
+              " pts stddev:", stat_stddev(rows, "pts"))
+        if not rows:
+            # Shape autopsy so a future drift is one glance to diagnose.
+            raw = ESPNSource(None).get_athlete_gamelog(
+                pid, sport=WNBA.espn_sport, league=WNBA.espn_league)
+            print("  RAW gamelog top-level keys:", sorted(raw.keys()))
+            sts = raw.get("seasonTypes") or []
+            print("  seasonTypes:", len(sts))
+            if sts:
+                cats = sts[0].get("categories") or []
+                print("   [0] keys:", sorted(sts[0].keys()),
+                      " categories:", len(cats))
+                if cats:
+                    print("   [0].categories[0] keys:", sorted(cats[0].keys()),
+                          " events:", len(cats[0].get("events") or []))
+            print("  labels:", raw.get("labels"))
+            print("  names:", raw.get("names"))
+
     env = team_env(finals)
     print(f"\nteam env over {len(finals)} final(s): {len(env)} team(s)")
     if tid is not None:

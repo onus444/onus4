@@ -62,8 +62,11 @@ def test_results_carry_sport_and_scope():
 def test_default_feed_is_mlb_and_excludes_other_sports():
     mem = MarketMemory(":memory:")
     try:
-        from datetime import date
-        today = date.today().isoformat()
+        # The feed reads its OWN notion of "today" (Central), so file the angles
+        # under that same date — otherwise this flakes for the ~6h each night
+        # when UTC has crossed midnight but Central hasn't.
+        from output_feed.reader import _today_ct
+        today = _today_ct()
         for sport, player, mtype in (("mlb", "Mlb Guy", "player_strikeouts"),
                                      ("wnba", "Wnba Star",
                                       "wnba_player_points")):

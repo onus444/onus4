@@ -133,7 +133,14 @@ class BasketballData:
         """One player's recent games, newest first: ``{event_id, min, pts,
         reb, ast, tpm}`` (values float or None when the log doesn't carry a
         column). Season rates, recent form, and variance are computed by the
-        callers — this is just the honest rows."""
+        callers — this is just the honest rows.
+
+        ESPN's ``common/v3`` gamelog nests the stat rows under
+        ``seasonTypes[].categories[].events[]`` (the top-level ``categories``
+        is usually a display scaffold, not the rows), with a separate
+        ``events`` map of per-game metadata used to date them. We read both the
+        nested and any flat shape, dedupe by event id, and sort newest-first
+        off the metadata date so the recency-weighted callers see real order."""
         if self._src is None or not athlete_id:
             return []
         try:
@@ -143,18 +150,57 @@ class BasketballData:
         except Exception as exc:  # noqa: BLE001
             log.info("basketball: gamelog %s failed: %s", athlete_id, exc)
             return []
-        idx = _stat_index(payload.get("labels"), payload.get("names"))
-        if not idx:
-            return []
+        top_idx = _stat_index(payload.get("labels"), payload.get("names"))
+        # Per-game metadata map: {eventId: {gameDate, ...}} — dates the rows.
+        meta = payload.get("events")
+        meta = meta if isinstance(meta, dict) else {}
         out: list[dict] = []
-        for cat in payload.get("categories") or []:
-            for ev in cat.get("events") or []:
-                stats = ev.get("stats") or []
-                row = {"event_id": ev.get("eventId")}
-                for stat, i in idx.items():
-                    row[stat] = _stat_value(stats, i)
-                out.append(row)
-        return out
+        seen: set = set()
+        for stat_idx, ev in self._gamelog_events(payload, top_idx):
+            eid = ev.get("eventId") or ev.get("id")
+            if eid is not None and eid in seen:
+                continue
+            if eid is not None:
+                seen.add(eid)
+            stats = ev.get("stats") or []
+            row = {"event_id": eid,
+                   "_date": ((meta.get(str(eid)) or meta.get(eid) or {})
+                             .get("gameDate") if eid is not None else None)}
+            for stat, i in stat_idx.items():
+                row[stat] = _stat_value(stats, i)
+            out.append(row)
+        # Newest-first: dated rows descending, undated keep ESPN's given order
+        # after them (ESPN already lists recent first within a season type).
+        dated = [r for r in out if r.get("_date")]
+        undated = [r for r in out if not r.get("_date")]
+        dated.sort(key=lambda r: r["_date"], reverse=True)
+        return [{k: v for k, v in r.items() if k != "_date"}
+                for r in (dated + undated)]
+
+    @staticmethod
+    def _gamelog_events(payload: dict, top_idx: dict):
+        """Yield ``(stat_index, event)`` across every gamelog shape ESPN uses:
+        the nested ``seasonTypes[].categories[].events[]`` (labels may live on
+        the season type) and the flat top-level ``categories[].events[]``.
+        Skips category blocks that carry no readable stat columns."""
+        emitted = False
+        for st in payload.get("seasonTypes") or []:
+            st_idx = _stat_index(st.get("labels"), st.get("names")) or top_idx
+            for cat in st.get("categories") or []:
+                cat_idx = _stat_index(cat.get("labels"),
+                                      cat.get("names")) or st_idx
+                for ev in cat.get("events") or []:
+                    if ev.get("stats"):
+                        emitted = True
+                        yield cat_idx, ev
+        # Flat fallback only when the nested walk found nothing (older/other
+        # ESPN shapes put the rows directly under top-level categories).
+        if not emitted and top_idx:
+            for cat in payload.get("categories") or []:
+                cat_idx = _stat_index(cat.get("labels"),
+                                      cat.get("names")) or top_idx
+                for ev in cat.get("events") or []:
+                    yield cat_idx, ev
 
     # ------------------------------------------------------------ injuries
     def team_injuries(self, team_id) -> list[dict]:
