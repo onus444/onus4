@@ -11,8 +11,10 @@ once and each receipt posts once, even across restarts. Best-effort — every pa
 degrades to "no specs", never raises.
 
 Reads only: the durable published angles, the per-type track record, settled
-receipts. Writes only: its own dedup state. The niche pumps the returned specs to
-Discord exactly like its other notifications.
+receipts, and the sport's live board (only to learn today's earliest tip-off,
+so the scheduled batch's once-a-day check starts early enough for a sport with
+morning games — see ``_send_hour_ct``). Writes only: its own dedup state. The
+niche pumps the returned specs to Discord exactly like its other notifications.
 """
 
 from __future__ import annotations
@@ -83,6 +85,57 @@ def run_now(memory, config, now: float, sport: str = "mlb",
         return []
 
 
+# ------------------------------------------------------------ send-hour gate
+# Opt-in per sport, via config only — never a sport-name branch in this code.
+# A sport with no ``{sport}_marketing_lead_hours`` set (MLB, by default —
+# forever, unless someone deliberately opts it in) keeps the exact fixed-hour
+# gate. A sport that sets it (WNBA) gets the check pulled EARLIER — never
+# later — than the fixed hour when today's live board (read off the niche's
+# ``{sport}_live_board``, known the moment the slate loads, long before any
+# angle is ready) shows a game tipping off sooner than (fixed hour - lead).
+# Adding a later sport (NBA) = one config default, zero code here.
+_MIN_SEND_HOUR_CT = 6.0     # never start checking before 6am CT, however early
+                           # a slate is — a floor against a bad timestamp.
+
+
+def _send_hour_ct(memory, config, sport: str) -> float:
+    """Today's scheduled-batch send hour for ``sport`` (Central, fractional
+    hour-of-day). The fixed default unless ``sport`` opts into the dynamic
+    pull (``{sport}_marketing_lead_hours`` set) AND the live board shows an
+    earlier tip than the fixed hour minus that lead — never pulled later."""
+    fallback = float(cfg_get(config, "mlb_marketing_send_hour_ct", 11))
+    lead_hours = cfg_get(config, f"{sport}_marketing_lead_hours", None)
+    if lead_hours is None:
+        return fallback
+    earliest = _earliest_tip_hour_ct(memory, sport)
+    if earliest is None:
+        return fallback
+    return max(_MIN_SEND_HOUR_CT, min(fallback, earliest - float(lead_hours)))
+
+
+def _earliest_tip_hour_ct(memory, sport: str) -> float | None:
+    """Fractional Central hour-of-day of today's earliest game for ``sport``,
+    from the ``{sport}_live_board`` state every niche publishes each scan by the
+    shared convention — None before the board's warm or empty, so the caller
+    falls back to the fixed hour. Never raises."""
+    try:
+        board = memory.system.get_system_state(f"{sport}_live_board") or {}
+    except Exception:  # noqa: BLE001
+        return None
+    games = board.get("games") if isinstance(board, dict) else None
+    if not games:
+        return None
+    from core.timefmt import from_epoch, to_central
+    hours = []
+    for g in games:
+        epoch = _to_epoch(g.get("game_datetime"))
+        if epoch is None:
+            continue
+        ct = to_central(from_epoch(epoch))
+        hours.append(ct.hour + ct.minute / 60.0)
+    return min(hours) if hours else None
+
+
 def _build(memory, config, now: float, sport: str = "mlb",
            structural: dict | None = None) -> list:
     from core.timefmt import from_epoch, to_central
@@ -95,8 +148,9 @@ def _build(memory, config, now: float, sport: str = "mlb",
     # as it's a real batch (angles across >= min_games), or at the deadline with
     # whatever exists; if nothing's ready yet, post a one-time 'oven warming'
     # heads-up so the channel is never silent (games later publish angles later).
-    send_hour = int(cfg_get(config, "mlb_marketing_send_hour_ct", 11))
-    if state["picks_sent_at"] is None and now_ct.hour >= send_hour:
+    send_hour = _send_hour_ct(memory, config, sport)
+    now_hour = now_ct.hour + now_ct.minute / 60.0 + now_ct.second / 3600.0
+    if state["picks_sent_at"] is None and now_hour >= send_hour:
         # Exclude anything already posted (on-demand earlier today) — no repeats.
         picks = _select(memory, config, date_ct, sport, structural,
                         exclude_ids=_posted_ids(state))

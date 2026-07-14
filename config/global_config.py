@@ -353,6 +353,13 @@ class GlobalConfig:
         # the operational alerts back alongside.
         self.mlb_discord_marketing_only = True
         self.mlb_marketing_send_hour_ct = 11     # earliest the picks batch may fire
+        # WNBA opts INTO pulling that check earlier — never later — than the
+        # fixed hour above, when today's slate (niches/mlb/marketing/pack.py:
+        # _send_hour_ct) tips off sooner than (fixed hour - this many hours).
+        # MLB does not set this key, so it keeps the fixed hour exactly, always
+        # — a sport only gets the dynamic pull by explicitly setting its own
+        # ``{sport}_marketing_lead_hours``. A later NBA copy: one more line here.
+        self.wnba_marketing_lead_hours = 3.0
         # The batch fires once angles across at least this many games have
         # published (a real spread, not a lone one-game post) — so it comes as
         # soon as it's genuinely a batch. A late-afternoon deadline releases
