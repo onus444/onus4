@@ -103,13 +103,11 @@ class BasketballNiche(Niche):
         data = self._data()
         if data is None:
             return
-        games = data.slate()
+        games = self._todays_slate(data, now)
         board_games: list[dict] = []
         ctx = self._build_ctx(data, games) if games else {}
         for game in games:
-            status = str(game.get("status") or "")
-            state = ("final" if status in _FINAL_STATUSES
-                     else "live" if "IN_PROGRESS" in status else "pregame")
+            state = self._game_state(game)
             entry = {"game_pk": _int(game.get("game_id")),
                      "home_team": game.get("home_team"),
                      "away_team": game.get("away_team"),
@@ -124,6 +122,43 @@ class BasketballNiche(Niche):
                                   game.get("game_id"))
             board_games.append(entry)
         self._publish_board(board_games, now)
+
+    def _todays_slate(self, data, now: float) -> list[dict]:
+        """Today's board window: TODAY's games fetched by the Central date
+        (scheduled games appear in the morning, well before angles), unioned
+        with any still-live game that started before midnight, with prior-day
+        finals aged out — the shared ``slate_window`` rule, so the board rolls at
+        the day boundary instead of serving yesterday's slate."""
+        from core.slate_window import scoreboard_date, slate_day, window
+        raw = list(data.slate(scoreboard_date(now)))          # today, explicitly
+        raw += list(data.slate(scoreboard_date(now - 86400.0)))  # live spillover
+        return window(self._dedupe(raw), today_iso=slate_day(now),
+                      state_of=self._game_state)
+
+    @staticmethod
+    def _dedupe(games: list) -> list:
+        """Games unique by id, first occurrence kept (today's fetch wins over
+        the prior-day one for a game that appears in both)."""
+        seen: set = set()
+        out: list = []
+        for g in games or []:
+            gid = g.get("game_id")
+            if gid in seen:
+                continue
+            seen.add(gid)
+            out.append(g)
+        return out
+
+    @staticmethod
+    def _game_state(game: dict) -> str:
+        """final / live / pregame from the ESPN status name — the one classifier
+        the board entry and the slate window both read."""
+        status = str(game.get("status") or "")
+        if status in _FINAL_STATUSES:
+            return "final"
+        if "IN_PROGRESS" in status:
+            return "live"
+        return "pregame"
 
     def _publish_game(self, data, ctx, game: dict, now: float) -> dict:
         angles = build_game_angles(game, ctx)

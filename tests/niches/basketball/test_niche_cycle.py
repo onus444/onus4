@@ -3,12 +3,17 @@ to the feed (preliminary early, final near tip, sport-tagged), board + snapshot
 under wnba_* keys, then settlement from the box score → graded ledger →
 receipts speaking basketball nouns."""
 
-import time
 from datetime import datetime, timedelta, timezone
 
 import niches.basketball.niche as niche_mod
+from core.slate_window import scoreboard_date
 from niches.basketball.niche import WNBANiche
 from store.market_memory import MarketMemory
+
+# A fixed mid-day-Central instant so the game's tip never straddles Central
+# midnight (which would age it out of the current-day slate window).
+_NOW = datetime(2026, 7, 15, 17, 0, tzinfo=timezone.utc).timestamp()  # noon CDT
+_FIXED = datetime.fromtimestamp(_NOW, timezone.utc)
 
 
 def _iso(dt):
@@ -32,14 +37,16 @@ class _ESPN:
 
     def get(self, q):
         if q.get("kind") == "scoreboard":
-            if q.get("date"):
-                return []                       # no history → neutral env
-            return [{"record_type": "game", "game_id": "401736001",
-                     "game_datetime": _iso(self.tip),
-                     "status": ("STATUS_FINAL" if self.final
-                                else "STATUS_SCHEDULED"),
-                     "home_team": "Atlanta Dream", "home_team_id": "3",
-                     "away_team": "Los Angeles Sparks", "away_team_id": "20"}]
+            # Date-addressable: the game only for the Central day it belongs to
+            # (today), so today's fetch hits and the env/prior-day fetches don't.
+            if str(q.get("date") or "") == scoreboard_date(self.tip.timestamp()):
+                return [{"record_type": "game", "game_id": "401736001",
+                         "game_datetime": _iso(self.tip),
+                         "status": ("STATUS_FINAL" if self.final
+                                    else "STATUS_SCHEDULED"),
+                         "home_team": "Atlanta Dream", "home_team_id": "3",
+                         "away_team": "Los Angeles Sparks", "away_team_id": "20"}]
+            return []
         if q.get("kind") == "injuries":
             return []
         return []
@@ -113,13 +120,13 @@ def _niche(monkeypatch, mem, espn, consensus):
 def test_scan_publishes_preliminary_then_final_then_settles(monkeypatch):
     mem = MarketMemory(":memory:")
     try:
-        espn = _ESPN(datetime.now(timezone.utc) + timedelta(hours=5))
+        espn = _ESPN(_FIXED + timedelta(hours=5))
         cons = _Consensus()
         n = _niche(monkeypatch, mem, espn, cons)
 
         # --- Early scan (tip 5h out, no line yet) → preliminary early reads,
         # sport-tagged, model_prob populated but calibrated_prob still null.
-        assert n.due_notifications(time.time()) == []
+        assert n.due_notifications(_NOW) == []
         rows = mem.output_feed.angles_for_date(_today_ct(), "wnba")
         assert rows and all(r["sport"] == "wnba" for r in rows)
         assert all(r["stage"] == "preliminary" for r in rows)
@@ -137,9 +144,9 @@ def test_scan_publishes_preliminary_then_final_then_settles(monkeypatch):
         # --- The market line arrives + tip nears → the SAME angle_ids FIRM in
         # place to final, now carrying calibrated_prob + a ledger row.
         cons.on = True
-        espn.tip = datetime.now(timezone.utc) + timedelta(minutes=30)
+        espn.tip = _FIXED + timedelta(minutes=30)
         prelim_ids = {r["angle_id"] for r in rows}
-        n.due_notifications(time.time())
+        n.due_notifications(_NOW)
         rows = mem.output_feed.angles_for_date(_today_ct(), "wnba")
         # The early reads FIRMED in place (same angle_ids, now final + priced);
         # a fresh line can also surface new leans, but nothing lingers un-priced.
@@ -150,7 +157,7 @@ def test_scan_publishes_preliminary_then_final_then_settles(monkeypatch):
 
         # --- Game finals → settlement + receipts with basketball nouns.
         espn.final = True
-        settled = n.settle_due_theses(time.time())
+        settled = n.settle_due_theses(_NOW)
         assert settled > 0
         results = mem.output_feed.recent_results(sport="wnba")
         assert results

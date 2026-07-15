@@ -71,9 +71,11 @@ class MLBSlate:
     def _central_date(self) -> str:
         """The slate's clock as a Central calendar date (``YYYY-MM-DD``). Driven by
         the slate's own ``now_fn`` so tests stay deterministic and the date rolls
-        over exactly at Central midnight."""
-        from core.timefmt import from_epoch, to_central
-        return to_central(from_epoch(self._now_fn())).date().isoformat()
+        over exactly at Central midnight. Delegates to the shared
+        ``slate_window`` rule so MLB and basketball anchor 'today' identically —
+        one rollover rule, no per-sport fork."""
+        from core.slate_window import slate_day
+        return slate_day(self._now_fn())
 
     def game_state(self, game: dict) -> str:
         """LIVE / FINAL / PREGAME / SCHEDULED / UNKNOWN for one game, from its
