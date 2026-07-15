@@ -125,3 +125,37 @@ def test_fade_receipt_is_coherent_a_low_actual_is_a_win():
 def test_opener_image_uses_the_days_theme_palette():
     out = copy.render_opener([_angle()], date_ct="2026-07-08")
     assert theme_for_date("2026-07-08")["palette"] in out["image_prompt"]
+
+
+# ------------------------------------------------------- sport-aware branding
+def _wnba_angle(**kw):
+    a = {"angle_id": 5, "player": "Arike Ogunbowale",
+         "market_type": "wnba_player_points", "side": "OVER",
+         "line_label": "over 21.5 points", "confidence": 0.7,
+         "away_team": "Dallas Wings", "home_team": "Las Vegas Aces"}
+    a.update(kw)
+    return a
+
+
+def test_wnba_opener_says_wnba_never_mlb_in_text_or_image():
+    # The exact bug: a WNBA thread's opener + hero image read MLB. Every date
+    # renders a WNBA opener with #WNBA and a hoops emoji, no MLB/⚾ anywhere.
+    for d in ("2026-07-08", "2026-07-15", "2026-08-01", "2026-08-20"):
+        out = copy.render_opener([_wnba_angle()], date_ct=d)
+        x, img = out["x_text"], out["image_prompt"]
+        assert "MLB" not in x and "⚾" not in x
+        assert "WNBA" in x and "#WNBA" in x       # the copy names the sport
+        # The hero image's value-prop tagline reads WNBA, not MLB.
+        assert "WNBA" in img and "MLB" not in img
+
+
+def test_wnba_reply_and_receipt_use_hoops_voice_not_baseball():
+    for d in ("2026-07-08", "2026-07-15", "2026-08-01"):
+        x = copy.render_pick(_wnba_angle(), date_ct=d, index=1, total=3)["x_text"]
+        assert "MLB" not in x and "⚾" not in x
+        assert "#WNBA" in x and "🏀" in x            # game line + tail are hoops
+        result = {"player": "Arike Ogunbowale", "actual": 24,
+                  "projected_stat": "points", "call_hit": 1}
+        r = copy.render_receipt(_wnba_angle(), result, date_ct=d,
+                                index=1, total=3)["x_text"]
+        assert "MLB" not in r and "⚾" not in r

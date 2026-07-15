@@ -100,6 +100,25 @@ HOOK_TEMPLATES = (
     "bases loaded with flavor today 🧁",
 )
 
+# Basketball (WNBA/NBA) pick hooks — the SAME voice, hoops language instead of
+# baseball, so a WNBA thread never reads as MLB (see ``hook_templates_for``).
+HOOK_TEMPLATES_WNBA = (
+    "todays WNBA tray is STACKED 🧁",
+    "i pray you tail this one 🙏🧁",
+    "tip-off soon n this one's fresh outta the oven 🧁",
+    "buckets on the menu today~ 🏀🧁",
+    "stop scrollin, this angle's piping hot 🔥",
+    "todays special, straight off the hardwood 🧁",
+    "this might sound sweet but…",
+    "the oven's heatin up n so's this slate 🔥🧁",
+    "fresh legs, fresher angles 🧁",
+    "ok this one's baked juuust right~ 🏀",
+    "you're gonna wanna taste todays slate~ 🧁",
+    "warning: dangerously fresh angle incoming 🧁",
+    "the injury report dropped n so did this~ 🏀",
+    "todays board is loaded with flavor 🧁",
+)
+
 # Receipt hooks — lead the receipt tweet, win vs miss, still in voice + baseball.
 RECEIPT_WIN_HOOKS = (
     "receipts fresh outta the oven 🧾🧁",
@@ -114,6 +133,21 @@ RECEIPT_LOSS_HOOKS = (
     "receipts — sweet n sour 🧁",
     "how the tray came out today~ 🧾",
     "swing n a miss, back to the kitchen 🧁",
+)
+# Basketball receipt hooks — hoops language for the same honest-receipt voice.
+RECEIPT_WIN_HOOKS_WNBA = (
+    "receipts fresh outta the oven 🧾🧁",
+    "ding ding 🔔 that one cashed sweet~",
+    "another bucket baked to perfection 🧁",
+    "how the tray came out today~ 🧾",
+    "nothin but net n into the oven 🧁",
+)
+RECEIPT_LOSS_HOOKS_WNBA = (
+    "honest oven, we post 'em all 🧁",
+    "some batches burn, we keep bakin~ 🧾",
+    "receipts — sweet n sour 🧁",
+    "how the tray came out today~ 🧾",
+    "front rim n a miss, back to the kitchen 🧁",
 )
 
 # Posted ONCE at the send hour when the day's angles aren't ready yet (games are
@@ -168,6 +202,20 @@ OPENER_HOOKS = (
     "morning! todays specials are ready ⚾️🧁\n\ndata-baked angles all thread — "
     "scroll for the picks 👇",
 )
+# Basketball opener hooks — the same thread-starter, WNBA/hoops branded so the
+# WNBA channel's opener never says MLB (see ``opener_hooks_for``).
+OPENER_HOOKS_WNBA = (
+    "todays fresh batch is OUT the oven 🏀🧁\n\ndata-baked WNBA angles droppin all "
+    "thread — tap through 👇",
+    "i pray you see this one 🙏🧁\n\nfresh WNBA angles today, all baked with data — "
+    "full thread below 👇",
+    "the tray is STACKED today 🧁🏀\n\nWNBA player-prop angles in the thread — tap "
+    "through for the picks 👇",
+    "WNBA slate is cookin today 🧁\n\nevery angle's droppin in the thread, lets "
+    "eat~ 👇",
+    "morning! todays specials are ready 🏀🧁\n\ndata-baked angles all thread — "
+    "scroll for the picks 👇",
+)
 
 # Receipt-thread opener hooks — honest, still hooky, NO counts.
 RECEIPT_OPENER_HOOKS = (
@@ -197,6 +245,13 @@ OPENER_TAGLINES = (
     "CLEAR, DATA-BAKED MLB ANGLES — EVERY DAY",
     "THIS IS THE KIND OF ANGLE YOU'LL GET DAILY",
 )
+# The basketball opener-image tagline — so the WNBA hero image reads WNBA, never
+# MLB (see ``opener_taglines_for``).
+OPENER_TAGLINES_WNBA = (
+    "THE TYPE OF CLEAR WNBA ANGLES YOU CAN EXPECT",
+    "CLEAR, DATA-BAKED WNBA ANGLES — EVERY DAY",
+    "THIS IS THE KIND OF ANGLE YOU'LL GET DAILY",
+)
 RECEIPT_TAGLINES = (
     "REAL RESULTS — WINS AND MISSES, EVERY DAY",
     "THE HONEST RECEIPTS YOU CAN EXPECT",
@@ -204,12 +259,43 @@ RECEIPT_TAGLINES = (
 )
 
 
+def _is_basketball(market_type) -> bool:
+    """Whether a market type is a basketball (WNBA/NBA) prop — the one namespace
+    test every sport-aware brand selector shares, so the WNBA thread speaks
+    hoops end to end (opener, picks, receipts, hashtags) and never MLB."""
+    return str(market_type or "").startswith(("wnba_", "nba_"))
+
+
 def hashtag_sets_for(market_type) -> tuple:
     """The hashtag rotation for a pick's sport, keyed off the market-type
     namespace (basketball types are prefixed)."""
-    if str(market_type or "").startswith(("wnba_", "nba_")):
-        return HASHTAG_SETS_WNBA
-    return HASHTAG_SETS
+    return HASHTAG_SETS_WNBA if _is_basketball(market_type) else HASHTAG_SETS
+
+
+def opener_hooks_for(market_type) -> tuple:
+    """The thread-opener hooks for a batch's sport (WNBA vs MLB)."""
+    return OPENER_HOOKS_WNBA if _is_basketball(market_type) else OPENER_HOOKS
+
+
+def opener_taglines_for(market_type) -> tuple:
+    """The opener-image tagline set for a batch's sport."""
+    return (OPENER_TAGLINES_WNBA if _is_basketball(market_type)
+            else OPENER_TAGLINES)
+
+
+def hook_templates_for(market_type) -> tuple:
+    """The per-pick reply hooks for a pick's sport."""
+    return HOOK_TEMPLATES_WNBA if _is_basketball(market_type) else HOOK_TEMPLATES
+
+
+def receipt_win_hooks_for(market_type) -> tuple:
+    return RECEIPT_WIN_HOOKS_WNBA if _is_basketball(market_type) \
+        else RECEIPT_WIN_HOOKS
+
+
+def receipt_loss_hooks_for(market_type) -> tuple:
+    return RECEIPT_LOSS_HOOKS_WNBA if _is_basketball(market_type) \
+        else RECEIPT_LOSS_HOOKS
 
 
 def theme_for_date(date_ct: str) -> dict:

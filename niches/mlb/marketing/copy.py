@@ -20,13 +20,14 @@ def render_opener(picks: list, *, date_ct: str) -> dict:
     ``g`` games, plus the ONE image prompt — the OC mascots with a branded
     'the type of clear angles you can expect' tagline board (not the angle list).
     ``{"x_text", "image_prompt"}``."""
-    hook = brand.choose(brand.OPENER_HOOKS, date_ct, "opener")
+    mt = _batch_market_type(picks)
+    hook = brand.choose(brand.opener_hooks_for(mt), date_ct, "opener")
     cta = brand.choose(brand.CTA_LINES, date_ct, "opener_cta")
-    tags = brand.choose(brand.HASHTAG_SETS, date_ct, "opener_tags")
+    tags = brand.choose(brand.hashtag_sets_for(mt), date_ct, "opener_tags")
     return {
         "x_text": f"{hook}\n\n{cta} {tags}",
         "image_prompt": _opener_image(picks, date_ct, brand.OPENER_SCENES,
-                                      brand.OPENER_TAGLINES, "opener"),
+                                      brand.opener_taglines_for(mt), "opener"),
     }
 
 
@@ -34,9 +35,10 @@ def render_receipts_opener(picks: list, *, date_ct: str) -> dict:
     """The thread-starter for the receipts: an honest hook + the mascots with a
     'the honest receipts you can expect' tagline board (results grade in the
     replies)."""
+    mt = _batch_market_type(picks)
     hook = brand.choose(brand.RECEIPT_OPENER_HOOKS, date_ct, "ropener")
     cta = brand.choose(brand.CTA_LINES, date_ct, "ropener_cta")
-    tags = brand.choose(brand.HASHTAG_SETS, date_ct, "ropener_tags")
+    tags = brand.choose(brand.hashtag_sets_for(mt), date_ct, "ropener_tags")
     return {
         "x_text": f"{hook}\n\n{cta} {tags}",
         "image_prompt": _opener_image(picks, date_ct, brand.RECEIPT_OPENER_SCENES,
@@ -51,7 +53,8 @@ def render_pick(angle: dict, *, date_ct: str, index: int, total: int) -> dict:
     a little different. Text only — the thread's one image is on the opener."""
     pick = pick_phrase(angle)
     key = angle.get("angle_id") or angle.get("player")
-    hook = brand.choose(brand.HOOK_TEMPLATES, date_ct, key, index, "hook")
+    hook = brand.choose(brand.hook_templates_for(angle.get("market_type")),
+                        date_ct, key, index, "hook")
     cta = brand.choose(brand.CTA_LINES, date_ct, key, index, "cta")
     tail = _tail(f"🧁 angle {index}/{total}", angle.get("market_type"),
                  date_ct, key, index)
@@ -68,7 +71,9 @@ def render_receipt(angle: dict, result: dict, *, date_ct: str,
     pick = pick_phrase(angle)
     won = bool(result.get("call_hit"))
     key = angle.get("angle_id") or angle.get("player")
-    hooks = brand.RECEIPT_WIN_HOOKS if won else brand.RECEIPT_LOSS_HOOKS
+    mt = angle.get("market_type")
+    hooks = (brand.receipt_win_hooks_for(mt) if won
+             else brand.receipt_loss_hooks_for(mt))
     hook = brand.choose(hooks, date_ct, key, index, "rhook")
     mark = "✓ cashed" if won else "✗ no cash"
     tail = _tail(f"🧾 receipt {index}/{total}", angle.get("market_type"),
@@ -138,6 +143,18 @@ def _tail(number: str, market_type, *seed) -> str:
 
 
 # ------------------------------------------------------------------ helpers
+def _batch_market_type(picks: list):
+    """The market type representing a batch's sport — the first pick that has
+    one. A marketing batch is single-sport (marketing runs per niche), so this
+    is enough to pick the sport's opener hooks / taglines / hashtags. None →
+    the MLB defaults, so nothing changes for an empty or MLB batch."""
+    for p in picks or []:
+        mt = p.get("market_type")
+        if mt:
+            return mt
+    return None
+
+
 def pick_phrase(angle: dict) -> str:
     """The human pick — 'Gerrit Cole 7+ strikeouts', 'Logan Webb under 5.5
     strikeouts' — from the published row, SIDE-AWARE. The stored ``line_label``
