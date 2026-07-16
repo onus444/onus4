@@ -52,8 +52,8 @@ class ThesisRepo:
             "side, model_prob, baseline, conviction, date_ct, created_at, "
             "edge, confidence, opposing_pitcher, kalshi_market_id, evidence_json, "
             "features_json, market_prob, edge_vs_market, bet_recommended, "
-            "expected_value, expected_stat) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "expected_value, expected_stat, model_epoch) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (thesis.get("game_pk"), thesis.get("player"), thesis.get("player_id"),
              thesis.get("market_type"), thesis.get("line"),
              thesis.get("threshold_mode"), thesis.get("side"),
@@ -66,7 +66,8 @@ class ThesisRepo:
              1 if thesis.get("bet_recommended") else None,
              # The projection the card displayed ('expects 5.3 TB') — the other
              # half of the accuracy receipt once actual_value settles.
-             thesis.get("expected_value"), thesis.get("expected_stat")))
+             thesis.get("expected_value"), thesis.get("expected_stat"),
+             thesis.get("model_epoch")))
 
     def record_rejection(self, angle: dict, reason: str,
                          date_ct: Optional[str] = None) -> None:
@@ -147,14 +148,26 @@ class ThesisRepo:
         return {"games": games, "wins": wins,
                 "win_rate": (wins / games) if games else None}
 
-    def type_winrates(self, min_games: int = 1) -> list[dict]:
+
+    @staticmethod
+    def _epoch_clause(epoch) -> tuple[str, tuple]:
+        """The optional epoch filter every learning read accepts: rows from ONE
+        model epoch only (NULL rows count as epoch 1 — the pre-tagging era).
+        ``epoch=None`` (the default, MLB's call shape) reads everything."""
+        if epoch is None:
+            return "", ()
+        return " AND COALESCE(model_epoch, 1) = ?", (int(epoch),)
+
+    def type_winrates(self, min_games: int = 1, epoch=None) -> list[dict]:
         """Per-(market_type, side) settled win-rates, most-played first — for the
         auditor and the dashboard 'which angles actually win' panel."""
+        eq, ep = self._epoch_clause(epoch)
         rows = self._db.query(
             "SELECT market_type, side, COUNT(*) AS games, "
             f"COALESCE(SUM(outcome),0) AS wins FROM {self._t} "
-            "WHERE outcome IS NOT NULL GROUP BY market_type, side "
-            "HAVING games >= ? ORDER BY games DESC", (int(max(1, min_games)),))
+            f"WHERE outcome IS NOT NULL{eq} GROUP BY market_type, side "
+            "HAVING games >= ? ORDER BY games DESC",
+            (*ep, int(max(1, min_games))))
         out = []
         for r in rows:
             games = int(r["games"])
@@ -164,17 +177,18 @@ class ThesisRepo:
                         "win_rate": wins / games if games else None})
         return out
 
-    def type_roi(self, min_bets: int = 1) -> list[dict]:
+    def type_roi(self, min_bets: int = 1, epoch=None) -> list[dict]:
         """Per-(market_type, side) realized ROI over settled angles that carried a
         market price — the money scoreboard. ROI is the average per-unit return at
         the consensus fair price: a win returns ``1/market_prob - 1``, a loss
         ``-1``. This is what makes a low-win-rate longshot read as the +EV bet it
         is. ``bets`` counts only priced+settled rows; ``win_rate`` rides along for
         context. Pure read + arithmetic (no model logic)."""
+        eq, ep = self._epoch_clause(epoch)
         rows = self._db.query(
             "SELECT market_type, side, outcome, market_prob, bet_recommended "
             f"FROM {self._t} WHERE outcome IS NOT NULL "
-            "AND market_prob IS NOT NULL AND market_prob > 0")
+            f"AND market_prob IS NOT NULL AND market_prob > 0{eq}", ep)
         buckets: dict[tuple, dict] = {}
         for r in rows:
             key = (r["market_type"], r["side"])
@@ -224,14 +238,15 @@ class ThesisRepo:
             "WHERE id=? AND closing_market_prob IS NULL",
             (closing_market_prob, clv, int(thesis_id)))
 
-    def side_clv(self, min_bets: int = 1) -> list[dict]:
+    def side_clv(self, min_bets: int = 1, epoch=None) -> list[dict]:
         """Per-(market_type, side) closing-line value over graded angles — the
         side-resolution twin of ``type_clv``, feeding the market-shrink trust
         weight (an over side and an under side can have opposite sharpness, as
         the strikeout ledger proved). Pure read + arithmetic."""
+        eq, ep = self._epoch_clause(epoch)
         rows = self._db.query(
             f"SELECT market_type, side, clv FROM {self._t} "
-            "WHERE clv IS NOT NULL")
+            f"WHERE clv IS NOT NULL{eq}", ep)
         buckets: dict[tuple, list[float]] = {}
         for r in rows:
             buckets.setdefault((r["market_type"], r["side"]),
@@ -329,14 +344,15 @@ class ThesisRepo:
         out.sort(key=lambda d: d["games"], reverse=True)
         return out
 
-    def type_calibration(self, min_games: int = 1) -> list[dict]:
+    def type_calibration(self, min_games: int = 1, epoch=None) -> list[dict]:
         """Per-market_type calibration: the model's average probability of the
         EVENT vs how often the event actually happened (recovered per-row from the
         side). The honest 'is the model's number true' measure — a small gap means
         well-calibrated even when raw win rate looks low. Pure read + arithmetic."""
+        eq, ep = self._epoch_clause(epoch)
         rows = self._db.query(
             f"SELECT market_type, side, model_prob, outcome FROM {self._t} "
-            "WHERE outcome IS NOT NULL AND model_prob IS NOT NULL")
+            f"WHERE outcome IS NOT NULL AND model_prob IS NOT NULL{eq}", ep)
         buckets: dict[str, dict] = {}
         for r in rows:
             b = buckets.setdefault(r["market_type"],
@@ -360,15 +376,17 @@ class ThesisRepo:
         out.sort(key=lambda d: d["games"], reverse=True)
         return out
 
-    def settled_sample(self, limit: int = 400) -> list[dict]:
+    def settled_sample(self, limit: int = 400, epoch=None) -> list[dict]:
         """Recently settled angles (newest first) with the fields the auditor needs
         to judge angle accuracy + calibration: type, side, line, the model's
         probability, the outcome, and the actual stat. Pure read."""
+        eq, ep = self._epoch_clause(epoch)
         rows = self._db.query(
             "SELECT market_type, side, line, threshold_mode, model_prob, "
             f"confidence, outcome, actual_value FROM {self._t} "
-            "WHERE outcome IS NOT NULL ORDER BY settled_at DESC, id DESC LIMIT ?",
-            (int(max(1, limit)),))
+            f"WHERE outcome IS NOT NULL{eq} "
+            "ORDER BY settled_at DESC, id DESC LIMIT ?",
+            (*ep, int(max(1, limit))))
         return [dict(r) for r in rows]
 
     def settled_training_rows(self, limit: int = 5000) -> list[dict]:

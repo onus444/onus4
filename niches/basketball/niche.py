@@ -179,6 +179,14 @@ class BasketballNiche(Niche):
         stamp_display(cards, self.labels.angle_call_label)
         stamp_pickem(cards, ctx.get(f"{self.league.key}_side_track"),
                      self.labels.angle_call_label)
+        # Steam gate: if the market moved AGAINST a side since our earlier
+        # publish (the line_move signal, now acted on), the card loses top
+        # billing — grade capped to solid, pick'em to good, reason stamped.
+        from props_core.steam import apply_steam_gate
+        apply_steam_gate(cards, self._prior_market_probs(game),
+                         threshold=float(cfg_get(
+                             self.config,
+                             f"{self.league.key}_steam_threshold", 0.03)))
         # Firm-or-drop: past the deadline (injury report final, lines up), an
         # angle a market line never priced is not a real angle — withhold it
         # (invalidating any already-published early read) rather than leave a
@@ -205,6 +213,22 @@ class BasketballNiche(Niche):
         log.info("%s: published %d angle(s) for %s (%d firmed, %d withheld)",
                  self.name, n, game.get("game_id"), len(final_cards), len(drop))
         return {"theses_status": "ready", "theses": keep}
+
+    def _prior_market_probs(self, game: dict) -> dict:
+        """{(player, market_type): market event prob at the EARLIER publish}
+        from this game's already-published rows — what the steam gate compares
+        today's price against. Empty on a first publish (no steam to read)."""
+        repo = getattr(self.memory, "output_feed", None) if self.memory else None
+        if repo is None:
+            return {}
+        pk = _int(game.get("game_id") or game.get("game_pk"))
+        try:
+            return {(r.get("player"), r.get("market_type")): r.get("market_prob")
+                    for r in repo.angles_for_game(pk)
+                    if r.get("market_prob") is not None
+                    and not r.get("invalidated")}
+        except Exception:  # noqa: BLE001 — no read → no steam signal
+            return {}
 
     def _build_ctx(self, data, games: list) -> dict:
         """The per-scan bundle every game's build shares — env, injuries,
@@ -244,6 +268,16 @@ class BasketballNiche(Niche):
         except Exception:  # noqa: BLE001
             log.exception("%s: schedule context failed", self.name)
             ctx["schedule_book"], ctx["recent_games_by_team"] = {}, {}
+        # The learned minutes correction (bounded, sample-gated): the settled
+        # projected-vs-actual record feeding back into the next projection.
+        try:
+            from niches.basketball.minutes_accountability import (
+                TRACK_KEY, minutes_report)
+            track = self.memory.system.get_system_state(
+                TRACK_KEY.format(sport=key)) if self.memory else None
+            ctx["minutes_correction"] = minutes_report(track)["correction"]
+        except Exception:  # noqa: BLE001
+            ctx["minutes_correction"] = 0.0
         # The featured odds board (already fetched/cached by the source) — the
         # game-script read: expected margin + tonight's total.
         try:
@@ -267,27 +301,35 @@ class BasketballNiche(Niche):
         except Exception:  # noqa: BLE001
             ctx["injuries_by_team"] = {}
         ctx[f"{key}_prop_consensus"] = self._prop_consensus()
+        # Every learning read below is scoped to the CURRENT model epoch: the
+        # engine only ever corrects itself against outcomes IT produced, never
+        # a predecessor's (see niches/basketball/epoch.py for the bump rule).
+        from niches.basketball.epoch import MODEL_EPOCH
         repo = getattr(self.memory, f"{key}_thesis", None)
         try:
-            from props_core.calibration_shift import learn_shifts
-            shifts = learn_shifts(repo.settled_sample(limit=600)) if repo else {}
+            from props_core.calibration_shift import (apply_sided_shift,
+                                                      learn_sided_shifts)
+            shifts = learn_sided_shifts(
+                repo.settled_sample(limit=600, epoch=MODEL_EPOCH)) \
+                if repo else {}
             if shifts:
-                from props_core.calibration_shift import apply_shift
                 ctx["prob_adjust_fn"] = \
-                    lambda mt, p: apply_shift(p, mt, shifts)
+                    lambda mt, p: apply_sided_shift(p, mt, shifts)
         except Exception:  # noqa: BLE001
             log.exception("%s: calibration shifts failed", self.name)
         try:
             from props_core.market_shrink import side_track
             ctx[f"{key}_side_track"] = side_track(
-                repo.type_roi(), repo.side_clv()) if repo else {}
+                repo.type_roi(epoch=MODEL_EPOCH),
+                repo.side_clv(epoch=MODEL_EPOCH)) if repo else {}
         except Exception:  # noqa: BLE001
             ctx[f"{key}_side_track"] = {}
         try:
             from bet_priority import score_bet_types
             ctx["bet_priority"] = score_bet_types(
-                roi_rows=repo.type_roi() if repo else None,
-                calibration_rows=repo.type_calibration() if repo else None,
+                roi_rows=repo.type_roi(epoch=MODEL_EPOCH) if repo else None,
+                calibration_rows=repo.type_calibration(epoch=MODEL_EPOCH)
+                if repo else None,
                 structural=structural_profiles(self.league))
         except Exception:  # noqa: BLE001
             ctx["bet_priority"] = {}
@@ -382,10 +424,12 @@ class BasketballNiche(Niche):
         if repo is None:
             return
         from core.timefmt import now_utc, to_central
+        from niches.basketball.epoch import MODEL_EPOCH
         date_ct = to_central(now_utc()).date().isoformat()
         for card in cards:
             try:
-                repo.record({**card, "date_ct": date_ct})
+                repo.record({**card, "date_ct": date_ct,
+                             "model_epoch": MODEL_EPOCH})
             except Exception:  # noqa: BLE001 — one row ≠ lose the batch
                 log.exception("%s: thesis record failed", self.name)
 
@@ -437,6 +481,7 @@ class BasketballNiche(Niche):
         by_name = {_name_key(ln.get("player")): ln for ln in lines}
         from props_core.outcomes import thesis_won
         n = 0
+        minute_pairs: list[tuple] = []
         for row in repo.pending_for_game(game_pk):
             line = by_id.get(row.get("player_id")) \
                 or by_name.get(_name_key(row.get("player")))
@@ -453,7 +498,31 @@ class BasketballNiche(Niche):
             except Exception:  # noqa: BLE001
                 log.exception("%s: settle persist failed id=%s", self.name,
                               row.get("id"))
+            pair = _minutes_pair(row, line)
+            if pair is not None:
+                minute_pairs.append(pair)
+        self._track_minutes(minute_pairs)
         return n
+
+    def _track_minutes(self, pairs: list) -> None:
+        """Persist settled (projected, actual) minutes pairs and the rolling
+        accuracy report — the upstream driver, now graded like the stats it
+        drives. The next scan's projections apply the learned correction."""
+        if not pairs or self.memory is None:
+            return
+        from niches.basketball.minutes_accountability import (TRACK_KEY,
+                                                              minutes_report,
+                                                              record_pair)
+        key = TRACK_KEY.format(sport=self.league.key)
+        try:
+            track = self.memory.system.get_system_state(key) or []
+            for projected, actual in pairs:
+                track = record_pair(track, projected, actual)
+            self.memory.system.set_system_state(key, track)
+            self.memory.system.set_system_state(
+                f"{self.league.key}_minutes_accuracy", minutes_report(track))
+        except Exception:  # noqa: BLE001 — accountability is best-effort
+            log.exception("%s: minutes track failed", self.name)
 
     def _publish_receipts(self) -> None:
         feed = getattr(self.memory, "output_feed", None) if self.memory else None
@@ -527,6 +596,29 @@ def _epoch(value):
             str(value).replace("Z", "+00:00")).timestamp()
     except (ValueError, TypeError):
         return None
+
+
+def _minutes_pair(row: dict, box_line: dict) -> tuple | None:
+    """The (projected, actual) minutes pair one settled angle yields — the
+    projection read off the row's recorded evidence, the actual off the box.
+    None when either side is absent (a DNP grades the angle, not the model)."""
+    import json
+    try:
+        ev = json.loads(row.get("evidence_json") or "{}")
+    except (TypeError, ValueError):
+        return None
+    # Grade the minutes the model ACTUALLY USED (post-correction, post-blowout)
+    # so the learned correction converges instead of freezing at the raw bias.
+    projected = ev.get("projected_minutes") or ev.get("base_minutes")
+    actual = box_line.get("min")
+    if projected is None or actual is None:
+        return None
+    try:
+        if float(actual) <= 0.0:
+            return None
+    except (TypeError, ValueError):
+        return None
+    return (projected, actual)
 
 
 def _recent_games_by_team(finals: list) -> dict:

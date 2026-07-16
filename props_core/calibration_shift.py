@@ -97,3 +97,60 @@ def apply_shift(prob: float, market_type: str, shifts: dict[str, float]) -> floa
     """The calibrated probability: the model's number nudged by the learned,
     bounded per-type shift (or unchanged when none is proven)."""
     return _clamp(float(prob) + (shifts or {}).get(market_type, 0.0))
+
+
+# ------------------------------------------------------------ sided variant
+# A per-type shift averages away side asymmetry — the exact signal the WNBA
+# receipts showed (threes NO 62% while threes YES ran 31%). The sided variant
+# learns a separate correction for each half of the probability spectrum:
+# ``hi`` (model says the event is MORE likely than not — the rows that become
+# YES calls) and ``lo`` (the under half). Same holdout gate, same clamps,
+# smaller per-bucket sample floor because each cell is half the data.
+_SIDED_MIN_SAMPLE = 25
+
+
+def _bucket(model_prob: float) -> str:
+    return "hi" if float(model_prob) >= 0.5 else "lo"
+
+
+def learn_sided_shifts(settled: list[dict], *,
+                       min_sample: int = _SIDED_MIN_SAMPLE,
+                       max_shift: float = _MAX_SHIFT) -> dict[tuple, float]:
+    """``{(market_type, 'hi'|'lo'): probability_shift}`` — the per-side
+    calibration corrections that survive their holdout. Buckets without enough
+    data, or whose correction doesn't help out-of-sample, are absent."""
+    by_cell: dict[tuple, list[tuple[float, int]]] = {}
+    for r in settled:
+        mp = r.get("model_prob")
+        event = event_occurred(r)
+        if mp is None or event is None:
+            continue
+        cell = (r.get("market_type") or "?", _bucket(float(mp)))
+        by_cell.setdefault(cell, []).append((float(mp), event))
+
+    shifts: dict[tuple, float] = {}
+    for cell, rows in by_cell.items():
+        if len(rows) < min_sample:
+            continue
+        mid = len(rows) // 2
+        train, test = rows[:mid], rows[mid:]
+        if not train or not test:
+            continue
+        cap = _max_shift_for(cell[0], max_shift, sample=len(rows))
+        gap = (sum(e for _, e in train) / len(train)
+               - sum(p for p, _ in train) / len(train))
+        shift = max(-cap, min(cap, gap))
+        if abs(shift) < 0.01:
+            continue
+        if _brier(test, shift) < _brier(test, 0.0):
+            shifts[cell] = round(shift, 4)
+    return shifts
+
+
+def apply_sided_shift(prob: float, market_type: str,
+                      shifts: dict[tuple, float]) -> float:
+    """The calibrated probability under the sided corrections: the bucket is
+    read off the probability itself (>= 0.5 → 'hi'), so the caller needs no
+    side at apply time."""
+    p = float(prob)
+    return _clamp(p + (shifts or {}).get((market_type, _bucket(p)), 0.0))

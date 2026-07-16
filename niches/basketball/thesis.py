@@ -271,10 +271,14 @@ def _stat_angle(labels: BasketballLabels, ctx, game_pk, player: dict,
                                  position=player.get("position"))
     # Game script: blowout risk trims the MINUTES (starters hardest), the
     # total nudges pace, the schedule nudges tired/rested, the venue nudges
-    # a real home/away split. Each bounded; any missing read is 1.0.
-    blow = (blowout_minutes_factor(b["margin"], minutes)
+    # a real home/away split. Each bounded; any missing read is 1.0. The
+    # learned minutes correction (settled projected-vs-actual bias, clamped)
+    # lands first — the accountability loop feeding back upstream.
+    corr = float(ctx.get("minutes_correction") or 0.0)
+    base_minutes = round(max(6.0, minutes + corr), 2)
+    blow = (blowout_minutes_factor(b["margin"], base_minutes)
             if b.get("margin") is not None else 1.0)
-    minutes_adj = round(minutes * blow, 2)
+    minutes_adj = round(base_minutes * blow, 2)
     venue = home_away_factor(rows, b.get("tonight_home"),
                              _BOX_KEY.get(stat, "pts"))
     situational = round(b["pace_f"] * b["rest_f"] * venue, 4)
@@ -309,6 +313,7 @@ def _stat_angle(labels: BasketballLabels, ctx, game_pk, player: dict,
         "per_minute_rate": round(rate, 4),
         "projected_minutes": minutes_adj,
         "base_minutes": minutes,
+        "minutes_correction": corr,
         "gamelog_games": n_games,
         "opponent_factor": env_f,
         "usage_factor": usage,

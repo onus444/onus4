@@ -1410,6 +1410,23 @@ def _mem_045_line_move_hit_rate(conn: sqlite3.Connection) -> None:
                 f"ALTER TABLE output_feed_angles ADD COLUMN {col} {decl}")
 
 
+@MEMORY.register(46, "thesis_model_epoch")
+def _mem_046_thesis_model_epoch(conn: sqlite3.Connection) -> None:
+    """Epoch-tag the thesis ledgers so the learning loops train on the RIGHT
+    data forever. A material modeling change (new factors, a fixed pricing
+    bug) starts a new epoch; calibration shifts, market-shrink trust weights,
+    and bet-priority tilts then learn only from rows the CURRENT engine
+    produced — yesterday's fix never fights last week's learned corrections.
+    NULL means epoch 1 (everything recorded before tagging existed). Additive
+    + PRAGMA-guarded, both sports' ledgers."""
+    for table in ("mlb_thesis_ledger", "wnba_thesis_ledger"):
+        existing = {row[1] for row in
+                    conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if existing and "model_epoch" not in existing:
+            conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN model_epoch INTEGER")
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================
