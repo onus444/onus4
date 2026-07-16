@@ -87,6 +87,25 @@ class BasketballData:
                         out.append(line)
         return out
 
+    def box_team_totals(self, game_id) -> dict:
+        """Per-team totals for one game, summed from the player lines the box
+        parser already proves out: ``{team_id: {"pts","reb","ast","fg3m"}}``.
+        Empty until the box posts. Feeds the per-stat environment's ESPN
+        fallback (allowed-to-A = B's totals) without a second ESPN shape."""
+        totals: dict = {}
+        for ln in self.box_player_lines(game_id):
+            tid = ln.get("team_id")
+            if tid is None:
+                continue
+            slot = totals.setdefault(tid, {"pts": 0.0, "reb": 0.0,
+                                           "ast": 0.0, "fg3m": 0.0})
+            for src_key, dst_key in (("pts", "pts"), ("reb", "reb"),
+                                     ("ast", "ast"), ("tpm", "fg3m")):
+                v = ln.get(src_key)
+                if v is not None:
+                    slot[dst_key] += float(v)
+        return totals
+
     def game_status(self, game_id) -> str:
         """The summary's status name ('STATUS_FINAL', ...), '' when unknown."""
         payload = self._summary(game_id)
@@ -163,9 +182,12 @@ class BasketballData:
             if eid is not None:
                 seen.add(eid)
             stats = ev.get("stats") or []
-            row = {"event_id": eid,
-                   "_date": ((meta.get(str(eid)) or meta.get(eid) or {})
-                             .get("gameDate") if eid is not None else None)}
+            info = ((meta.get(str(eid)) or meta.get(eid) or {})
+                    if eid is not None else {})
+            row = {"event_id": eid, "_date": info.get("gameDate"),
+                   # Venue from the log metadata ('@' = road) — feeds the
+                   # home/away split factor; None when the shape drifts.
+                   "home": _home_flag(info.get("atVs"))}
             for stat, i in stat_idx.items():
                 row[stat] = _stat_value(stats, i)
             out.append(row)
@@ -230,6 +252,17 @@ class BasketballData:
 
 
 # ---------------------------------------------------------------- parsing
+def _home_flag(at_vs) -> bool | None:
+    """True (home) / False (road) from the gamelog metadata's ``atVs``
+    marker ('vs' = home, '@' = road); None when absent/unrecognized."""
+    s = str(at_vs or "").strip().lower()
+    if s in ("vs", "vs.", "v"):
+        return True
+    if s in ("@", "at"):
+        return False
+    return None
+
+
 def _stat_index(labels, names) -> dict:
     """``{our_stat: column_index}`` from a stat block's column vocabulary,
     preferring the display labels and falling back to the camelCase names.

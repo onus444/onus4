@@ -21,11 +21,18 @@ from dataclasses import dataclass, field
 
 from engine.confidence import compute_confidence
 from niches.basketball import models
+from niches.basketball.game_script import (blowout_minutes_factor,
+                                           expected_margin, match_game,
+                                           total_pace_factor)
 from niches.basketball.labels import STATS, BasketballLabels
 from niches.basketball.minutes import (per_minute_rate, project_minutes,
                                        stat_stddev)
-from niches.basketball.pace_defense import opponent_factor
-from niches.basketball.usage_shift import usage_factor, vacated_stat_pg
+from niches.basketball.schedule_context import rest_context, rest_factor
+from niches.basketball.splits import home_away_factor
+from niches.basketball.stat_env import norm_team, stat_opponent_factor
+from niches.basketball.usage_shift import (absorption_weight, is_returning,
+                                           returning_factor, scaled_shift,
+                                           usage_factor, vacated_stat_pg)
 from props_core.hit_rate import hit_rate_display, hit_rate_vs_line
 from props_core.lines import prop_line_label
 from props_core.verdicts import market_verdict, recommendation_tier
@@ -120,63 +127,160 @@ def build_game_angles(game: dict, ctx: dict) -> list[BasketballAngle]:
     if data is None or labels is None:
         return []
     game_pk = _int(game.get("game_id") or game.get("game_pk"))
+    # Game script from the featured odds board (already fetched, zero credits):
+    # the expected margin (blowout minutes risk) and tonight's total (a
+    # matchup-specific pace nudge). Absent board → both neutral.
+    board = ctx.get("odds_board_games")
+    rec = match_game(board, game.get("home_team"), game.get("away_team"))
+    script = {
+        "margin": expected_margin((rec or {}).get("prob_home")),
+        "pace_f": total_pace_factor((rec or {}).get("total_point"),
+                                    ctx.get("league_avg_total")),
+    }
     candidates: list[BasketballAngle] = []
-    for team_id, team_name, opp_id, opp_name in (
+    for team_id, team_name, opp_name, is_home in (
             (game.get("home_team_id"), game.get("home_team"),
-             game.get("away_team_id"), game.get("away_team")),
+             game.get("away_team"), True),
             (game.get("away_team_id"), game.get("away_team"),
-             game.get("home_team_id"), game.get("home_team"))):
+             game.get("home_team"), False)):
         try:
             candidates.extend(_team_angles(
-                data, labels, ctx, game_pk, team_id, team_name, opp_id,
-                opp_name))
+                data, labels, ctx, game_pk, team_id, team_name, opp_name,
+                is_home, script))
         except Exception:  # noqa: BLE001 — one side ≠ lose the game
             log.exception("basketball: angles failed for team %s", team_id)
     return _select_leans(candidates)
 
 
 # ------------------------------------------------------------------ internals
+# thesis stat vocabulary → game-log box key / team-base key.
+_BOX_KEY = {"points": "pts", "rebounds": "reb", "assists": "ast",
+            "threes": "tpm"}
+_BASE_KEY = {"pts": "pts", "reb": "reb", "ast": "ast", "tpm": "fg3m"}
+
+
 def _team_angles(data, labels: BasketballLabels, ctx, game_pk, team_id,
-                 team_name, opp_id, opp_name) -> list:
+                 team_name, opp_name, is_home: bool, script: dict) -> list:
     out_names, questionable = _availability(ctx, team_id)
     roster = data.roster(team_id)
-    # The usage shift: what the ruled-out players' production vacates.
-    out_logs = [data.gamelog_rows(p.get("player_id")) for p in roster
+    logs = {p.get("player_id"): data.gamelog_rows(p.get("player_id"))
+            for p in roster if p.get("player_id")}
+    # The usage shift: what the ruled-out players' production vacates — and the
+    # mirror read the v1 floor punted on: a player RETURNING (active today,
+    # absent from the team's recent games) reclaims their share from the
+    # rotation that absorbed it.
+    out_logs = [logs.get(p.get("player_id")) for p in roster
                 if _name_key(p.get("player")) in out_names
                 and p.get("player_id")]
+    team_recent = (ctx.get("recent_games_by_team")
+                   or {}).get(norm_team(team_name)) or []
+    returning_logs = []
+    returning_names: set = set()
+    for p in roster:
+        nk = _name_key(p.get("player"))
+        if not nk or nk in out_names or nk in questionable:
+            continue
+        rows = logs.get(p.get("player_id"))
+        if rows and is_returning(rows, team_recent):
+            returning_logs.append(rows)
+            returning_names.add(nk)
     env = ctx.get("env") or {}
-    opp = opponent_factor(env, opp_id)
-    team_pts_pg = (env.get(_int(team_id)) or {}).get("pts_for_pg")
+    usage_by_name = ctx.get("player_usage") or {}
+    active_usgs = [usage_by_name.get(_name_key(p.get("player")))
+                   for p in roster
+                   if _name_key(p.get("player")) not in out_names]
+    active_usgs = [u for u in active_usgs if u]
+    bundle = {
+        "out_logs": out_logs,
+        "returning_logs": returning_logs,
+        "returning_names": returning_names,
+        "team_pts_pg": (env.get(_int(team_id)) or {}).get("pts_for_pg"),
+        "team_base": (ctx.get("team_base") or {}).get(norm_team(team_name))
+        or {},
+        "usage_by_name": usage_by_name,
+        "avg_usg": (sum(active_usgs) / len(active_usgs)
+                    if active_usgs else None),
+        "opp_name": opp_name,
+        "tonight_home": is_home,
+        "margin": script.get("margin"),
+        "pace_f": float(script.get("pace_f") or 1.0),
+        "rest_f": rest_factor(rest_context(
+            ctx.get("schedule_book") or {}, team_name,
+            str(ctx.get("today_iso") or ""), today_home=is_home)),
+    }
     angles: list = []
     for p in roster:
         name = p.get("player")
         if not name or _name_key(name) in out_names:
             continue        # an OUT player never gets an angle
-        rows = data.gamelog_rows(p.get("player_id"))
+        rows = logs.get(p.get("player_id")) or []
         minutes, n_games = project_minutes(rows)
         if minutes is None or minutes < _MIN_PROJ_MINUTES:
             continue
         avail = ("questionable" if _name_key(name) in questionable
                  else "active")
         for stat in STATS:
-            a = _stat_angle(labels, ctx, game_pk, p, team_name, opp_name,
-                            stat, rows, minutes, n_games, opp,
-                            out_logs, team_pts_pg, avail)
+            a = _stat_angle(labels, ctx, game_pk, p, team_name, stat, rows,
+                            minutes, n_games, avail, bundle)
             if a is not None:
                 angles.append(a)
     return angles
 
 
+def _team_pg(bundle: dict, box_keys: tuple) -> float | None:
+    """The team's per-game total for the given box keys — the usage-share
+    denominator: the official team-base table when the stats API is warm,
+    else the score-derived points fallback (points only, exactly the v1
+    denominator). None → usage stays neutral (honest degrade)."""
+    base = bundle.get("team_base") or {}
+    vals = [base.get(_BASE_KEY[k]) for k in box_keys]
+    if all(v is not None for v in vals) and vals:
+        return float(sum(vals))
+    if box_keys == ("pts",):
+        return bundle.get("team_pts_pg")
+    return None
+
+
 def _stat_angle(labels: BasketballLabels, ctx, game_pk, player: dict,
-                team_name, opp_name, stat: str, rows, minutes, n_games,
-                opp_factor_val, out_logs, team_pts_pg, avail):
+                team_name, stat: str, rows, minutes, n_games, avail,
+                b: dict):
     market_type = labels.league.market_type(stat)
     rate = _stat_rate(rows, stat)
     if rate is None:
         return None
-    usage = usage_factor(vacated_stat_pg(out_logs, "pts"), team_pts_pg) \
-        if out_logs else 1.0
-    mean = models.expected_value(rate, minutes, opp_factor_val, usage)
+    box_keys = (("pts", "reb", "ast") if stat == "pra"
+                else (_BOX_KEY[stat],))
+    team_pg = _team_pg(b, box_keys)
+    # Usage, PER STAT: the vacated/reclaimed production of THIS stat (a scorer
+    # sitting doesn't hand teammates rebounds), weighted by the player's own
+    # usage rate when the official numbers are warm.
+    vac = sum(vacated_stat_pg(b["out_logs"], k) for k in box_keys) \
+        if b["out_logs"] else 0.0
+    back = sum(vacated_stat_pg(b["returning_logs"], k) for k in box_keys) \
+        if b["returning_logs"] else 0.0
+    weight = absorption_weight(
+        b["usage_by_name"].get(_name_key(player.get("player"))),
+        b.get("avg_usg"))
+    usage = scaled_shift(usage_factor(vac, team_pg), weight) \
+        if vac > 0 else 1.0
+    ret = scaled_shift(returning_factor(back, team_pg), weight) \
+        if back > 0 else 1.0
+    # The opponent read, PER STAT (rebounds off rebounds allowed, threes off
+    # threes allowed, ...), refined by position when the DvP table is warm.
+    env_f = stat_opponent_factor(ctx.get("stat_env"), b["opp_name"], stat,
+                                 position=player.get("position"))
+    # Game script: blowout risk trims the MINUTES (starters hardest), the
+    # total nudges pace, the schedule nudges tired/rested, the venue nudges
+    # a real home/away split. Each bounded; any missing read is 1.0.
+    blow = (blowout_minutes_factor(b["margin"], minutes)
+            if b.get("margin") is not None else 1.0)
+    minutes_adj = round(minutes * blow, 2)
+    venue = home_away_factor(rows, b.get("tonight_home"),
+                             _BOX_KEY.get(stat, "pts"))
+    situational = round(b["pace_f"] * b["rest_f"] * venue, 4)
+    mean = models.expected_value(rate, minutes_adj, env_f, usage)
+    if mean is not None:
+        mean = mean * ret * situational
     line, line_source, market_rec = _resolve_line(
         _consensus(ctx), player.get("player"), market_type, rows, stat,
         mean)
@@ -195,7 +299,7 @@ def _stat_angle(labels: BasketballLabels, ctx, game_pk, player: dict,
     side = "YES" if p_over >= 0.5 else "NO"
     edge = abs(p_over - 0.5)
     confidence = _confidence(ctx, market_type, n_games, market_rec,
-                             opp_factor_val, usage, sd)
+                             env_f, usage, sd)
     noun = labels.stat_noun(market_type)
     call = ("over" if side == "YES" else "under")
     line_rate = hit_rate_vs_line(_recent_values(rows, stat), line)
@@ -203,22 +307,36 @@ def _stat_angle(labels: BasketballLabels, ctx, game_pk, player: dict,
         f"expected_{stat}": round(mean, 3),
         "recent_line_rate": list(line_rate) if line_rate else None,
         "per_minute_rate": round(rate, 4),
-        "projected_minutes": minutes,
+        "projected_minutes": minutes_adj,
+        "base_minutes": minutes,
         "gamelog_games": n_games,
-        "opponent_factor": opp_factor_val,
+        "opponent_factor": env_f,
         "usage_factor": usage,
+        "returning_factor": ret,
+        "blowout_minutes_factor": blow,
+        "expected_margin": b.get("margin"),
+        "pace_factor": b["pace_f"],
+        "rest_factor": b["rest_f"],
+        "venue_factor": venue,
         "stat_sd": sd,
         "line_source": line_source,
         "prop_target": (f"{noun} O/U {line} (YES = over); model expects "
                         f"{mean:.1f}"),
     }
     reasons = [f"projects {mean:.1f} {noun} ({rate:.2f}/min × "
-               f"{minutes:.0f} projected minutes)"]
-    if opp_factor_val != 1.0 and opp_name:
-        reasons.append(f"opponent ({opp_name}) scoring environment "
-                       f"×{opp_factor_val:.2f}")
+               f"{minutes_adj:.0f} projected minutes)"]
+    if env_f != 1.0 and b.get("opp_name"):
+        reasons.append(f"opponent ({b['opp_name']}) {noun} environment "
+                       f"×{env_f:.2f}")
     if usage > 1.0:
-        reasons.append(f"teammates ruled out lift usage ×{usage:.2f}")
+        reasons.append(f"teammates ruled out lift {noun} usage ×{usage:.2f}")
+    if ret < 1.0:
+        reasons.append(f"a returning teammate reclaims usage ×{ret:.2f}")
+    if blow < 1.0:
+        reasons.append(f"blowout risk trims minutes ×{blow:.2f} "
+                       f"(expected margin {abs(b['margin']):.0f})")
+    if b["rest_f"] != 1.0:
+        reasons.append(f"schedule spot ×{b['rest_f']:.2f}")
     if avail == "questionable":
         reasons.append("listed questionable — confirm before tip")
     return BasketballAngle(

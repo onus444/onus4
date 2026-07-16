@@ -92,8 +92,16 @@ def test_builds_angles_with_market_line_first_and_fallback_lines():
 def test_out_player_never_gets_an_angle_and_teammates_get_usage_lift():
     angles = build_game_angles(_GAME, _ctx())
     assert not any(a.player == "Star Guard" for a in angles)
-    nneka = next(a for a in angles if a.player == "Nneka Ogwumike")
-    assert nneka.evidence["usage_factor"] > 1.0        # 20 ppg vacated
+    # Usage is PER STAT now: the vacated 20 ppg lifts Nneka's POINTS angle
+    # (the score-derived team denominator backs points)...
+    nneka_pts = next(a for a in angles if a.player == "Nneka Ogwumike"
+                     and a.market_type == "wnba_player_points")
+    assert nneka_pts.evidence["usage_factor"] > 1.0
+    # ...but never her REBOUNDS — a scorer sitting doesn't hand teammates
+    # boards, and without a team rebounds denominator the read stays neutral.
+    nneka_reb = next(a for a in angles if a.player == "Nneka Ogwumike"
+                     and a.market_type == "wnba_player_rebounds")
+    assert nneka_reb.evidence["usage_factor"] == 1.0
     # The home side (nobody out) stays neutral.
     howard = next(a for a in angles if a.player == "Rhyne Howard")
     assert howard.evidence["usage_factor"] == 1.0

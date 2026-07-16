@@ -212,11 +212,50 @@ class BasketballNiche(Niche):
         key = self.league.key
         ctx: dict = {"data": data, "labels": self.labels, "memory": self.memory,
                      "sport": key}
+        dated = self._recent_slates(data)
+        finals = [g for _, gs in dated for g in gs
+                  if str(g.get("status") or "") in _FINAL_STATUSES]
         try:
-            ctx["env"] = self._team_env(data)
+            from niches.basketball.pace_defense import team_env
+            ctx["env"] = team_env(finals)
         except Exception:  # noqa: BLE001
             log.exception("%s: env build failed", self.name)
             ctx["env"] = {}
+        # The per-stat opponent environment (official opponent tables → ESPN
+        # box-total fallback → DvP refinement) plus the team/player reads the
+        # usage shift consumes. Each degrades to empty → neutral factors.
+        try:
+            from niches.basketball.league_stats import LeagueStats
+            stats = LeagueStats(self.league, self.memory)
+            ctx["stat_env"] = stats.stat_env(data, finals)
+            ctx["team_base"] = stats.team_base()
+            ctx["player_usage"] = stats.player_usage()
+        except Exception:  # noqa: BLE001
+            log.exception("%s: stat env build failed", self.name)
+            ctx["stat_env"], ctx["team_base"], ctx["player_usage"] = {}, {}, {}
+        # Schedule context (rest/B2B/road) + each team's recent game ids (the
+        # returning-player detector) — both straight from the slates above.
+        try:
+            from core.slate_window import slate_day
+            from niches.basketball.schedule_context import team_schedule
+            ctx["schedule_book"] = team_schedule(dated)
+            ctx["today_iso"] = slate_day(time.time())
+            ctx["recent_games_by_team"] = _recent_games_by_team(finals)
+        except Exception:  # noqa: BLE001
+            log.exception("%s: schedule context failed", self.name)
+            ctx["schedule_book"], ctx["recent_games_by_team"] = {}, {}
+        # The featured odds board (already fetched/cached by the source) — the
+        # game-script read: expected margin + tonight's total.
+        try:
+            norm = (self.normalizers or {}).get(self.league.odds_source)
+            board = norm.get_consensus_board() if norm else None
+            board_games = list(getattr(board, "games", []) or [])
+            from niches.basketball.game_script import league_average_total
+            ctx["odds_board_games"] = board_games
+            ctx["league_avg_total"] = league_average_total(board_games)
+        except Exception:  # noqa: BLE001
+            log.exception("%s: odds board read failed", self.name)
+            ctx["odds_board_games"], ctx["league_avg_total"] = [], None
         try:
             inj: dict = {}
             team_ids = {t for g in games
@@ -254,26 +293,24 @@ class BasketballNiche(Niche):
             ctx["bet_priority"] = {}
         return ctx
 
-    def _team_env(self, data) -> dict:
-        """The league scoring environment over the last two weeks of finals,
-        cached for the scan interval (the scoreboard reads are source-cached
-        underneath anyway)."""
+    def _recent_slates(self, data) -> list[tuple[str, list]]:
+        """The last two weeks of slates as ``(date_iso, games)`` pairs, newest
+        first, cached for the env TTL — the one sweep the scoring env, the
+        per-stat env fallback, the schedule book, and the returning-player
+        detector all read (the scoreboard fetches are source-cached under it)."""
         ttl = float(cfg_get(self.config, f"{self.league.key}_env_cache_seconds",
                             1800.0))
         now = time.time()
         if self._env_cache and now - self._env_cache[0] < ttl:
             return self._env_cache[1]
         import datetime
-        from niches.basketball.pace_defense import team_env
-        finals: list[dict] = []
+        dated: list[tuple[str, list]] = []
         for back in range(1, 15):
-            d = (datetime.date.today()
-                 - datetime.timedelta(days=back)).strftime("%Y%m%d")
-            finals.extend(g for g in data.slate(d)
-                          if str(g.get("status") or "") in _FINAL_STATUSES)
-        env = team_env(finals)
-        self._env_cache = (now, env)
-        return env
+            day = datetime.date.today() - datetime.timedelta(days=back)
+            games = data.slate(day.strftime("%Y%m%d"))
+            dated.append((day.isoformat(), list(games or [])))
+        self._env_cache = (now, dated)
+        return dated
 
     def _prop_consensus(self):
         """The league's player-prop consensus over its OWN odds instance, or
@@ -490,6 +527,27 @@ def _epoch(value):
             str(value).replace("Z", "+00:00")).timestamp()
     except (ValueError, TypeError):
         return None
+
+
+def _recent_games_by_team(finals: list) -> dict:
+    """{normalized team name: [game_ids, newest first]} over recent finals —
+    what the returning-player detector compares a player's log against."""
+    from niches.basketball.stat_env import norm_team
+    dated: list[tuple[str, str, str]] = []
+    for g in finals or []:
+        gid = g.get("game_id")
+        if not gid:
+            continue
+        when = str(g.get("game_datetime") or "")
+        for side in ("home_team", "away_team"):
+            name = norm_team(g.get(side))
+            if name:
+                dated.append((name, when, str(gid)))
+    dated.sort(key=lambda t: t[1], reverse=True)
+    out: dict = {}
+    for name, _, gid in dated:
+        out.setdefault(name, []).append(gid)
+    return out
 
 
 def _name_key(name) -> str:

@@ -161,6 +161,17 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
                     config, "the_odds_api_wnba_player_prop_markets", None)))
         register_source(SportsDataIOSource(config, memory=self.memory))
 
+        # Basketball data substrate: the official WNBA Stats API (free, no key —
+        # per-stat opponent defense, pace, usage, officials) and RotoWire's
+        # public defense-vs-position page. Both degrade to empty rows when
+        # unreachable, so every consuming factor stays neutral.
+        if cfg_get(config, "wnba_stats_api_enabled", True):
+            from data_sources.wnba_stats_api import WNBAStatsAPISource
+            register_source(WNBAStatsAPISource(config))
+        if cfg_get(config, "rotowire_wnba_enabled", True):
+            from data_sources.rotowire_wnba import RotoWireWNBASource
+            register_source(RotoWireWNBASource(config))
+
         self.niches = build_niches(config)
         # Sprint 15: the data-normalization layer. Built once here — after all
         # data sources are registered above — and injected into every niche so
