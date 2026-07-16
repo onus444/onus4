@@ -126,7 +126,43 @@ def main() -> int:
         print("  opponent_factor vs home team:", opponent_factor(env, tid))
 
     _probe_prop_consensus()
+    _probe_v2_sources()
     return 0
+
+
+def _probe_v2_sources() -> None:
+    """Live reachability for the v2 factor substrate: the official WNBA Stats
+    API (stats.wnba.com throttles some cloud IPs — this is the definitive
+    check) and RotoWire's defense-vs-position page. Either being dark is FINE
+    (factors stay neutral; the ESPN box fallback carries the per-stat env) —
+    this just tells you which providers Railway can actually see."""
+    print("\n--- v2 factor sources ---")
+    try:
+        from data_sources.wnba_stats_api import WNBAStatsAPISource
+        rows = WNBAStatsAPISource(None).get({"kind": "team_opponent"})
+        print(f"  wnba_stats_api team_opponent: {len(rows)} team row(s)")
+        if rows:
+            r = rows[0]
+            print("   ", {k: r.get(k) for k in ("TEAM_NAME", "GP", "OPP_PTS",
+                                                "OPP_REB", "OPP_AST",
+                                                "OPP_FG3M")})
+        else:
+            print("    (dark — likely the host throttling this cloud IP; the "
+                  "ESPN box-total fallback carries the per-stat env)")
+    except Exception as exc:  # noqa: BLE001
+        print("  wnba_stats_api failed:", str(exc)[:120])
+    try:
+        from data_sources.rotowire_wnba import RotoWireWNBASource
+        rows = RotoWireWNBASource(None).get({})
+        print(f"  rotowire_wnba dvp: {len(rows)} row(s)")
+        for r in rows[:3]:
+            print("   ", {k: r.get(k) for k in ("team", "position", "pts",
+                                                "reb", "ast", "fg3m")})
+        if not rows:
+            print("    (0 rows — layout change or block; positional factor "
+                  "stays neutral)")
+    except Exception as exc:  # noqa: BLE001
+        print("  rotowire_wnba failed:", str(exc)[:120])
 
 
 def _probe_prop_consensus() -> None:
