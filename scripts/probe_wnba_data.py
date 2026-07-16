@@ -153,16 +153,26 @@ def _probe_v2_sources() -> None:
         print("  wnba_stats_api failed:", str(exc)[:120])
     try:
         from data_sources.rotowire_wnba import RotoWireWNBASource
-        rows = RotoWireWNBASource(None).get({})
-        print(f"  rotowire_wnba dvp: {len(rows)} row(s)")
+        src = RotoWireWNBASource(None)
+        raw = src.fetch({})
+        rows = src.normalize(raw)
+        print(f"  rotowire_wnba dvp: {len(rows)} row(s)  "
+              f"http={raw.get('status')}")
         for r in rows[:3]:
             print("   ", {k: r.get(k) for k in ("team", "position", "pts",
                                                 "reb", "ast", "fg3m")})
         if not rows:
-            print("    (0 rows — layout change or block; positional factor "
-                  "stays neutral)")
+            html = raw.get("html") or ""
+            # Shape autopsy: enough to adapt the parser from one paste.
+            print(f"    autopsy: {len(html)} bytes, tables={html.count('<table')},"
+                  f" scripts={html.count('<script')}")
+            i = html.lower().find("opp")
+            if i >= 0:
+                print("    sample:", " ".join(html[i:i + 240].split())[:240])
     except Exception as exc:  # noqa: BLE001
         print("  rotowire_wnba failed:", str(exc)[:120])
+    print("  (when either source is dark, the ESPN box-total fallback carries "
+          "the per-stat env + team_base; positional factor stays neutral)")
 
 
 def _probe_prop_consensus() -> None:

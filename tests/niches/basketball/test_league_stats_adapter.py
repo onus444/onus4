@@ -59,6 +59,37 @@ def test_espn_fallback_accumulates_once_and_prices_allowed(monkeypatch):
         mem.close()
 
 
+def test_team_base_falls_back_to_espn_box_cache(monkeypatch):
+    # The stats API is dark (the Railway reality) → team_base comes from the
+    # SAME persistent box cache, each side's OWN totals — so per-stat usage
+    # denominators (rebounds/assists/threes) still work in production.
+    monkeypatch.setattr(ls_mod, "get_source", lambda name: None)
+    mem = MarketMemory(":memory:")
+    try:
+        stats = LeagueStats(WNBA, mem)
+        # 3 games so the fallback's own gp floor is met for the Dream.
+        finals = _finals() + [
+            {"game_id": "g3", "home_team_id": 3, "away_team_id": 20,
+             "home_team": "Atlanta Dream", "away_team": "Los Angeles Sparks",
+             "home_score": 88, "away_score": 82}]
+
+        class _Data3(_Data):
+            def box_team_totals(self, gid):
+                if gid == "g3":
+                    return {3: {"pts": 88, "reb": 36, "ast": 24, "fg3m": 10},
+                            20: {"pts": 82, "reb": 31, "ast": 17, "fg3m": 6}}
+                return super().box_team_totals(gid)
+
+        stats.stat_env(_Data3(), finals)          # warms the box cache
+        base = stats.team_base()
+        assert base["atlanta dream"]["reb"] == 38.0     # (40+38+36)/3
+        assert base["atlanta dream"]["pts"] == 87.33    # scores, not sums
+        # A team under the gp floor is absent (no invented denominator).
+        assert "dallas wings" not in base
+    finally:
+        mem.close()
+
+
 def test_official_table_wins_when_api_is_warm(monkeypatch):
     class _Stats:
         def get(self, q):

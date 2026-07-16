@@ -10,6 +10,7 @@ class _Resp:
     def __init__(self, payload=None, text=""):
         self._payload = payload
         self.text = text
+        self.status_code = 200
 
     def raise_for_status(self):
         return None

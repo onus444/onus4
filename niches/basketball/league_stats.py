@@ -128,7 +128,10 @@ class LeagueStats:
     # -------------------------------------------------- team/player reads
     def team_base(self) -> dict:
         """Each team's OWN per-stat per-game production ({name: {pts,reb,ast,
-        fg3m}}) — the usage-shift denominators. Empty when the API is dark."""
+        fg3m}}) — the usage-shift denominators. Official table first; when the
+        stats API is dark (cloud-IP throttling), the SAME persistent box-total
+        cache the allowed-side fallback fills carries it — each side's own
+        totals instead of its opponent's."""
         out: dict = {}
         for r in self._rows("wnba_stats_api", {"kind": "team_base"}):
             name = norm_team(r.get("TEAM_NAME"))
@@ -138,7 +141,24 @@ class LeagueStats:
                    if r.get(c) is not None}
             if rec:
                 out[name] = rec
-        return out
+        return out or self._espn_team_base()
+
+    def _espn_team_base(self) -> dict:
+        acc: dict = {}
+        for entry in self._load_box_cache().values():
+            for side in ("home", "away"):
+                name = norm_team((entry.get(side) or {}).get("name"))
+                totals = (entry.get(side) or {}).get("totals") or {}
+                if not name or not totals:
+                    continue
+                slot = acc.setdefault(name, {"gp": 0, "pts": 0.0, "reb": 0.0,
+                                             "ast": 0.0, "fg3m": 0.0})
+                slot["gp"] += 1
+                for key in ("pts", "reb", "ast", "fg3m"):
+                    slot[key] += float(totals.get(key) or 0.0)
+        return {name: {k: round(s[k] / s["gp"], 2)
+                       for k in ("pts", "reb", "ast", "fg3m")}
+                for name, s in acc.items() if s["gp"] >= 3}
 
     def player_usage(self) -> dict:
         """{normalized player name: USG_PCT} — how much of their team's
