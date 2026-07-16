@@ -43,6 +43,15 @@ log = logging.getLogger(__name__)
 _MIN_PROJ_MINUTES = 12.0
 # |model - 0.5| that makes a lean 'convincing' on a market-median line.
 _MIN_EDGE = 0.06
+# The PUBLISH floor: a player's single best lean only publishes if the model
+# actually has this much of an edge on it (|model_prob - 0.5|). Below it the
+# model has no real read on that player, so it's filler — not published. This
+# is the quality-control lever: it stops one lean per warm body and shrinks a
+# 40+-angle game to the ones the model can stand behind. Tunable per sport.
+_PUBLISH_MIN_EDGE = 0.035
+# A soft ceiling on published angles per game (the top by conviction) — a safety
+# bound so a huge slate can't flood the board; None disables it.
+_MAX_PER_GAME = 30
 # Season-median fallback lines snap to the half-point below the average
 # (an 16.9 ppg player's fallback line is 16.5 — the book convention).
 _PRA_STATS = ("points", "rebounds", "assists")
@@ -149,7 +158,10 @@ def build_game_angles(game: dict, ctx: dict) -> list[BasketballAngle]:
                 is_home, script))
         except Exception:  # noqa: BLE001 — one side ≠ lose the game
             log.exception("basketball: angles failed for team %s", team_id)
-    return _select_leans(candidates)
+    return _select_leans(
+        candidates,
+        min_edge=float(ctx.get("publish_min_edge", _PUBLISH_MIN_EDGE)),
+        max_per_game=ctx.get("max_angles_per_game", _MAX_PER_GAME))
 
 
 # ------------------------------------------------------------------ internals
@@ -459,9 +471,19 @@ def _confidence(ctx, market_type, n_games, market_rec, opp, usage, sd) -> float:
     return comps.overall
 
 
-def _select_leans(candidates: list) -> list:
-    """Every player's strongest lean always survives; extra leans survive only
-    when convincing — MLB's whole-cast selection rule, unchanged."""
+def _edge(a) -> float:
+    """A lean's model edge — how far its probability sits from a coin flip."""
+    return abs(float(a.model_prob) - 0.5)
+
+
+def _select_leans(candidates: list, *, min_edge: float = _PUBLISH_MIN_EDGE,
+                  max_per_game: int | None = _MAX_PER_GAME) -> list:
+    """The published leans for a game. A player's strongest lean survives ONLY
+    when the model clears the publish edge floor on it (below that the model has
+    no real read — filler, not a pick); a convincing extra lean (edge >=
+    _MIN_EDGE) always survives. The result is capped to the top ``max_per_game``
+    by conviction so a big slate can't flood the board. Trimming filler at the
+    source is the quality-control lever — the whole-cast rule, now gated."""
     best: dict = {}
     for a in candidates:
         key = (a.player_id, _name_key(a.player))
@@ -471,9 +493,11 @@ def _select_leans(candidates: list) -> list:
     out = []
     for a in candidates:
         key = (a.player_id, _name_key(a.player))
-        if a is best[key] or a.convincing:
+        if (a is best[key] and _edge(a) >= min_edge) or a.convincing:
             out.append(a)
     out.sort(key=lambda a: a.conviction, reverse=True)
+    if max_per_game:
+        out = out[:int(max_per_game)]
     return out
 
 

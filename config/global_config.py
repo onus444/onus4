@@ -497,6 +497,14 @@ class GlobalConfig:
         # live at tip. Set inside the final-lead window (75) so priced angles
         # finalize while un-priced ones are pulled as the injury report closes.
         self.wnba_firm_deadline_minutes = 45
+        # Quality control: a player's single best lean only publishes when the
+        # model's edge (|prob - 0.5|) clears this floor — below it the model has
+        # no real read, so it's filler, not a pick. A convincing lean (edge >=
+        # 0.06) always survives. The per-game cap is a soft ceiling on published
+        # angles (top by conviction). Both trim the one-lean-per-warm-body
+        # volume; raise the floor / lower the cap for a stricter board.
+        self.wnba_publish_min_edge = 0.035
+        self.wnba_max_angles_per_game = 30
         # Cap on how many distinct games per day we'll spend event-odds credits
         # on. On the paid plan this covers a full slate (max ~15 games); the
         # delivery-window filter below concentrates spend on games about to start.

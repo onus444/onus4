@@ -35,6 +35,14 @@ log = logging.getLogger(__name__)
 
 # ESPN status names that mean the game hasn't started / is live / is done.
 _FINAL_STATUSES = ("STATUS_FINAL", "STATUS_FULL_TIME")
+# Statuses that mean the game is NOT happening as scheduled — the schedule feed
+# (which we already fetch) is the authoritative signal, no news scraping needed.
+# A game in one of these is never actionable: no angles are built, and any
+# already-published angle is invalidated (buyer protection) so nothing sells a
+# game that won't be played.
+_POSTPONED_STATUSES = ("STATUS_POSTPONED", "STATUS_CANCELED",
+                       "STATUS_CANCELLED", "STATUS_SUSPENDED")
+_POSTPONED_REASON = "game postponed / not played as scheduled"
 
 
 class BasketballNiche(Niche):
@@ -114,7 +122,13 @@ class BasketballNiche(Niche):
                      "game_datetime": game.get("game_datetime"),
                      "state": state, "intel": [],
                      "theses_status": "empty", "theses": []}
-            if state == "pregame":
+            if state == "postponed":
+                # Not happening as scheduled: pull any angles we already sold
+                # for it and mark the board so the site never shows it as a live
+                # slate game.
+                self._invalidate_game(game, _POSTPONED_REASON)
+                entry["theses_status"] = "postponed"
+            elif state == "pregame":
                 try:
                     entry.update(self._publish_game(data, ctx, game, now))
                 except Exception:  # noqa: BLE001 — one game ≠ lose the slate
@@ -151,11 +165,15 @@ class BasketballNiche(Niche):
 
     @staticmethod
     def _game_state(game: dict) -> str:
-        """final / live / pregame from the ESPN status name — the one classifier
-        the board entry and the slate window both read."""
+        """final / live / postponed / pregame from the ESPN status name — the
+        one classifier the board entry and the slate window both read. A
+        postponed/canceled game is its own state (never actionable), not the
+        pregame catch-all it used to fall into."""
         status = str(game.get("status") or "")
         if status in _FINAL_STATUSES:
             return "final"
+        if status in _POSTPONED_STATUSES:
+            return "postponed"
         if "IN_PROGRESS" in status:
             return "live"
         return "pregame"
@@ -237,7 +255,14 @@ class BasketballNiche(Niche):
         consensus, learned shifts, the side track. Each part best-effort."""
         key = self.league.key
         ctx: dict = {"data": data, "labels": self.labels, "memory": self.memory,
-                     "sport": key}
+                     "sport": key,
+                     # Quality-control knobs (tunable, no code change): the model
+                     # edge a player's best lean must clear to publish, and a
+                     # soft per-game cap — trims one-lean-per-warm-body filler.
+                     "publish_min_edge": cfg_get(
+                         self.config, f"{key}_publish_min_edge", 0.035),
+                     "max_angles_per_game": cfg_get(
+                         self.config, f"{key}_max_angles_per_game", 30)}
         dated = self._recent_slates(data)
         finals = [g for _, gs in dated for g in gs
                   if str(g.get("status") or "") in _FINAL_STATUSES]
@@ -420,6 +445,27 @@ class BasketballNiche(Niche):
                 invalidate_game_angles(self.memory, dead, DROP_UNFIRMED)
         except Exception:  # noqa: BLE001 — withholding is best-effort
             log.exception("%s: withhold failed for %s", self.name, pk)
+
+    def _invalidate_game(self, game: dict, reason: str) -> int:
+        """Invalidate EVERY still-live published angle for a game (a
+        postponement / cancellation) — a whole-game version of ``_withhold``,
+        so a buyer who unlocked any of them is told honestly and the site stops
+        selling a game that won't be played. Best-effort; returns rows flipped."""
+        repo = getattr(self.memory, "output_feed", None) if self.memory else None
+        if repo is None:
+            return 0
+        pk = _int(game.get("game_id") or game.get("game_pk"))
+        try:
+            dead = [r.get("angle_id") for r in repo.angles_for_game(pk)
+                    if not r.get("invalidated")]
+            if not dead:
+                return 0
+            from output_feed import invalidate_game_angles
+            return invalidate_game_angles(self.memory, dead, reason)
+        except Exception:  # noqa: BLE001 — invalidation is best-effort
+            log.exception("%s: postponed invalidation failed for %s",
+                          self.name, pk)
+            return 0
 
     def _record_theses(self, cards: list[dict]) -> None:
         repo = getattr(self.memory, f"{self.league.key}_thesis", None)
