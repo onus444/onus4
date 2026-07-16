@@ -42,9 +42,14 @@ def build_feed(memory, board: dict | None = None,
     games = [_free_game_view(g, memory)
              for g in (board or {}).get("games") or []]
     angles = _published_angles(memory, date_ct, sport)
+    epoch = _current_epoch(memory, sport)
     return {
         "feed_version": FEED_VERSION,
         "sport": sport,
+        # The model epoch this document reflects (None for a sport that hasn't
+        # declared one, e.g. MLB) — the site labels the track record 'since the
+        # [upgrade]' and can segment older receipts out.
+        "model_epoch": epoch,
         "generated_at": now_fn(),
         "date_ct": date_ct,
         "disclaimer": DISCLAIMER,
@@ -53,9 +58,19 @@ def build_feed(memory, board: dict | None = None,
         "games": games,
         "angles": angles,
         "results": _recent_results(memory, sport=sport),
-        "track_record": _track_record(memory, sport),
+        "track_record": _track_record(memory, sport, epoch),
         "bet_type_predictability": _predictability(memory, sport),
     }
+
+
+def _current_epoch(memory, sport: str):
+    """The sport's current model epoch, published to system_state by its niche
+    (``{sport}_model_epoch``). None when the sport declares none — the track
+    record then reads across all epochs, exactly as before."""
+    try:
+        return memory.system.get_system_state(f"{sport}_model_epoch")
+    except Exception:  # noqa: BLE001
+        return None
 
 
 # ------------------------------------------------------------------ internals
@@ -240,31 +255,55 @@ def _published_angles(memory, date_ct: str, sport: str = "mlb") -> list[dict]:
         return []
 
 
-def _track_record(memory, sport: str = "mlb") -> dict:
+def _track_record(memory, sport: str = "mlb", epoch=None) -> dict:
     """The per-bet-type track record since inception (§ trust hook): win-rates,
     realized ROI, calibration, and the gate's honest suppression counts. Reads
-    the sport's OWN graded ledger (``memory.{sport}_thesis``)."""
+    the sport's OWN graded ledger (``memory.{sport}_thesis``). When ``epoch`` is
+    set (the sport declared a current model epoch), every settled read is scoped
+    to it — so the site shows THIS model's record, not a predecessor's."""
+    empty = {"winrates": [], "roi": [], "calibration": [],
+             "projection_accuracy": [], "clv": [], "by_confidence": [],
+             "by_grade": [], "by_pickem_tier": [],
+             "minutes_accuracy": {"n": 0, "mae": None, "bias": None},
+             "suppressed": {"total": 0, "by_reason": {}}}
     repo = getattr(memory, f"{sport}_thesis", None) if memory else None
     if repo is None:
-        return {"winrates": [], "roi": [], "calibration": [],
-                "projection_accuracy": [], "clv": [], "by_confidence": [],
-                "suppressed": {"total": 0, "by_reason": {}}}
+        return empty
     out = {}
     for key, fn in (("winrates", repo.type_winrates),
                     ("roi", repo.type_roi),
                     ("calibration", repo.type_calibration),
                     ("projection_accuracy", repo.type_projection_accuracy),
                     ("clv", repo.type_clv),
-                    ("by_confidence", repo.confidence_hit_rates)):
+                    ("by_confidence", repo.confidence_hit_rates),
+                    # Conviction segmentation so a recap can LEAD with prime /
+                    # top-pick performance instead of a flat all-angles number.
+                    ("by_grade", repo.grade_hit_rates),
+                    ("by_pickem_tier", repo.pickem_hit_rates)):
         try:
-            out[key] = fn()
+            out[key] = fn(epoch=epoch)
         except Exception:  # noqa: BLE001
             out[key] = []
+    out["minutes_accuracy"] = _minutes_accuracy(memory, sport)
     try:
         out["suppressed"] = repo.rejection_counts()
     except Exception:  # noqa: BLE001
         out["suppressed"] = {"total": 0, "by_reason": {}}
     return out
+
+
+def _minutes_accuracy(memory, sport: str) -> dict:
+    """The model's own minutes self-grade ({mae, bias, n}) — the honest
+    methodology stat a trust panel surfaces. Absent → zeros."""
+    default = {"n": 0, "mae": None, "bias": None}
+    try:
+        rep = memory.system.get_system_state(f"{sport}_minutes_accuracy")
+    except Exception:  # noqa: BLE001
+        return default
+    if not isinstance(rep, dict):
+        return default
+    return {"n": int(rep.get("n") or 0), "mae": rep.get("mae"),
+            "bias": rep.get("bias")}
 
 
 def _predictability(memory, sport: str = "mlb") -> list[dict]:

@@ -71,6 +71,12 @@ def build_receipt(row: dict, stat_label_fn=None) -> dict | None:
                       cleared_by),
         "model_prob": _num(row.get("model_prob")),
         "confidence": _num(row.get("confidence")),
+        # Conviction + epoch inherited from the published angle (pending_results
+        # carries them) so the settled receipt can be segmented by grade /
+        # pick'em tier and scoped to a model epoch.
+        "grade": row.get("grade"),
+        "pickem_tier": row.get("pickem_tier"),
+        "model_epoch": row.get("model_epoch"),
     }
 
 

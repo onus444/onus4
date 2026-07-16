@@ -123,10 +123,14 @@ def test_build_feed_document_shape():
                   if a["date_ct"] == feed["date_ct"]]
         assert angles and angles[0]["angle_id"] >= 1
         assert angles[0]["reasons"]
-        # Trust hook: the track record + suppression + predictability blocks.
+        # Trust hook: the track record + suppression + predictability blocks
+        # (epoch-2 additive: conviction segmentation + minutes self-grade).
         assert set(feed["track_record"]) == {"winrates", "roi", "calibration",
                                              "projection_accuracy", "clv",
-                                             "by_confidence", "suppressed"}
+                                             "by_confidence", "by_grade",
+                                             "by_pickem_tier",
+                                             "minutes_accuracy", "suppressed"}
+        assert "model_epoch" in feed          # additive top-level epoch label
         assert feed["bet_type_predictability"][0]["market_type"] \
             == "player_strikeouts"
     finally:

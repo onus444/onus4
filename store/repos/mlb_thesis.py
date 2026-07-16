@@ -52,8 +52,8 @@ class ThesisRepo:
             "side, model_prob, baseline, conviction, date_ct, created_at, "
             "edge, confidence, opposing_pitcher, kalshi_market_id, evidence_json, "
             "features_json, market_prob, edge_vs_market, bet_recommended, "
-            "expected_value, expected_stat, model_epoch) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "expected_value, expected_stat, model_epoch, grade, pickem_tier) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (thesis.get("game_pk"), thesis.get("player"), thesis.get("player_id"),
              thesis.get("market_type"), thesis.get("line"),
              thesis.get("threshold_mode"), thesis.get("side"),
@@ -67,7 +67,10 @@ class ThesisRepo:
              # The projection the card displayed ('expects 5.3 TB') — the other
              # half of the accuracy receipt once actual_value settles.
              thesis.get("expected_value"), thesis.get("expected_stat"),
-             thesis.get("model_epoch")))
+             thesis.get("model_epoch"),
+             # Conviction stamps so the track-record aggregates can bucket
+             # settled outcomes by grade / pick'em tier.
+             thesis.get("grade"), thesis.get("pickem_tier")))
 
     def record_rejection(self, angle: dict, reason: str,
                          date_ct: Optional[str] = None) -> None:
@@ -264,13 +267,14 @@ class ThesisRepo:
         out.sort(key=lambda d: d["bets"], reverse=True)
         return out
 
-    def type_clv(self, min_bets: int = 1) -> list[dict]:
+    def type_clv(self, min_bets: int = 1, epoch=None) -> list[dict]:
         """Per-market_type closing-line value over graded angles: ``avg_clv``
         (positive = our calls beat the close on average — the sharpest quality
         signal) and ``beat_close_rate``. Pure read + arithmetic."""
+        eq, ep = self._epoch_clause(epoch)
         rows = self._db.query(
             f"SELECT market_type, clv FROM {self._t} "
-            "WHERE clv IS NOT NULL")
+            f"WHERE clv IS NOT NULL{eq}", ep)
         buckets: dict[str, list[float]] = {}
         for r in rows:
             buckets.setdefault(r["market_type"], []).append(float(r["clv"]))
@@ -287,7 +291,7 @@ class ThesisRepo:
         out.sort(key=lambda d: d["bets"], reverse=True)
         return out
 
-    def confidence_hit_rates(self, min_games: int = 1) -> list[dict]:
+    def confidence_hit_rates(self, min_games: int = 1, epoch=None) -> list[dict]:
         """Historical call hit-rate bucketed by CONFIDENCE tier over settled
         angles — the 'do the confident calls actually hit more' trust stat. The
         tier cutpoints mirror ``output_feed.schema.confidence_tier`` (high >=
@@ -298,8 +302,9 @@ class ThesisRepo:
             "            ELSE 'low' END AS tier, "
             "       COUNT(*) AS games, COALESCE(SUM(outcome),0) AS wins "
             f"FROM {self._t} "
-            "WHERE outcome IS NOT NULL AND confidence IS NOT NULL "
-            "GROUP BY tier")
+            "WHERE outcome IS NOT NULL AND confidence IS NOT NULL"
+            f"{self._epoch_clause(epoch)[0]} GROUP BY tier",
+            self._epoch_clause(epoch)[1])
         order = {"high": 0, "medium": 1, "low": 2}
         out = []
         for r in rows:
@@ -312,7 +317,44 @@ class ThesisRepo:
         out.sort(key=lambda d: order.get(d["tier"], 9))
         return out
 
-    def type_projection_accuracy(self, min_games: int = 1) -> list[dict]:
+    def grade_hit_rates(self, min_games: int = 1, epoch=None) -> list[dict]:
+        """Settled call hit-rate bucketed by GRADE (prime / solid / pass) — so
+        a recap can lead with 'our PRIME calls hit X%' instead of a flat all-
+        angles number. Ordered prime → solid → pass. Pure read."""
+        return self._conviction_hit_rates(
+            "grade", {"prime": 0, "solid": 1, "pass": 2}, min_games, epoch)
+
+    def pickem_hit_rates(self, min_games: int = 1, epoch=None) -> list[dict]:
+        """Settled call hit-rate bucketed by PICK'EM tier (top / good / thin /
+        skip) — the fixed-multiplier-app conviction segmentation. Ordered top →
+        skip. Pure read."""
+        return self._conviction_hit_rates(
+            "pickem_tier", {"top": 0, "good": 1, "thin": 2, "skip": 3},
+            min_games, epoch)
+
+    def _conviction_hit_rates(self, column: str, order: dict,
+                              min_games: int, epoch) -> list[dict]:
+        """Shared hit-rate-by-conviction-bucket read (grade / pickem_tier). The
+        column is a fixed identifier (never user input). Rows with a NULL bucket
+        are excluded (an angle that carried no such stamp)."""
+        eq, ep = self._epoch_clause(epoch)
+        rows = self._db.query(
+            f"SELECT {column} AS tier, COUNT(*) AS games, "
+            f"COALESCE(SUM(outcome),0) AS wins FROM {self._t} "
+            f"WHERE outcome IS NOT NULL AND {column} IS NOT NULL{eq} "
+            f"GROUP BY {column}", ep)
+        out = []
+        for r in rows:
+            games = int(r["games"])
+            if games < min_games:
+                continue
+            wins = int(r["wins"])
+            out.append({"tier": r["tier"], "games": games, "wins": wins,
+                        "hit_rate": round(wins / games, 3) if games else None})
+        out.sort(key=lambda d: order.get(d["tier"], 9))
+        return out
+
+    def type_projection_accuracy(self, min_games: int = 1, epoch=None) -> list[dict]:
         """Per-market_type POINT-ESTIMATE accuracy over settled angles that
         carried a projection: mean signed error (``bias`` — positive means the
         projections run HIGH) and mean absolute error (``mae`` — how far off a
@@ -320,10 +362,12 @@ class ThesisRepo:
         ~1.5 high') and the memory signal a future de-bias reads. Distinct from
         ``type_calibration``, which grades the PROBABILITY, not the projected
         count. Pure read + arithmetic."""
+        eq, ep = self._epoch_clause(epoch)
         rows = self._db.query(
             "SELECT market_type, expected_value, actual_value "
             f"FROM {self._t} WHERE outcome IS NOT NULL "
-            "AND expected_value IS NOT NULL AND actual_value IS NOT NULL")
+            f"AND expected_value IS NOT NULL AND actual_value IS NOT NULL{eq}",
+            ep)
         buckets: dict[str, dict] = {}
         for r in rows:
             b = buckets.setdefault(r["market_type"],

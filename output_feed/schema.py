@@ -11,6 +11,10 @@ from __future__ import annotations
 
 import json
 
+from output_feed.evidence import feed_evidence
+from props_core.drivers import derive_drivers
+from props_core.firm import is_firm
+
 FEED_VERSION = 1
 
 # The legal framing that must ride adjacent to every published angle, baked
@@ -119,6 +123,13 @@ def angle_row(card: dict, game: dict | None = None, *,
         "stage": stage,
         "pending_json": json.dumps(pend) if pend else None,
         "caveat": caveat,
+        # Epoch-2 site surfaces (v1-additive): the curated typed factor object
+        # (the site's expand view + the derived 'why' chips both read this), the
+        # model epoch that produced the row, and when it first firmed (a real
+        # price calibrated it — a freshness stamp; None while an early read).
+        "evidence_json": _evidence_json(card),
+        "model_epoch": card.get("model_epoch"),
+        "firmed_at": published_at if is_firm(card) else None,
     }
 
 
@@ -155,6 +166,11 @@ def result_row(receipt: dict, *, angle_id: int,
         "confidence": receipt.get("confidence"),
         "settled_at": settled_at,
         "published_at": published_at,
+        # Conviction + epoch carried from the settled angle so recaps can
+        # segment performance by grade / pick'em tier and scope to an epoch.
+        "grade": receipt.get("grade"),
+        "pickem_tier": receipt.get("pickem_tier"),
+        "model_epoch": receipt.get("model_epoch"),
     }
 
 
@@ -198,7 +214,25 @@ def angle_view(row: dict) -> dict:
     out["validation_gated"] = bool(out.get("validation_gated"))
     out["stage"] = out.get("stage") or "final"
     out["invalidated"] = bool(out.get("invalidated"))
+    # Epoch-2 surfaces: the stored curated factor object → ``evidence`` (typed,
+    # documented) and the ordered material ``drivers`` derived from it. Old v1
+    # rows have no evidence_json → both empty, byte-compatible with v1.
+    ejson = out.pop("evidence_json", None)
+    try:
+        evidence = json.loads(ejson) if ejson else {}
+    except (TypeError, ValueError):
+        evidence = {}
+    out["evidence"] = evidence
+    out["drivers"] = derive_drivers(evidence, out.get("side"))
     return out
+
+
+def _evidence_json(card: dict) -> str | None:
+    """The curated typed factor object as stored JSON (None when the card
+    carries no documented factors — an unpriced early read still stores its
+    factors; a bare legacy card stores nothing)."""
+    ev = feed_evidence(card)
+    return json.dumps(ev) if ev else None
 
 
 def _label(market_type) -> str | None:

@@ -178,6 +178,23 @@ def test_scan_publishes_preliminary_then_final_then_settles(monkeypatch):
         assert any(t.startswith("wnba_") for t in roi_types)
         # And MLB's ledger never heard about any of it.
         assert mem.mlb_thesis.pending_game_pks() == []
+
+        # --- Epoch-2 site surfaces are carried through, additively:
+        from output_feed.schema import angle_view
+        from niches.basketball.epoch import MODEL_EPOCH
+        rows = mem.output_feed.angles_for_date(_today_ct(), "wnba")
+        view = angle_view(rows[0])
+        # A firmed angle carries its typed evidence, derived drivers, epoch, and
+        # a firmed_at stamp; drivers are the {key,label,detail,direction} shape.
+        assert view["model_epoch"] == MODEL_EPOCH
+        assert view["firmed_at"]
+        assert isinstance(view["evidence"], dict)
+        assert isinstance(view["drivers"], list)
+        assert all({"key", "label", "detail", "direction"} <= d.keys()
+                   for d in view["drivers"])
+        # Settled receipts carry conviction + epoch for segmentation.
+        assert all(r.get("model_epoch") == MODEL_EPOCH for r in results)
+        assert all("grade" in r and "pickem_tier" in r for r in results)
     finally:
         mem.close()
 

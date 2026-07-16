@@ -166,9 +166,11 @@ class BasketballNiche(Niche):
             return {"theses_status": "empty"}
         from props_core.staking import attach_staking
         attach_staking(angles, ctx, self.config, sport=self.league.key)
+        from niches.basketball.epoch import MODEL_EPOCH
         cards = [a.to_dict(self.labels) for a in angles]
         for card in cards:
             card["game_pk"] = card.get("game_pk") or _int(game.get("game_id"))
+            card["model_epoch"] = MODEL_EPOCH        # stamps the feed row + ledger
         # The shared trust stack — identical order to MLB's.
         from bet_priority import score_bet_types, stamp_predictability
         from props_core.angle_grade import stamp_grades
@@ -437,9 +439,14 @@ class BasketballNiche(Niche):
         key = self.league.key
         board = {"as_of": now, "games": board_games}
         try:
+            from niches.basketball.epoch import MODEL_EPOCH
             self.memory.system.set_system_state(f"{key}_live_board", board)
             self.memory.system.set_system_state(f"{key}_angle_metrics", {
                 "as_of": now, "scanned_games": len(board_games)})
+            # The sport's current model epoch — the sport-agnostic reader reads
+            # this to scope the track record + label the feed (None for MLB).
+            self.memory.system.set_system_state(f"{key}_model_epoch",
+                                                MODEL_EPOCH)
         except Exception:  # noqa: BLE001
             log.exception("%s: board publish failed", self.name)
         try:

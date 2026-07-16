@@ -28,6 +28,10 @@ COLUMNS = (
     "grade", "calibrated_prob", "fair_american", "book_american",
     "ev_pct_offered", "simple_call", "pickem_tier", "pickem_call",
     "sport", "recent_hit_rate", "market_prob",
+    # Epoch-2 site surfaces (v1-additive): the curated typed factor object the
+    # 'why' chips + expand read (evidence_json), the model epoch that produced
+    # the row, and when the angle first firmed (a calibrated price arrived).
+    "evidence_json", "model_epoch", "firmed_at",
 )
 
 # The subset an in-place maturation (preliminary → final) is allowed to refresh:
@@ -43,6 +47,9 @@ MATURABLE_COLUMNS = (
     "grade", "calibrated_prob", "fair_american", "book_american",
     "ev_pct_offered", "simple_call", "pickem_tier", "pickem_call",
     "recent_hit_rate", "market_prob",
+    # The modeling read refreshes at maturation; firmed_at is set the moment a
+    # preliminary firms (a real price arrives). model_epoch is insert-only.
+    "evidence_json", "firmed_at",
 )
 
 # The insertable receipt columns (see output_feed.schema.result_row).
@@ -52,6 +59,9 @@ RESULT_COLUMNS = (
     "actual", "call_hit", "event_hit", "projection_error", "cleared_by",
     "note", "model_prob", "confidence", "settled_at", "published_at",
     "sport",
+    # Conviction + epoch on the settled row so recaps can segment performance
+    # by grade / pick'em tier and scope to the current model epoch.
+    "grade", "pickem_tier", "model_epoch",
 )
 
 
@@ -285,6 +295,7 @@ class OutputFeedRepo:
         rows = self._db.query(
             "SELECT a.angle_id AS angle_id, "
             "       a.thesis_ledger_id AS thesis_ledger_id, "
+            "       a.grade, a.pickem_tier, a.model_epoch, "
             "       t.game_pk, t.date_ct, t.player, t.market_type, t.side, "
             "       t.line, t.threshold_mode, t.model_prob, t.confidence, "
             "       t.expected_value, t.expected_stat, t.outcome, "

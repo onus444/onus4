@@ -1427,6 +1427,39 @@ def _mem_046_thesis_model_epoch(conn: sqlite3.Connection) -> None:
                 f"ALTER TABLE {table} ADD COLUMN model_epoch INTEGER")
 
 
+@MEMORY.register(47, "epoch2_feed_surfaces")
+def _mem_047_epoch2_feed_surfaces(conn: sqlite3.Connection) -> None:
+    """Additive site surfaces for the epoch-2 model (v1 feed contract unchanged):
+
+    output_feed_angles — ``evidence_json`` (the curated typed factor object the
+    'why' chips + expand read, and drivers are derived from), ``model_epoch``
+    (which model produced the row), ``firmed_at`` (when a real price first
+    calibrated it — a freshness stamp).
+
+    output_feed_results — ``grade`` + ``pickem_tier`` (segment settled
+    performance by conviction) and ``model_epoch`` (scope recaps to an epoch).
+
+    both thesis ledgers — ``grade`` + ``pickem_tier`` so the track-record
+    aggregates can bucket settled outcomes by conviction (model_epoch was added
+    in migration 46). All ALTERs additive + PRAGMA-guarded."""
+    def _add(table: str, cols: tuple) -> None:
+        existing = {row[1] for row in
+                    conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if not existing:
+            return
+        for col, decl in cols:
+            if col not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+    _add("output_feed_angles", (("evidence_json", "TEXT"),
+                                ("model_epoch", "INTEGER"),
+                                ("firmed_at", "TEXT")))
+    _add("output_feed_results", (("grade", "TEXT"), ("pickem_tier", "TEXT"),
+                                 ("model_epoch", "INTEGER")))
+    for table in ("mlb_thesis_ledger", "wnba_thesis_ledger"):
+        _add(table, (("grade", "TEXT"), ("pickem_tier", "TEXT")))
+
+
 # ======================================================================
 # Ledger database (append-only audit trail)
 # ======================================================================
