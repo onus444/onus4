@@ -110,6 +110,35 @@ def test_per_stat_env_blowout_rest_and_returning_all_flow():
     assert any("returning teammate" in r for r in nneka.reasons)
 
 
+def test_attribution_dampeners_trim_only_the_distrusted_factors():
+    """The feedback dial: a dampened factor keeps its direction but claims
+    half as much, the dampened value is what the evidence shows (the trim is
+    never invisible), and untouched factors ride through identical."""
+    base = build_game_angles(_GAME, _ctx())
+    ctx = _ctx()
+    ctx["attribution_dampeners"] = {"pace_factor": 0.5,
+                                    "opponent_factor": 0.5}
+    damp = build_game_angles(_GAME, ctx)
+
+    def _reb(angles):
+        return next(a for a in angles if a.player == "Rhyne Howard"
+                    and a.market_type == "wnba_player_rebounds")
+    b, d = _reb(base), _reb(damp)
+    # pace was >1 (hot total) and opponent <1 (reb-stingy Sparks): both pull
+    # halfway toward neutral, exactly the bounded formula.
+    assert d.evidence["pace_factor"] == \
+        round(1 + 0.5 * (b.evidence["pace_factor"] - 1), 4)
+    assert d.evidence["opponent_factor"] == \
+        round(1 + 0.5 * (b.evidence["opponent_factor"] - 1), 4)
+    assert abs(d.evidence["pace_factor"] - 1) < abs(b.evidence["pace_factor"] - 1)
+    # Factors the record hasn't indicted are untouched.
+    assert d.evidence["rest_factor"] == b.evidence["rest_factor"]
+    assert d.evidence["blowout_minutes_factor"] == \
+        b.evidence["blowout_minutes_factor"]
+    # And the trimmed reads actually move the published model probability.
+    assert d.model_prob != b.model_prob
+
+
 def test_factors_absent_stay_neutral_and_bounded():
     ctx = _ctx()
     for key in ("stat_env", "team_base", "player_usage", "odds_board_games",

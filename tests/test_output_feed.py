@@ -129,10 +129,49 @@ def test_build_feed_document_shape():
                                              "projection_accuracy", "clv",
                                              "by_confidence", "by_grade",
                                              "by_pickem_tier",
-                                             "minutes_accuracy", "suppressed"}
+                                             "minutes_accuracy", "attribution",
+                                             "suppressed"}
         assert "model_epoch" in feed          # additive top-level epoch label
         assert feed["bet_type_predictability"][0]["market_type"] \
             == "player_strikeouts"
+    finally:
+        mem.close()
+
+
+def test_track_record_attribution_shows_scorecard_never_the_dampeners():
+    mem = MarketMemory(":memory:")
+    try:
+        # No report yet → honest null (the site falls back to nothing).
+        feed = build_feed(mem, board={"as_of": 1.0, "games": []},
+                          now_fn=lambda: 2000.0)
+        assert feed["track_record"]["attribution"] is None
+
+        # The nightly run stored a report: the feed carries the customer
+        # scorecard (factors + miss autopsy) but NOT the internal dampeners.
+        mem.system.set_system_state("mlb_attribution", {
+            "as_of": "2026-07-17T09:00:00+00:00", "date_ct": "2026-07-17",
+            "epoch": None, "settled": 87,
+            "factors": [{"key": "usage_factor", "label": "Usage bump",
+                         "n": 87, "predicted": 0.60, "realized": 0.64,
+                         "gap": 0.04, "verdict": "earning"}],
+            "misses": {"n": 31, "projection_misses": 18, "line_misses": 13,
+                       "near_misses": 11, "blowout_misses": 6},
+            "dampeners": {"pace_factor": 0.75}})
+        feed = build_feed(mem, board={"as_of": 1.0, "games": []},
+                          now_fn=lambda: 2000.0)
+        attr = feed["track_record"]["attribution"]
+        assert attr["factors"][0]["verdict"] == "earning"
+        assert attr["misses"]["near_misses"] == 11
+        assert attr["as_of"] == "2026-07-17T09:00:00+00:00"
+        assert "dampeners" not in attr and "settled" not in attr
+
+        # An empty-sample report is still null — no fake zero panel.
+        mem.system.set_system_state("mlb_attribution", {
+            "as_of": "x", "date_ct": "d", "epoch": None, "settled": 0,
+            "factors": [], "misses": {"n": 0}, "dampeners": {}})
+        feed = build_feed(mem, board={"as_of": 1.0, "games": []},
+                          now_fn=lambda: 2000.0)
+        assert feed["track_record"]["attribution"] is None
     finally:
         mem.close()
 

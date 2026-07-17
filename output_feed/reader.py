@@ -289,6 +289,7 @@ def _track_record(memory, sport: str = "mlb", epoch=None) -> dict:
              "projection_accuracy": [], "clv": [], "by_confidence": [],
              "by_grade": [], "by_pickem_tier": [],
              "minutes_accuracy": {"n": 0, "mae": None, "bias": None},
+             "attribution": None,
              "suppressed": {"total": 0, "by_reason": {}}}
     repo = getattr(memory, f"{sport}_thesis", None) if memory else None
     if repo is None:
@@ -309,6 +310,7 @@ def _track_record(memory, sport: str = "mlb", epoch=None) -> dict:
         except Exception:  # noqa: BLE001
             out[key] = []
     out["minutes_accuracy"] = _minutes_accuracy(memory, sport)
+    out["attribution"] = _attribution(memory, sport)
     try:
         out["suppressed"] = repo.rejection_counts()
     except Exception:  # noqa: BLE001
@@ -328,6 +330,27 @@ def _minutes_accuracy(memory, sport: str) -> dict:
         return default
     return {"n": int(rep.get("n") or 0), "mae": rep.get("mae"),
             "bias": rep.get("bias")}
+
+
+def _attribution(memory, sport: str) -> dict | None:
+    """What the model has LEARNED about its own reasons — the customer-facing
+    slice of the sport's attribution report: each evidence factor's honest
+    settled record ({key, label, n, predicted, realized, gap, verdict?}) plus
+    the miss autopsy. The internal knobs the report also carries (dampeners,
+    the learning bookkeeping) never reach the feed — the site shows the
+    scorecard, not the engine room. None until the sport has a settled
+    sample."""
+    try:
+        rep = memory.system.get_system_state(f"{sport}_attribution")
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(rep, dict) or not int(rep.get("settled") or 0):
+        return None
+    return {"as_of": rep.get("as_of"),
+            "factors": list(rep.get("factors") or []),
+            "misses": rep.get("misses")
+            or {"n": 0, "projection_misses": 0, "line_misses": 0,
+                "near_misses": 0, "blowout_misses": 0}}
 
 
 def _predictability(memory, sport: str = "mlb") -> list[dict]:

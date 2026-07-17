@@ -103,6 +103,14 @@ class BasketballNiche(Niche):
                 structural=structural_profiles(self.league)))
         except Exception:  # noqa: BLE001 — marketing is best-effort
             log.exception("%s: marketing failed", self.name)
+        try:
+            from niches.basketball.epoch import MODEL_EPOCH
+            from props_core.autopsy import due_autopsy
+            specs.extend(due_autopsy(self.memory, self.config, now,
+                                     sport=self.league.key,
+                                     epoch=MODEL_EPOCH))
+        except Exception:  # noqa: BLE001 — the self-audit is best-effort
+            log.exception("%s: autopsy failed", self.name)
         return specs
 
     def _scan_cycle(self, now: float) -> None:
@@ -350,6 +358,18 @@ class BasketballNiche(Niche):
                 repo.side_clv(epoch=MODEL_EPOCH)) if repo else {}
         except Exception:  # noqa: BLE001
             ctx[f"{key}_side_track"] = {}
+        # The attribution feedback dial: when the sport's flag is ON, the
+        # nightly report's dampeners ride into the build so proven-unreliable
+        # factors claim less. Default OFF — the report earns trust first.
+        try:
+            if bool(cfg_get(self.config,
+                            f"{key}_attribution_feedback_enabled", False)):
+                rep = self.memory.system.get_system_state(
+                    f"{key}_attribution") or {}
+                ctx["attribution_dampeners"] = dict(
+                    rep.get("dampeners") or {})
+        except Exception:  # noqa: BLE001
+            log.exception("%s: attribution dampener read failed", self.name)
         try:
             from bet_priority import score_bet_types
             ctx["bet_priority"] = score_bet_types(
@@ -564,9 +584,19 @@ class BasketballNiche(Niche):
             log.exception("%s: settlement failed", self.name)
         self._publish_receipts()
         self._grade_clv_once_daily()
+        self._run_attribution_once_daily()
         if settled:
             log.info("%s: settled %d angle(s)", self.name, settled)
         return settled
+
+    def _run_attribution_once_daily(self) -> None:
+        """Once a day: grade every evidence factor on the sport's settled
+        record (the attribution loop) — report + dampeners into
+        ``{key}_attribution`` for the feed and the feedback dial."""
+        from niches.basketball.epoch import MODEL_EPOCH
+        from props_core.attribution_cycle import run_attribution_cycle
+        run_attribution_cycle(self.memory, sport=self.league.key,
+                              epoch=MODEL_EPOCH)
 
     def _settle_game(self, repo, data, game_pk) -> int:
         if str(data.game_status(game_pk)) not in _FINAL_STATUSES:

@@ -301,7 +301,13 @@ class MLBNiche(Niche):
             specs = ([] if cfg_get(self.config, "mlb_discord_marketing_only",
                                    True)
                      else self._game_start_alerts(board, now))
-            return specs + self._due_marketing(now)
+            specs = specs + self._due_marketing(now)
+            # The weekly self-audit (factor scorecard + worst misses) for the
+            # SYSTEM channel — operator-facing, never the marketing channel.
+            from props_core.autopsy import due_autopsy
+            specs.extend(due_autopsy(self.memory, self.config, now,
+                                     sport="mlb"))
+            return specs
         except Exception:  # noqa: BLE001 — notifications are best-effort
             log.exception("mlb: due_notifications failed")
             return []
@@ -876,6 +882,10 @@ class MLBNiche(Niche):
             # Once a day: grade yesterday's settled calls against the CLOSING
             # market line (CLV) — credit-capped, paid-plan only.
             self._grade_clv_once_daily()
+            # Once a day: grade every evidence factor on the settled record
+            # (the attribution loop). MLB has no epoch layer → epoch=None.
+            from props_core.attribution_cycle import run_attribution_cycle
+            run_attribution_cycle(self.memory, sport="mlb")
             return n
         except Exception:  # noqa: BLE001 — settlement is best-effort
             log.exception("mlb: settle_due_theses failed")

@@ -505,6 +505,20 @@ class GlobalConfig:
         # volume; raise the floor / lower the cap for a stricter board.
         self.wnba_publish_min_edge = 0.035
         self.wnba_max_angles_per_game = 30
+        # The attribution feedback dial: when ON, factors the nightly
+        # attribution report PROVED unreliable (settled record, holdout-gated)
+        # claim less on the next build (bounded dampeners, floor 0.5). OFF by
+        # default — flip per sport only after its report has looked stable for
+        # a few weeks. The report itself always runs; this gates only whether
+        # its dampeners feed back into pricing.
+        self.wnba_attribution_feedback_enabled = False
+        self.mlb_attribution_feedback_enabled = False
+        # The weekly self-audit post (factor scorecard + the week's worst
+        # misses audited one by one) to the SYSTEM Discord channel — the
+        # operator's improvement feed. On by default; posts only once the
+        # sport has a settled attribution sample.
+        self.wnba_autopsy_enabled = True
+        self.mlb_autopsy_enabled = True
         # Cap on how many distinct games per day we'll spend event-odds credits
         # on. On the paid plan this covers a full slate (max ~15 games); the
         # delivery-window filter below concentrates spend on games about to start.

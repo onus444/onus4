@@ -33,6 +33,7 @@ from niches.basketball.stat_env import norm_team, stat_opponent_factor
 from niches.basketball.usage_shift import (absorption_weight, is_returning,
                                            returning_factor, scaled_shift,
                                            usage_factor, vacated_stat_pg)
+from props_core.attribution import apply_dampeners
 from props_core.hit_rate import hit_rate_display, hit_rate_vs_line
 from props_core.lines import prop_line_label
 from props_core.verdicts import market_verdict, recommendation_tier
@@ -290,10 +291,23 @@ def _stat_angle(labels: BasketballLabels, ctx, game_pk, player: dict,
     base_minutes = round(max(6.0, minutes + corr), 2)
     blow = (blowout_minutes_factor(b["margin"], base_minutes)
             if b.get("margin") is not None else 1.0)
-    minutes_adj = round(base_minutes * blow, 2)
     venue = home_away_factor(rows, b.get("tonight_home"),
                              _BOX_KEY.get(stat, "pts"))
-    situational = round(b["pace_f"] * b["rest_f"] * venue, 4)
+    # The attribution feedback dial (config-gated; ctx carries dampeners only
+    # when the sport's flag is ON): a factor whose settled record proved it
+    # over-promises claims LESS before any math uses it — and the dampened
+    # value is what the evidence/chips show, so the trim is never invisible.
+    f = apply_dampeners(
+        {"opponent_factor": env_f, "usage_factor": usage,
+         "returning_factor": ret, "blowout_minutes_factor": blow,
+         "pace_factor": b["pace_f"], "rest_factor": b["rest_f"],
+         "venue_factor": venue}, ctx.get("attribution_dampeners"))
+    env_f, usage, ret = (f["opponent_factor"], f["usage_factor"],
+                         f["returning_factor"])
+    blow, venue = f["blowout_minutes_factor"], f["venue_factor"]
+    pace_f, rest_f = f["pace_factor"], f["rest_factor"]
+    minutes_adj = round(base_minutes * blow, 2)
+    situational = round(pace_f * rest_f * venue, 4)
     mean = models.expected_value(rate, minutes_adj, env_f, usage)
     if mean is not None:
         mean = mean * ret * situational
@@ -332,8 +346,8 @@ def _stat_angle(labels: BasketballLabels, ctx, game_pk, player: dict,
         "returning_factor": ret,
         "blowout_minutes_factor": blow,
         "expected_margin": b.get("margin"),
-        "pace_factor": b["pace_f"],
-        "rest_factor": b["rest_f"],
+        "pace_factor": pace_f,
+        "rest_factor": rest_f,
         "venue_factor": venue,
         "stat_sd": sd,
         "line_source": line_source,
@@ -352,8 +366,8 @@ def _stat_angle(labels: BasketballLabels, ctx, game_pk, player: dict,
     if blow < 1.0:
         reasons.append(f"blowout risk trims minutes ×{blow:.2f} "
                        f"(expected margin {abs(b['margin']):.0f})")
-    if b["rest_f"] != 1.0:
-        reasons.append(f"schedule spot ×{b['rest_f']:.2f}")
+    if rest_f != 1.0:
+        reasons.append(f"schedule spot ×{rest_f:.2f}")
     if avail == "questionable":
         reasons.append("listed questionable — confirm before tip")
     return BasketballAngle(

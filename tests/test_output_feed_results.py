@@ -117,6 +117,45 @@ def test_feed_carries_results_flags_and_projection_accuracy():
         mem.close()
 
 
+def test_settled_with_evidence_joins_receipts_to_their_reasons():
+    mem = MarketMemory(":memory:")
+    try:
+        # An angle published WITH evidence factors, then settled — the
+        # attribution learner's input row: outcome + the reasons, joined.
+        card = _card()
+        card["model_epoch"] = 2
+        card["evidence"] = {"pace_factor": 1.08, "rest_factor": 0.96,
+                            "not_public": "dropped by the evidence contract"}
+        _publish_and_settle(mem, card, actual=3.0, won=True)
+        _grade_pending(mem)
+
+        rows = mem.output_feed.settled_with_evidence("mlb")
+        assert len(rows) == 1
+        r = rows[0]
+        assert r["call_hit"] == 1 and r["model_prob"] == 0.71
+        assert r["evidence"] == {"pace_factor": 1.08, "rest_factor": 0.96}
+        assert r["cleared_by"] is not None and r["projected"] == 5.3
+
+        # Epoch scoping: the current epoch sees it, a different one doesn't,
+        # and the wrong sport sees nothing.
+        assert len(mem.output_feed.settled_with_evidence("mlb", epoch=2)) == 1
+        assert mem.output_feed.settled_with_evidence("mlb", epoch=3) == []
+        assert mem.output_feed.settled_with_evidence("wnba") == []
+    finally:
+        mem.close()
+
+
+def test_settled_with_evidence_degrades_to_empty_dict_on_old_rows():
+    mem = MarketMemory(":memory:")
+    try:
+        _publish_and_settle(mem, _card(), actual=3.0, won=True)  # no factors
+        _grade_pending(mem)
+        rows = mem.output_feed.settled_with_evidence("mlb")
+        assert rows and rows[0]["evidence"] == {}
+    finally:
+        mem.close()
+
+
 def test_results_route_serves_receipts_read_only(tmp_path):
     fastapi = pytest.importorskip("fastapi")  # noqa: F841
     from fastapi.testclient import TestClient

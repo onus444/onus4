@@ -13,6 +13,7 @@ SQL. Callers pass already-shaped rows (see ``output_feed.schema.angle_row``).
 
 from __future__ import annotations
 
+import json
 from typing import Optional
 
 # The insertable columns, in one place so append() and the schema builder can't
@@ -274,6 +275,37 @@ class OutputFeedRepo:
     def result_count(self) -> int:
         return int(self._db.query(
             "SELECT COUNT(*) AS c FROM output_feed_results")[0]["c"])
+
+    def settled_with_evidence(self, sport: str, epoch=None,
+                              limit: int = 800) -> list[dict]:
+        """One sport's settled receipts, each joined (by ``angle_id``) to the
+        published angle's stored evidence factors — the rows the attribution
+        learner grades ("when this reason fired, did the call win?"). Newest
+        first; ``epoch`` scopes to one model epoch so a rebuilt model never
+        learns from a dead model's record. ``evidence`` comes back a parsed
+        dict ({} when the angle predates evidence). Pure read."""
+        eq, ep = ("", ()) if epoch is None else (" AND r.model_epoch=?",
+                                                 (int(epoch),))
+        rows = self._db.query(
+            "SELECT r.player, r.date_ct, r.market_type, r.side, r.line, "
+            "       r.line_label, r.model_prob, r.call_hit, r.note, "
+            "       r.projected, r.actual, r.projection_error, r.cleared_by, "
+            "       r.grade, r.model_epoch, a.evidence_json "
+            "FROM output_feed_results r "
+            "JOIN output_feed_angles a ON a.angle_id = r.angle_id "
+            f"WHERE r.sport=?{eq} "
+            "ORDER BY r.result_id DESC LIMIT ?",
+            (str(sport), *ep, int(max(1, limit))))
+        out: list[dict] = []
+        for r in rows:
+            row = dict(r)
+            ejson = row.pop("evidence_json", None)
+            try:
+                row["evidence"] = json.loads(ejson) if ejson else {}
+            except (TypeError, ValueError):
+                row["evidence"] = {}
+            out.append(row)
+        return out
 
     @staticmethod
     def _thesis_table(sport: str) -> str:

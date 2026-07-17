@@ -1,6 +1,24 @@
 # The Attribution Loop — learning WHY we hit and WHY we miss
 
-*Phase plan (A1–A6). Status: PROPOSED — nothing in this document is built yet.*
+*Phase plan (A1–A6). Status: **BUILT** (all phases shipped; the A5 feedback
+dial is OFF per sport until the report has looked stable for a few weeks).*
+
+*A6 amendment (operator decision): the weekly self-audit posts to the SYSTEM
+Discord channel as a deterministic report — the factor scorecard + the week's
+worst misses audited one angle at a time (player, call, actual, the factors
+that built it). The per-angle specifics ARE the improvement feed; no LLM prose
+sits between the operator and the record. The customer-facing site surface
+stays exactly the `track_record.attribution` scorecard — internal engine
+detail (dampeners, trust cuts, the autopsy) never reaches the feed.*
+
+Where things live: `props_core/attribution.py` (pure math),
+`props_core/attribution_cycle.py` (nightly run → `{sport}_attribution`),
+`OutputFeedRepo.settled_with_evidence` (the results⨝evidence read),
+`output_feed/reader.py::_attribution` (the feed slice),
+`niches/basketball/thesis.py` (the dial's application point),
+`props_core/autopsy.py` (the weekly system-channel post). Flags:
+`{sport}_attribution_feedback_enabled` (default OFF),
+`{sport}_autopsy_enabled` (default ON).
 
 ## The idea in one paragraph
 

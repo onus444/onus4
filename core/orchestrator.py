@@ -1015,10 +1015,16 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
                 if not embed and not content:
                     continue
                 try:
-                    self.reporter.send_to_niche(
-                        name, embed, priority=(spec or {}).get("priority"),
-                        marketing=bool((spec or {}).get("marketing")),
-                        content=content)
+                    if (spec or {}).get("system") and embed:
+                        # Operator-facing (e.g. the weekly self-audit): the
+                        # SYSTEM channel, never a customer-facing niche one.
+                        self.reporter.send_to_system(
+                            embed, priority=(spec or {}).get("priority"))
+                    else:
+                        self.reporter.send_to_niche(
+                            name, embed, priority=(spec or {}).get("priority"),
+                            marketing=bool((spec or {}).get("marketing")),
+                            content=content)
                 except Exception:  # noqa: BLE001
                     log.exception("notifications: send failed for %s", name)
 
