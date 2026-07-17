@@ -46,6 +46,15 @@ guarantees the engine still makes:
 | `invalidated_angle_ids` | `angle_id`s in this game that have been struck dead. |
 | `purchasable` | now **`true` the moment an honest angle exists (preliminary OR final)** — so the unlock button lights up earlier. Still driven by this one bool. |
 | `n_angles` | count of **active** (non-invalidated) angles. |
+| `n_confirmed` | active angles a real market line has firmed (calibrated). Integer when the durable store is wired, else `null` → fall back to `n_angles`. |
+| `n_early` | active angles that are still early reads (no line yet). Integer or `null`, same as above. **Invariant: `n_confirmed + n_early == n_angles`** whenever both are non-null. Lead the card with `n_confirmed` so a big pre-tip early-read count reads honestly. |
+| `postponed_reason` | short human phrase (e.g. `"Postponed - Weather"`) when we have one, else `null`; meaningful only when `state === "postponed"`. `null` means use your own copy. |
+| `postponed_at` | ISO-8601 UTC timestamp we first saw the game postponed (stable across scans); present when `state === "postponed"`, else `null`. |
+
+Postponed contract (both sports): a postponed game returns `state: "postponed"`,
+`purchasable: false`, and every angle it published comes back `invalidated: true`
+(with an `invalidated_reason` mentioning the postponement). MLB sends the same
+fields — `n_confirmed == n_angles` once its lines are up.
 
 ## What to build on the site
 

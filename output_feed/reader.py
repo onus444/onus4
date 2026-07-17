@@ -176,12 +176,21 @@ def _free_game_view(game: dict, memory=None) -> dict:
         "away_pitcher": game.get("away_pitcher"),
         "intel": game.get("intel") or [],
         "n_angles": n_angles,
+        # The confirmed / early split (real integers when the durable store is
+        # wired, else None → the site falls back to n_angles). Lead the card
+        # with n_confirmed so a big pre-tip number reads honestly.
+        "n_confirmed": summary["n_confirmed"],
+        "n_early": summary["n_early"],
         "angles_status": game.get("theses_status"),
         "angles_reason": game.get("theses_reason"),
         "purchasable": purchasable,
         "stage": summary["stage"],
         "pending": summary["pending"],
         "invalidated_angle_ids": summary["invalidated"],
+        # Postponed metadata (present/meaningful only when state == 'postponed';
+        # None otherwise) — the niche stamps these where it detects the state.
+        "postponed_reason": game.get("postponed_reason"),
+        "postponed_at": game.get("postponed_at"),
         "results_available": _has_results(memory, pk),
     }
 
@@ -194,6 +203,7 @@ def _published_summary(memory, game_pk) -> dict:
     of any angles since invalidated. ``known`` is False when the store isn't
     wired, so the caller can fall back to the board's older signal."""
     unknown = {"known": False, "purchasable": False, "n_active": 0,
+               "n_confirmed": None, "n_early": None,
                "stage": None, "pending": [], "invalidated": []}
     repo = getattr(memory, "output_feed", None) if memory else None
     if repo is None or game_pk is None:
@@ -208,8 +218,22 @@ def _published_summary(memory, game_pk) -> dict:
              else "final" if "final" in stages else None)
     pending = sorted({p for r in active for p in _row_pending(r)})
     invalidated = [r.get("angle_id") for r in rows if r.get("invalidated")]
+    # Split active angles into market-CONFIRMED (a real line calibrated/firmed
+    # them) vs EARLY reads (model read, no line yet), so the site can lead with
+    # the confirmed count instead of a big pre-tip early-read number. Invariant:
+    # n_confirmed + n_early == n_active.
+    confirmed = sum(1 for r in active if _is_confirmed(r))
     return {"known": True, "purchasable": bool(active), "n_active": len(active),
+            "n_confirmed": confirmed, "n_early": len(active) - confirmed,
             "stage": stage, "pending": pending, "invalidated": invalidated}
+
+
+def _is_confirmed(row: dict) -> bool:
+    """Whether a published angle is market-CONFIRMED (firmed) rather than an
+    early read — a real line calibrated it (calibrated_prob set, or the
+    firmed_at stamp present). Mirrors ``props_core.firm.is_firm`` over a
+    stored row."""
+    return row.get("calibrated_prob") is not None or bool(row.get("firmed_at"))
 
 
 def _row_pending(row: dict) -> list:

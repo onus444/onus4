@@ -175,14 +175,20 @@ class ESPNSource(DataSource):
                     home = c
                 elif c.get("homeAway") == "away":
                     away = c
-            status = (((ev.get("status") or {}).get("type") or {})
-                      .get("name", ""))
+            stype = ((ev.get("status") or {}).get("type") or {})
+            status = stype.get("name", "")
+            # A human status phrase when ESPN carries one (used as the postponed
+            # reason: 'Postponed', sometimes with weather/venue detail). Absent
+            # for a normal scheduled game.
+            detail = (stype.get("detail") or stype.get("shortDetail")
+                      or stype.get("description") or "")
             out.append({
                 "source": "espn_api",
                 "record_type": "game",
                 "game_id": ev.get("id"),
                 "game_datetime": ev.get("date"),
                 "status": status,
+                "status_detail": str(detail) or None,
                 "home_team": (home.get("team") or {}).get("displayName"),
                 "away_team": (away.get("team") or {}).get("displayName"),
                 "home_team_id": (home.get("team") or {}).get("id"),

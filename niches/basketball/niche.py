@@ -124,10 +124,9 @@ class BasketballNiche(Niche):
                      "theses_status": "empty", "theses": []}
             if state == "postponed":
                 # Not happening as scheduled: pull any angles we already sold
-                # for it and mark the board so the site never shows it as a live
-                # slate game.
-                self._invalidate_game(game, _POSTPONED_REASON)
-                entry["theses_status"] = "postponed"
+                # for it and stamp the board so the site never shows it as a
+                # live slate game (state/reason/first-seen time).
+                entry.update(self._mark_postponed(game, now))
             elif state == "pregame":
                 try:
                     entry.update(self._publish_game(data, ctx, game, now))
@@ -466,6 +465,49 @@ class BasketballNiche(Niche):
             log.exception("%s: postponed invalidation failed for %s",
                           self.name, pk)
             return 0
+
+    def _mark_postponed(self, game: dict, now: float) -> dict:
+        """Board entry for a game that isn't happening as scheduled: pull any
+        angles already sold for it, then stamp the entry with a human reason
+        (from ESPN's status detail, when it's more than the bare status word)
+        and a *stable* first-seen timestamp — so the site can show "postponed
+        at 7:14 PM" without the time jittering every scan. Metadata lives here,
+        beside the state decision; the invalidation reason is unchanged."""
+        self._invalidate_game(game, _POSTPONED_REASON)
+        return {"theses_status": "postponed",
+                "postponed_reason": self._postponed_reason(game),
+                "postponed_at": self._postponed_at(game, now)}
+
+    @staticmethod
+    def _postponed_reason(game: dict) -> str | None:
+        """A short human phrase from ESPN's status detail, or None when all it
+        carries is the bare state word (``postponed`` / ``canceled`` / …) — the
+        site falls back to its own copy in that case rather than echoing a word
+        it already knows from ``state``."""
+        detail = str(game.get("status_detail") or "").strip()
+        if not detail:
+            return None
+        bare = {"postponed", "canceled", "cancelled", "suspended", "ppd"}
+        return None if detail.lower() in bare else detail
+
+    def _postponed_at(self, game: dict, now: float) -> str | None:
+        """First moment we saw this game as not-as-scheduled, ISO-8601 UTC, held
+        stable across scans in ``{key}_postponed_seen`` (a ``{game_pk: iso}``
+        map) so the displayed time doesn't move every cycle."""
+        if self.memory is None:
+            return None
+        from core.timefmt import from_epoch
+        key = f"{self.league.key}_postponed_seen"
+        pk = str(_int(game.get("game_id") or game.get("game_pk")))
+        try:
+            seen = dict(self.memory.system.get_system_state(key) or {})
+            if pk not in seen:
+                seen[pk] = from_epoch(now).isoformat()
+                self.memory.system.set_system_state(key, seen)
+            return seen.get(pk)
+        except Exception:  # noqa: BLE001 — timestamp is decoration
+            log.exception("%s: postponed_at stamp failed for %s", self.name, pk)
+            return None
 
     def _record_theses(self, cards: list[dict]) -> None:
         repo = getattr(self.memory, f"{self.league.key}_thesis", None)

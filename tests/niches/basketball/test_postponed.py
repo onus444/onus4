@@ -110,3 +110,62 @@ def test_game_state_classifies_the_postponed_statuses():
         assert WNBANiche._game_state({"status": status}) == "postponed"
     assert WNBANiche._game_state({"status": "STATUS_SCHEDULED"}) == "pregame"
     assert WNBANiche._game_state({"status": "STATUS_FINAL"}) == "final"
+
+
+def test_postponed_reason_keeps_a_phrase_but_drops_the_bare_word():
+    # A real ESPN detail ("Postponed - Weather") is a human phrase → kept.
+    assert (WNBANiche._postponed_reason({"status_detail": "Postponed - Weather"})
+            == "Postponed - Weather")
+    # …but the bare state word carries nothing the site doesn't know from
+    # `state`, so it's dropped (site uses its own copy).
+    for bare in ("Postponed", "postponed", "Canceled", "Suspended", "PPD", ""):
+        assert WNBANiche._postponed_reason({"status_detail": bare}) is None
+    assert WNBANiche._postponed_reason({}) is None
+
+
+def test_postponed_reason_and_at_reach_the_game_view(monkeypatch):
+    mem = MarketMemory(":memory:")
+    try:
+        espn = _ESPN()
+        n = _niche(monkeypatch, mem, espn)
+        n.due_notifications(_NOW)                      # early-read angles first
+
+        # ESPN reports the game postponed *with a human reason* (the detail the
+        # scoreboard normalizer surfaces as status_detail).
+        espn.status = "STATUS_POSTPONED"
+        espn.get = _with_detail(espn, "Postponed - Weather")
+        n.due_notifications(_NOW)
+
+        board = mem.system.get_system_state("wnba_live_board")
+        entry = next(g for g in board["games"] if g["game_pk"] == 401900500)
+        assert entry["postponed_reason"] == "Postponed - Weather"
+        first_seen = entry["postponed_at"]
+        assert first_seen and first_seen.endswith("+00:00")
+
+        from output_feed.reader import _free_game_view
+        view = _free_game_view(entry, mem)
+        assert view["postponed_reason"] == "Postponed - Weather"
+        assert view["postponed_at"] == first_seen
+        assert view["state"] == "postponed" and view["purchasable"] is False
+
+        # A later scan (10 min on) must NOT jitter the first-seen timestamp.
+        later = _NOW + 600
+        n.due_notifications(later)
+        board2 = mem.system.get_system_state("wnba_live_board")
+        entry2 = next(g for g in board2["games"] if g["game_pk"] == 401900500)
+        assert entry2["postponed_at"] == first_seen   # stable across scans
+    finally:
+        mem.close()
+
+
+def _with_detail(espn, detail):
+    """Wrap the stub's scoreboard so its game record carries a status_detail
+    (what the real scoreboard normalizer would attach from ESPN)."""
+    inner = _ESPN.get
+
+    def get(q):
+        rows = inner(espn, q)
+        for r in rows:
+            r["status_detail"] = detail
+        return rows
+    return get

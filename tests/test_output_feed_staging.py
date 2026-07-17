@@ -166,6 +166,46 @@ def test_reader_game_view_excludes_invalidated_from_purchasable():
         mem.close()
 
 
+def test_confirmed_early_split_sums_to_n_angles():
+    """n_confirmed + n_early == n_angles: a firmed angle (calibrated by a real
+    line) counts confirmed; an un-priced early read counts early."""
+    mem = MarketMemory(":memory:")
+    try:
+        # Two live angles on one game: the K is firmed (calibrated_prob set),
+        # the HR is a still-early read (no line yet).
+        firmed = {**_k(), "calibrated_prob": 0.58}
+        publish_game_angles(mem, _game(), [firmed, _hr()], final=True)
+        feed = build_feed(mem, board=_board(), now_fn=lambda: 2000.0)
+        g = feed["games"][0]
+        assert g["n_angles"] == 2
+        assert g["n_confirmed"] == 1 and g["n_early"] == 1
+        assert g["n_confirmed"] + g["n_early"] == g["n_angles"]
+    finally:
+        mem.close()
+
+
+def test_confirmed_early_are_none_when_the_durable_store_is_unwired():
+    """With no durable output_feed repo, the split is absent (None) so the site
+    falls back to n_angles rather than trusting a fabricated zero."""
+    from output_feed.reader import _free_game_view
+    board_game = _board()["games"][0]
+    board_game["theses_status"] = "ready"
+    board_game["theses"] = [{"headline": "x"}]
+    view = _free_game_view(board_game, memory=None)
+    assert view["n_angles"] == 1
+    assert view["n_confirmed"] is None and view["n_early"] is None
+
+
+def test_is_confirmed_reads_either_firm_stamp():
+    """A row is confirmed on EITHER a calibrated_prob or a firmed_at stamp;
+    an early read (model_prob only, no line) is not."""
+    from output_feed.reader import _is_confirmed
+    assert _is_confirmed({"calibrated_prob": 0.58}) is True
+    assert _is_confirmed({"firmed_at": "2026-07-07T22:00:00Z"}) is True
+    assert _is_confirmed({"model_prob": 0.58}) is False
+    assert _is_confirmed({}) is False
+
+
 def test_honest_odds_fields_round_trip_through_the_feed():
     """Migration 40 columns: grade + calibrated/fair/book odds + simple_call
     persist and read back through angle_view (additive, None on old rows)."""
