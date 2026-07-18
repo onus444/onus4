@@ -181,6 +181,11 @@ def _free_game_view(game: dict, memory=None) -> dict:
         # with n_confirmed so a big pre-tip number reads honestly.
         "n_confirmed": summary["n_confirmed"],
         "n_early": summary["n_early"],
+        # The ONE honest "picks" count the slate shows: priced, non-pass,
+        # non-skip, non-voided — equals the featured cards the game page
+        # renders. None when the durable store isn't wired (site falls back to
+        # n_confirmed / n_angles).
+        "n_featured": summary["n_featured"],
         "angles_status": game.get("theses_status"),
         "angles_reason": game.get("theses_reason"),
         "purchasable": purchasable,
@@ -203,7 +208,7 @@ def _published_summary(memory, game_pk) -> dict:
     of any angles since invalidated. ``known`` is False when the store isn't
     wired, so the caller can fall back to the board's older signal."""
     unknown = {"known": False, "purchasable": False, "n_active": 0,
-               "n_confirmed": None, "n_early": None,
+               "n_confirmed": None, "n_early": None, "n_featured": None,
                "stage": None, "pending": [], "invalidated": []}
     repo = getattr(memory, "output_feed", None) if memory else None
     if repo is None or game_pk is None:
@@ -223,8 +228,15 @@ def _published_summary(memory, game_pk) -> dict:
     # the confirmed count instead of a big pre-tip early-read number. Invariant:
     # n_confirmed + n_early == n_active.
     confirmed = sum(1 for r in active if _is_confirmed(r))
+    # The ONE honest "picks" count: real, priced picks we stand behind — the
+    # exact set the site renders as cards. A confirmed angle can still be a
+    # PASS (we're sitting out) or a SKIP tier; those aren't featured. Because a
+    # featured row requires calibrated_prob, n_featured <= n_confirmed <=
+    # n_active always.
+    featured = sum(1 for r in active if _is_featured(r))
     return {"known": True, "purchasable": bool(active), "n_active": len(active),
             "n_confirmed": confirmed, "n_early": len(active) - confirmed,
+            "n_featured": featured,
             "stage": stage, "pending": pending, "invalidated": invalidated}
 
 
@@ -234,6 +246,16 @@ def _is_confirmed(row: dict) -> bool:
     firmed_at stamp present). Mirrors ``props_core.firm.is_firm`` over a
     stored row."""
     return row.get("calibrated_prob") is not None or bool(row.get("firmed_at"))
+
+
+def _is_featured(row: dict) -> bool:
+    """Whether a published angle is a FEATURED pick — a real, priced call we
+    stand behind, i.e. exactly what the site shows as a card. Priced
+    (calibrated_prob set), not a pass, not a skip tier. (Invalidation is already
+    excluded by the caller, which only counts active rows.)"""
+    return (row.get("calibrated_prob") is not None
+            and str(row.get("grade") or "") != "pass"
+            and str(row.get("pickem_tier") or "") != "skip")
 
 
 def _row_pending(row: dict) -> list:

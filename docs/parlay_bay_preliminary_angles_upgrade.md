@@ -48,6 +48,7 @@ guarantees the engine still makes:
 | `n_angles` | count of **active** (non-invalidated) angles. |
 | `n_confirmed` | active angles a real market line has firmed (calibrated). Integer when the durable store is wired, else `null` → fall back to `n_angles`. |
 | `n_early` | active angles that are still early reads (no line yet). Integer or `null`, same as above. **Invariant: `n_confirmed + n_early == n_angles`** whenever both are non-null. Lead the card with `n_confirmed` so a big pre-tip early-read count reads honestly. |
+| `n_featured` | the ONE honest "picks" count: active angles that are priced (`calibrated_prob != null`), not a `pass` grade, and not a `skip` pick'em tier — exactly the featured cards the game page renders. Integer or `null`. **Invariant: `n_featured <= n_confirmed <= n_angles`.** `0` is valid (a game of only passes/early reads). This is the slate "picks" number; `n_confirmed`/`n_angles` are secondary fallbacks. |
 | `postponed_reason` | short human phrase (e.g. `"Postponed - Weather"`) when we have one, else `null`; meaningful only when `state === "postponed"`. `null` means use your own copy. |
 | `postponed_at` | ISO-8601 UTC timestamp we first saw the game postponed (stable across scans); present when `state === "postponed"`, else `null`. |
 

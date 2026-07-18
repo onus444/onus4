@@ -184,6 +184,56 @@ def test_confirmed_early_split_sums_to_n_angles():
         mem.close()
 
 
+def test_n_featured_counts_only_priced_non_pass_non_skip_picks():
+    """n_featured is the ONE honest 'picks' count: priced, not a pass, not a
+    skip, not voided. It excludes passes/skips even when they're confirmed, and
+    always n_featured <= n_confirmed <= n_angles."""
+    mem = MarketMemory(":memory:")
+    try:
+        # Four firmed (priced) angles + one early read on one game:
+        #   - a real featured pick (solid grade, good tier)
+        #   - a PASS (priced but we're sitting out)     → confirmed, not featured
+        #   - a SKIP pick'em tier (priced)              → confirmed, not featured
+        #   - a featured pick with grade/tier unset     → featured (no pass/skip)
+        #   - an early read (no line)                   → neither
+        cards = [
+            {**_k(), "player": "RealPick", "player_id": 1,
+             "calibrated_prob": 0.6, "grade": "solid", "pickem_tier": "good"},
+            {**_k(), "player": "Passer", "player_id": 2,
+             "calibrated_prob": 0.55, "grade": "pass", "pickem_tier": "good"},
+            {**_k(), "player": "Skipper", "player_id": 3,
+             "calibrated_prob": 0.55, "grade": "solid", "pickem_tier": "skip"},
+            {**_k(), "player": "Bare", "player_id": 4, "calibrated_prob": 0.58},
+            {**_k(), "player": "EarlyRead", "player_id": 5},   # no calibrated_prob
+        ]
+        publish_game_angles(mem, _game(), cards, final=True)
+        feed = build_feed(mem, board=_board(), now_fn=lambda: 2000.0)
+        g = feed["games"][0]
+        assert g["n_angles"] == 5
+        assert g["n_confirmed"] == 4          # the four priced ones
+        assert g["n_featured"] == 2           # RealPick + Bare only
+        assert g["n_featured"] <= g["n_confirmed"] <= g["n_angles"]
+    finally:
+        mem.close()
+
+
+def test_n_featured_is_zero_when_a_game_is_only_passes_and_early_reads():
+    mem = MarketMemory(":memory:")
+    try:
+        cards = [
+            {**_k(), "player": "Passer", "player_id": 1,
+             "calibrated_prob": 0.55, "grade": "pass"},
+            {**_k(), "player": "EarlyRead", "player_id": 2},   # no line
+        ]
+        publish_game_angles(mem, _game(), cards, final=True)
+        feed = build_feed(mem, board=_board(), now_fn=lambda: 2000.0)
+        g = feed["games"][0]
+        assert g["n_featured"] == 0           # honest zero, still populated
+        assert g["n_angles"] == 2 and g["n_confirmed"] == 1
+    finally:
+        mem.close()
+
+
 def test_confirmed_early_are_none_when_the_durable_store_is_unwired():
     """With no durable output_feed repo, the split is absent (None) so the site
     falls back to n_angles rather than trusting a fabricated zero."""
@@ -194,6 +244,7 @@ def test_confirmed_early_are_none_when_the_durable_store_is_unwired():
     view = _free_game_view(board_game, memory=None)
     assert view["n_angles"] == 1
     assert view["n_confirmed"] is None and view["n_early"] is None
+    assert view["n_featured"] is None
 
 
 def test_is_confirmed_reads_either_firm_stamp():
