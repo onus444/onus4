@@ -45,6 +45,23 @@ _SPECS = (
      "This team's rest/travel situation {dir} output."),
     ("venue", "venue_factor", "Home/away split",
      "This player's own venue split {dir} this stat."),
+    # Baseball factors (public aliases stamped by the MLB niche's
+    # public_factors module) — same chip mechanics, so both sports' cards draw
+    # the same "why" row.
+    ("opposing_pitcher", "opposing_pitcher_factor", "Opposing pitcher",
+     "Today's opposing starter {dir} this projection."),
+    ("platoon", "platoon_factor", "Platoon split",
+     "The batter-vs-pitcher handedness matchup {dir} this stat."),
+    ("park", "park_factor", "Park",
+     "Today's park {dir} this stat."),
+    ("statcast", "statcast_factor", "Statcast form",
+     "Underlying quality-of-contact form {dir} the projection."),
+    ("pitch_mix", "pitch_mix_factor", "Pitch mix",
+     "The pitcher's arsenal vs this profile {dir} the projection."),
+    ("umpire", "umpire_factor", "Umpire",
+     "The home-plate umpire's environment {dir} this stat."),
+    ("opponent_lineup", "opponent_lineup_factor", "Opposing lineup",
+     "The opposing lineup's profile {dir} the projection."),
 )
 
 

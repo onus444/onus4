@@ -37,7 +37,11 @@ _VERDICT_MARK = {"earning": "✅", "neutral": "➖", "unreliable": "⚠️"}
 _SHORT = {"opponent_factor": "matchup", "usage_factor": "usage",
           "returning_factor": "returning", "blowout_minutes_factor": "blowout",
           "pace_factor": "pace", "rest_factor": "rest",
-          "venue_factor": "venue", "steam_move": "steam"}
+          "venue_factor": "venue", "steam_move": "steam",
+          "opposing_pitcher_factor": "opp pitcher", "platoon_factor": "platoon",
+          "park_factor": "park", "statcast_factor": "statcast",
+          "pitch_mix_factor": "pitch mix", "umpire_factor": "umpire",
+          "opponent_lineup_factor": "opp lineup"}
 
 
 def due_autopsy(memory, config, now: float, *, sport: str,

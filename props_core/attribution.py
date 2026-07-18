@@ -33,6 +33,7 @@ _MULT_FIRED = 0.02          # a multiplier 2% off neutral materially moved a cal
 _SIGNED_FIRED = 0.03        # a signed factor (steam) past the steam-gate size
 
 FACTOR_SPECS: tuple = (
+    # Basketball factors.
     ("opponent_factor", "Matchup edge", "multiplier"),
     ("usage_factor", "Usage bump", "multiplier"),
     ("returning_factor", "Teammate back", "multiplier"),
@@ -40,6 +41,16 @@ FACTOR_SPECS: tuple = (
     ("pace_factor", "Pace", "multiplier"),
     ("rest_factor", "Schedule spot", "multiplier"),
     ("venue_factor", "Home/away split", "multiplier"),
+    # Baseball factors (public aliases stamped by the MLB niche's
+    # public_factors module).
+    ("opposing_pitcher_factor", "Opposing pitcher", "multiplier"),
+    ("platoon_factor", "Platoon split", "multiplier"),
+    ("park_factor", "Park", "multiplier"),
+    ("statcast_factor", "Statcast form", "multiplier"),
+    ("pitch_mix_factor", "Pitch mix", "multiplier"),
+    ("umpire_factor", "Umpire", "multiplier"),
+    ("opponent_lineup_factor", "Opposing lineup", "multiplier"),
+    # Shared.
     ("steam_move", "Market steam", "signed"),
 )
 

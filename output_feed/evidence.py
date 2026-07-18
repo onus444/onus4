@@ -39,6 +39,21 @@ EVIDENCE_FIELDS: dict[str, str] = {
                           "correction applied (signed)",
     "steam_move": "probability — the market's pre-tip move oriented to our side "
                   "(negative = moved AGAINST us since our early call)",
+    # Baseball factors (aliased from MLB's internal stamps by
+    # niches.mlb.public_factors) — all multipliers, 1.0 = neutral.
+    "opposing_pitcher_factor": "multiplier — the opposing starter's effect on "
+                               "this stat; 1.0 = neutral",
+    "platoon_factor": "multiplier — batter-vs-pitcher handedness split; "
+                      "1.0 = neutral",
+    "park_factor": "multiplier — tonight's park for this stat; 1.0 = neutral",
+    "statcast_factor": "multiplier — Statcast expected-stats form (quality of "
+                       "contact / whiffs); 1.0 = neutral",
+    "pitch_mix_factor": "multiplier — the pitcher's arsenal vs this batter's "
+                        "profile; 1.0 = neutral",
+    "umpire_factor": "multiplier — the home-plate umpire's environment for "
+                     "this stat; 1.0 = neutral",
+    "opponent_lineup_factor": "multiplier — the opposing lineup's profile "
+                              "(e.g. team K%); 1.0 = neutral",
 }
 
 # The factor keys that live on the card's internal ``evidence`` dict.
@@ -47,6 +62,9 @@ _FROM_EVIDENCE = (
     "blowout_minutes_factor", "expected_margin", "base_minutes",
     "projected_minutes", "pace_factor", "rest_factor", "venue_factor",
     "minutes_correction",
+    "opposing_pitcher_factor", "platoon_factor", "park_factor",
+    "statcast_factor", "pitch_mix_factor", "umpire_factor",
+    "opponent_lineup_factor",
 )
 # Factor keys that live on the card TOP LEVEL (stamped after the thesis built).
 _FROM_CARD = ("steam_move",)

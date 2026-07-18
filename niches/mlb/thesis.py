@@ -119,6 +119,12 @@ class Thesis:
 
     def to_dict(self) -> dict:
         d = asdict(self)
+        # The model's factor stamps under their PUBLIC names too (additive
+        # aliases) — what plugs MLB into the shared evidence contract: the
+        # site's 'why' chips and the attribution loop that grades each factor
+        # on its settled record.
+        from niches.mlb.public_factors import stamp_public_factors
+        d["evidence"] = stamp_public_factors(d.get("evidence"))
         # Flat, presentation-ready fields the card + dashboard read directly, so
         # the operator sees the "expected metric" (the heart of how a line is
         # chosen), the confidence, and whether the angle is a strong call or just
