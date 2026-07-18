@@ -21,6 +21,7 @@ a hitter who may not even be starting.
 from __future__ import annotations
 
 from niches.mlb.labels import PITCHER_PROP_TYPES
+from props_core.firm import PENDING_MARKET_LINE, is_firm
 
 FINAL = "final"
 PRELIMINARY = "preliminary"
@@ -52,11 +53,16 @@ def _pending_reasons(card: dict) -> list[str]:
 
 def stage_card(card: dict, *, final: bool) -> tuple[str, list[str]]:
     """Stage one card: ``(stage, pending)``. ``final`` is the publish decision
-    (lineups confirmed, or first pitch imminent so this is the last call) → the
-    angle is ``final`` with nothing pending; otherwise ``preliminary`` with its
-    caveats."""
+    (lineups confirmed, or first pitch imminent so this is the last call) —
+    but a card only STAGES final once it is also FIRM (a market line calibrated
+    it): ``stage == "final"`` means the same thing in every sport, a real
+    priced call. A lineup-confirmed but still-unpriced card stays an honest
+    ``preliminary`` pending its market line, until a line firms it in place or
+    the firm-up cutoff voids it — never a "final" wearing a null price."""
     if final:
-        return FINAL, []
+        if is_firm(card):
+            return FINAL, []
+        return PRELIMINARY, [PENDING_MARKET_LINE]
     return PRELIMINARY, _pending_reasons(card)
 
 
@@ -64,8 +70,8 @@ def stage_cards(cards, *, final: bool) -> list[tuple[dict, str, list[str]]]:
     """Stage a game's gate-passed cards for publication as
     ``[(card, stage, pending), ...]``.
 
-    * ``final`` (lineups confirmed / last call) → every card is ``final``
-      (pending empty).
+    * ``final`` (lineups confirmed / last call) → each FIRM card is ``final``;
+      a still-unpriced card stays ``preliminary`` pending only its market line.
     * not final (the early window) → only ``preliminary_eligible`` cards survive,
       each ``preliminary`` with its pending caveats; lineup-dependent cards are
       held back entirely until the lineup posts (no early read is fabricated for
@@ -75,7 +81,7 @@ def stage_cards(cards, *, final: bool) -> list[tuple[dict, str, list[str]]]:
     staged: list[tuple[dict, str, list[str]]] = []
     for card in cards or []:
         if final:
-            staged.append((card, FINAL, []))
+            staged.append((card, *stage_card(card, final=True)))
         elif preliminary_eligible(card.get("market_type")):
             staged.append((card, PRELIMINARY, _pending_reasons(card)))
     return staged

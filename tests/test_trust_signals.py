@@ -26,11 +26,14 @@ def test_hit_rate_at_least_mode_counts_the_boundary():
 
 
 # ------------------------------------------------------------ line move
-def _card(prob, stage_prob_key=True):
-    return {"game_pk": 9, "player": "P", "player_id": 1, "player_team": "T",
+def _card(prob, firm=False):
+    card = {"game_pk": 9, "player": "P", "player_id": 1, "player_team": "T",
             "market_type": "player_strikeouts", "side": "NO", "line": 5.5,
             "line_label": "over 5.5 K", "confidence": 0.7, "headline": "h",
             "reasons": [], "market_prob": prob}
+    if firm:                       # a priced card (staging is firm-aware)
+        card["calibrated_prob"] = 1.0 - prob
+    return card
 
 
 def test_line_move_stamped_at_maturation_oriented_to_our_side():
@@ -42,8 +45,9 @@ def test_line_move_stamped_at_maturation_oriented_to_our_side():
         publish_game_angles(mem, game, [_card(0.52)], final=False)
         row = mem.output_feed.angles_for_game(9)[0]
         assert row["line_move"] is None                 # nothing to compare yet
-        # Final publish: the market fell to 0.44 → moved TOWARD our under.
-        publish_game_angles(mem, game, [_card(0.44)], final=True)
+        # Final publish (now priced): the market fell to 0.44 → moved TOWARD
+        # our under.
+        publish_game_angles(mem, game, [_card(0.44, firm=True)], final=True)
         row = mem.output_feed.angles_for_game(9)[0]
         assert row["stage"] == "final"
         assert row["line_move"] == pytest.approx(0.08)  # positive = toward us

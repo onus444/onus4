@@ -133,6 +133,15 @@ class MLBPlayerKnowledge:
         try:
             if ip is not None and gs:
                 ip_per_start = float(ip) / float(gs)
+                # A mixed relief/start season contaminates IP÷GS: the numerator
+                # holds ALL innings (relief included) while the denominator only
+                # counts starts — a reliever-turned-starter reads as a 7+ IP
+                # workhorse. Trust the quotient only when starting is clearly
+                # the pitcher's role; otherwise report no workload and let the
+                # model use its honest league default.
+                games = raw.get("games_pitched")
+                if games and float(gs) < 0.8 * float(games):
+                    ip_per_start = None
         except (TypeError, ValueError, ZeroDivisionError):
             ip_per_start = None
         return k9, ip_per_start, resolved_id

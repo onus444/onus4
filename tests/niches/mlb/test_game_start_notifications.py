@@ -106,9 +106,14 @@ def test_no_props_card_outside_lead_window_then_live_card():
         mem.close()
 
 
-def _fake_cards(player="Ace"):
-    return [{"player": player, "market_type": "player_strikeouts",
-             "side": "YES", "headline": f"BACK — {player}"}]
+def _fake_cards(player="Ace", firm=False):
+    """One pitcher-K card; ``firm=True`` means a market line has priced it
+    (calibrated_prob set) — required for a card to STAGE final."""
+    card = {"player": player, "market_type": "player_strikeouts",
+            "side": "YES", "headline": f"BACK — {player}"}
+    if firm:
+        card["calibrated_prob"] = 0.61
+    return [card]
 
 
 def test_confirmed_lineup_build_is_final_published_and_built_once(monkeypatch):
@@ -124,7 +129,7 @@ def test_confirmed_lineup_build_is_final_published_and_built_once(monkeypatch):
         monkeypatch.setattr(
             niche, "_build_thesis",
             lambda g, ctx, mo: calls.append(g.get("game_id"))
-            or ThesisBuild(READY, _fake_cards(), lineups_confirmed=True))
+            or ThesisBuild(READY, _fake_cards(firm=True), lineups_confirmed=True))
         niche._refresh_game_theses(slate, {"memory": mem}, now)
         env = mem.system.get_system_state("mlb_game_theses")["1"]
         assert env["status"] == "ready" and env["cards"][0]["player"] == "Ace"
@@ -170,7 +175,7 @@ def test_pre_lineup_pitcher_build_publishes_preliminary_then_matures(monkeypatch
         # new row), is now graded, and the game stops rebuilding.
         monkeypatch.setattr(
             niche, "_build_thesis",
-            lambda g, ctx, mo: ThesisBuild(READY, _fake_cards(),
+            lambda g, ctx, mo: ThesisBuild(READY, _fake_cards(firm=True),
                                            lineups_confirmed=True))
         niche._refresh_game_theses(slate, {"memory": mem}, now)
         assert mem.output_feed.count() == 1              # matured, not duplicated

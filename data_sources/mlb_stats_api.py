@@ -637,8 +637,12 @@ class MLBStatsAPISource(DataSource):
             bb9 = round(walks * 9.0 / innings, 3) \
                 if (walks is not None and innings) else None
             # Games started — lets the strikeout model estimate IP-per-start
-            # (workload) instead of assuming a flat league default.
+            # (workload) instead of assuming a flat league default. Total
+            # appearances ride along so the workload read can detect a mixed
+            # relief/start season (IP÷GS is contaminated for those).
             games_started = _to_int(stats.get("gamesStarted"))
+            games_pitched = _to_int(stats.get("gamesPitched")
+                                    or stats.get("gamesPlayed"))
             return {
                 "player_id": player_id,
                 "season": season,
@@ -653,6 +657,7 @@ class MLBStatsAPISource(DataSource):
                 "HR": hr,
                 "HR9": hr9,
                 "games_started": games_started,
+                "games_pitched": games_pitched,
                 "recent_starts_last_5": None,
             }
 

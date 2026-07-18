@@ -68,9 +68,13 @@ def test_preliminary_matures_in_place_to_final_same_angle_id():
         assert angle_view(prelim)["pending"] == ["confirmed_lineup", "market_line"]
         prelim_id = prelim["angle_id"]
 
-        # Lineups confirm (final=True): the K angle matures IN PLACE (same id,
-        # refreshed read), and the batter angle now enters as a fresh final.
-        assert publish_game_angles(mem, _game(), [_k(), _hr()], final=True) == 2
+        # Lineups confirm AND lines have priced both (calibrated_prob — staging
+        # is firm-aware: only a priced card stages final): the K angle matures
+        # IN PLACE (same id), the batter angle enters as a fresh final.
+        firm_k = {**_k(), "calibrated_prob": 0.61}
+        firm_hr = {**_hr(), "calibrated_prob": 0.2}
+        assert publish_game_angles(mem, _game(), [firm_k, firm_hr],
+                                   final=True) == 2
         rows = {r["market_type"]: r for r in mem.output_feed.angles_for_game(555)}
         assert rows["player_strikeouts"]["angle_id"] == prelim_id     # SAME id
         assert rows["player_strikeouts"]["stage"] == "final"
