@@ -16,6 +16,10 @@ def _card(player="Esmerlyn Valdez", market_type="player_total_bases", pk=777):
             "line": 1.5, "threshold_mode": "at_least",
             "line_label": "2+ total bases",
             "headline": f"BACK — {player}", "model_prob": 0.71,
+            # A market line firmed this angle (calibrated_prob set) — the
+            # firm-up guard only grades firmed angles, and a real graded angle
+            # always carries a calibrated price.
+            "calibrated_prob": 0.68,
             "confidence": 0.67, "strength": "strong",
             "expected_value": 5.3, "expected_stat": "total bases",
             "date_ct": "2026-07-03",

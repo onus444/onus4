@@ -45,7 +45,10 @@ def test_feed_joins_resolve_the_sports_own_ledger():
         card = {"game_pk": 401736001, "player": "Nneka Ogwumike",
                 "player_id": 1, "market_type": "wnba_player_points",
                 "side": "YES", "line": 11.5, "line_label": "over 11.5 points",
-                "confidence": 0.7, "headline": "h", "reasons": []}
+                "confidence": 0.7, "headline": "h", "reasons": [],
+                # Firmed (a market line calibrated it) — only firmed angles are
+                # gradeable under the firm-up guard.
+                "calibrated_prob": 0.64}
         publish_game_angles(mem, {"home_team": "ATL", "away_team": "LAS"},
                             [card], final=True, sport="wnba")
         mem.wnba_thesis.settle(row["id"], True, 17.0)

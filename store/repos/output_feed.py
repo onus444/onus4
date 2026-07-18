@@ -216,6 +216,23 @@ class OutputFeedRepo:
             (int(max(1, limit)),))
         return [dict(r) for r in rows]
 
+    def unfirmed_open_angles(self, sport: str, limit: int = 1000
+                             ) -> list[dict]:
+        """One sport's still-live, still-UNFIRMED published angles — the
+        candidates the firm-up cutoff sweep resolves. 'Live' = not invalidated;
+        'unfirmed' = no market line calibrated it (``calibrated_prob`` null AND
+        no ``firmed_at``). Carries just the id + first pitch the pure sweep
+        needs. Store-driven, so it catches a lingering early read even after its
+        game has left the slate. Pure read."""
+        rows = self._db.query(
+            "SELECT angle_id, first_pitch, game_pk, player, market_type "
+            "FROM output_feed_angles "
+            "WHERE sport=? AND invalidated=0 "
+            "AND calibrated_prob IS NULL AND firmed_at IS NULL "
+            "ORDER BY angle_id DESC LIMIT ?",
+            (str(sport), int(max(1, limit))))
+        return [dict(r) for r in rows]
+
     def count(self) -> int:
         return int(self._db.query(
             "SELECT COUNT(*) AS c FROM output_feed_angles")[0]["c"])
@@ -323,7 +340,14 @@ class OutputFeedRepo:
         have no receipt yet — the join that decides what the receipt publisher
         still owes the feed. Carries everything the receipt builder needs (the
         ledger grading fields + the angle's stable id). Idempotent by
-        construction: once a receipt row exists the angle drops out. Pure read."""
+        construction: once a receipt row exists the angle drops out.
+
+        Grading firmness guard (invariant: a graded angle is never an early
+        read): only FIRMED, still-live angles are ever gradeable — the angle
+        must carry a market-calibrated price (``calibrated_prob`` set or the
+        ``firmed_at`` stamp) and must not be invalidated. An unfirmed early read
+        (voided at the firm-up cutoff) therefore never receives a graded result.
+        Pure read."""
         rows = self._db.query(
             "SELECT a.angle_id AS angle_id, "
             "       a.thesis_ledger_id AS thesis_ledger_id, "
@@ -336,6 +360,8 @@ class OutputFeedRepo:
             f"JOIN {self._thesis_table(sport)} t ON t.id = a.thesis_ledger_id "
             "LEFT JOIN output_feed_results r ON r.angle_id = a.angle_id "
             "WHERE a.sport=? AND t.outcome IS NOT NULL AND r.result_id IS NULL "
+            "AND a.invalidated=0 "
+            "AND (a.calibrated_prob IS NOT NULL OR a.firmed_at IS NOT NULL) "
             "ORDER BY t.settled_at, a.angle_id LIMIT ?",
             (str(sport), int(max(1, limit))))
         return [dict(r) for r in rows]

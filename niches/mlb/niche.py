@@ -307,6 +307,11 @@ class MLBNiche(Niche):
             from props_core.autopsy import due_autopsy
             specs.extend(due_autopsy(self.memory, self.config, now,
                                      sport="mlb"))
+            # The hard firm-up cutoff (store-driven): void every still-unfirmed
+            # early read whose game is at/after first_pitch − cutoff, so nothing
+            # preliminary/unpriced survives to tip and nothing unfirmed is graded.
+            from props_core.firm_up_sweep import run_firm_up_sweep
+            run_firm_up_sweep(self.memory, self.config, now, sport="mlb")
             return specs
         except Exception:  # noqa: BLE001 — notifications are best-effort
             log.exception("mlb: due_notifications failed")

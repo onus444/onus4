@@ -111,6 +111,12 @@ class BasketballNiche(Niche):
                                      epoch=MODEL_EPOCH))
         except Exception:  # noqa: BLE001 — the self-audit is best-effort
             log.exception("%s: autopsy failed", self.name)
+        # The hard firm-up cutoff (store-driven, slate-independent): void every
+        # still-unfirmed early read whose game is at/after first_pitch − cutoff,
+        # so nothing preliminary/unpriced survives to tip and nothing unfirmed
+        # can be graded — even for a game the rebuild skipped or that tipped.
+        from props_core.firm_up_sweep import run_firm_up_sweep
+        run_firm_up_sweep(self.memory, self.config, now, sport=self.league.key)
         return specs
 
     def _scan_cycle(self, now: float) -> None:
@@ -430,14 +436,16 @@ class BasketballNiche(Niche):
         return tip is None or (tip - now) <= lead_min * 60.0
 
     def _firm_deadline_passed(self, game: dict, now: float) -> bool:
-        """Whether the firm-or-drop deadline has passed for this game — a set
-        window before tip (the injury report finalizes, the book's lines are
-        up), after which an angle no market line ever priced is withheld. An
+        """Whether the firm-up cutoff has passed for this game — the set window
+        before tip (injury report final, book's lines up) after which an angle
+        no market line ever priced is withheld. The SAME cutoff the store-driven
+        sweep enforces, so the publish path and the sweep never disagree. An
         unparseable tip never forces a drop (fail open on a bad timestamp)."""
+        from props_core.firm_up import FIRM_CUTOFF_MINUTES, cutoff_passed
         mins = float(cfg_get(self.config,
-                             f"{self.league.key}_firm_deadline_minutes", 45))
-        tip = _epoch(game.get("game_datetime"))
-        return tip is not None and (tip - now) <= mins * 60.0
+                             f"{self.league.key}_firm_cutoff_minutes",
+                             FIRM_CUTOFF_MINUTES))
+        return cutoff_passed(_epoch(game.get("game_datetime")), now, mins)
 
     def _withhold(self, game: dict, drop_cards: list) -> None:
         """Pull the dropped early reads: invalidate any already-published,

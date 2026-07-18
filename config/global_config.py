@@ -497,6 +497,13 @@ class GlobalConfig:
         # live at tip. Set inside the final-lead window (75) so priced angles
         # finalize while un-priced ones are pulled as the injury report closes.
         self.wnba_firm_deadline_minutes = 45
+        # The HARD firm-up cutoff (minutes before tip): at first_pitch − this,
+        # a store-driven sweep VOIDS every still-unfirmed early read for the
+        # game, so nothing preliminary/unpriced survives to tip and nothing
+        # unfirmed can ever be graded. Matches the site's early-read display
+        # gate — keep the two in lockstep. Both sports use the same value.
+        self.wnba_firm_cutoff_minutes = 60
+        self.mlb_firm_cutoff_minutes = 60
         # Quality control: a player's single best lean only publishes when the
         # model's edge (|prob - 0.5|) clears this floor — below it the model has
         # no real read, so it's filler, not a pick. A convincing lean (edge >=

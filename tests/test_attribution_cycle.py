@@ -14,7 +14,8 @@ def _seed_settled(mem, evidence, won=True, pk=901):
     card = {"game_pk": pk, "player": "Some Player", "player_id": 8,
             "player_team": "PIT", "market_type": "player_total_bases",
             "side": "YES", "line": 1.5, "threshold_mode": "at_least",
-            "headline": "BACK", "model_prob": 0.70, "confidence": 0.65,
+            "headline": "BACK", "model_prob": 0.70, "calibrated_prob": 0.66,
+            "confidence": 0.65,
             "expected_value": 2.4, "expected_stat": "total bases",
             "date_ct": "2026-07-16", "reasons": ["r"], "evidence": evidence}
     mem.mlb_thesis.record(card)
