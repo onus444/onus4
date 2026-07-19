@@ -68,6 +68,33 @@ def test_render_names_each_miss_with_its_factors_and_the_scorecard():
     assert "missed the line by 4.5" in misses
 
 
+def test_data_audit_section_renders_scorecard_and_wishlist():
+    from props_core.autopsy import render_autopsy
+    data_report = {"settled": 200, "layers": [
+        {"layer": "consensus_line", "present_n": 150, "absent_n": 50,
+         "present_hit": 0.61, "absent_hit": 0.49, "delta": 0.11,
+         "miss_missing_rate": 0.45, "hit_missing_rate": 0.18,
+         "verdict": "load_bearing"},
+        {"layer": "rotowire_dvp", "present_n": 90, "absent_n": 110,
+         "present_hit": 0.55, "absent_hit": 0.55, "delta": 0.003,
+         "miss_missing_rate": 0.5, "hit_missing_rate": 0.52,
+         "verdict": "inert"},
+        {"layer": "gamelog", "present_n": 200, "absent_n": 0,
+         "present_hit": 0.56, "absent_hit": None, "delta": None,
+         "miss_missing_rate": 0.0, "hit_missing_rate": 0.0}]}
+    embeds = render_autopsy("wnba", _report(), [], "2026-07-19",
+                            data_report=data_report)
+    data = next(e for e in embeds if "data audit" in e["title"])
+    body = data["description"]
+    assert "✅ consensus_line: 61% with (n=150) vs 49% without (n=50)" in body
+    assert "load_bearing" in body and "🗑️ rotowire_dvp" in body
+    assert "no comparison yet" in body                 # the one-sided layer
+    assert "Data wishlist" in body
+    assert "missing on 45% of misses vs 18% of hits" in body
+    # No data report → no third embed, the rest unchanged.
+    assert len(render_autopsy("wnba", _report(), [], "2026-07-19")) == 1
+
+
 def test_due_autopsy_posts_weekly_to_the_system_channel_only():
     mem = MarketMemory(":memory:")
     try:

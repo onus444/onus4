@@ -376,6 +376,17 @@ class BasketballNiche(Niche):
                     rep.get("dampeners") or {})
         except Exception:  # noqa: BLE001
             log.exception("%s: attribution dampener read failed", self.name)
+        # The data-confidence dial: when ON, the nightly data audit's layer
+        # verdicts ride into the build so pricing WITHOUT a proven
+        # load-bearing layer costs bounded confidence. Default OFF.
+        try:
+            if bool(cfg_get(self.config,
+                            f"{key}_data_confidence_enabled", False)):
+                rep = self.memory.system.get_system_state(
+                    f"{key}_data_audit") or {}
+                ctx["data_audit_layers"] = list(rep.get("layers") or [])
+        except Exception:  # noqa: BLE001
+            log.exception("%s: data audit read failed", self.name)
         try:
             from bet_priority import score_bet_types
             ctx["bet_priority"] = score_bet_types(
@@ -600,11 +611,16 @@ class BasketballNiche(Niche):
     def _run_attribution_once_daily(self) -> None:
         """Once a day: grade every evidence factor on the sport's settled
         record (the attribution loop) — report + dampeners into
-        ``{key}_attribution`` for the feed and the feedback dial."""
+        ``{key}_attribution`` for the feed and the feedback dial — and every
+        DATA LAYER on its measured contribution (the data audit) into
+        ``{key}_data_audit`` for the autopsy, probe, and data dial."""
         from niches.basketball.epoch import MODEL_EPOCH
         from props_core.attribution_cycle import run_attribution_cycle
+        from props_core.data_audit_cycle import run_data_audit_cycle
         run_attribution_cycle(self.memory, sport=self.league.key,
                               epoch=MODEL_EPOCH)
+        run_data_audit_cycle(self.memory, sport=self.league.key,
+                             epoch=MODEL_EPOCH)
 
     def _settle_game(self, repo, data, game_pk) -> int:
         if str(data.game_status(game_pk)) not in _FINAL_STATUSES:

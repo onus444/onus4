@@ -78,6 +78,8 @@ def _print_sport(mem, sport: str) -> None:
               f"{m['line_misses']} line · {m['near_misses']} near / "
               f"{m['blowout_misses']} blowout")
 
+    _print_layers(mem, sport)
+
     # The bottom line: what WOULD the dial do today, and is it safe?
     damp = rep["dampeners"]
     ready = [f for f in factors
@@ -93,6 +95,33 @@ def _print_sport(mem, sport: str) -> None:
               f"(trust cuts the dial would apply: {cuts}).")
         print("  → SAFE TO FLIP once these verdicts have held STABLE across "
               "2-3 weekly autopsies. A single snapshot isn't proof.")
+
+
+def _print_layers(mem, sport: str) -> None:
+    """The data-audit block: each layer's with/without record and verdict,
+    computed fresh over the same settled sample (the raw-materials view)."""
+    from props_core.data_audit import layer_report
+    rows = mem.output_feed.settled_with_evidence(sport, epoch=_epoch_for(sport),
+                                                 limit=2000)
+    layers = layer_report(rows)
+    if not layers:
+        print("  data audit: no layer stamps in the settled sample yet "
+              "(stamping began with the data-ledger deploy).")
+        return
+    print("  data audit (hit rate WITH layer vs WITHOUT, within market type):")
+    for e in layers:
+        verdict = e.get("verdict") or "(no comparison yet)"
+        delta = f"{e['delta'] * 100:+.0f}pts" if e.get("delta") is not None \
+            else "   n/a"
+        print(f"    {e['layer']:18} with {_pct(e['present_hit']):>4} "
+              f"(n={e['present_n']:<4}) vs without {_pct(e['absent_hit']):>4} "
+              f"(n={e['absent_n']:<4})  {delta:>7}  {verdict}")
+        gap = ((e.get("miss_missing_rate") or 0)
+               - (e.get("hit_missing_rate") or 0))
+        if gap >= 0.10:
+            print(f"    {'':18} ↳ wishlist: missing on "
+                  f"{_pct(e['miss_missing_rate'])} of misses vs "
+                  f"{_pct(e['hit_missing_rate'])} of hits")
 
 
 def _pct(v) -> str:

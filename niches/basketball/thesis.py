@@ -29,6 +29,7 @@ from niches.basketball.minutes import (per_minute_rate, project_minutes,
                                        stat_stddev)
 from niches.basketball.schedule_context import rest_context, rest_factor
 from niches.basketball.splits import home_away_factor
+from niches.basketball.data_ledger import layers_present as data_layers
 from niches.basketball.stat_env import norm_team, stat_opponent_factor
 from niches.basketball.usage_shift import (absorption_weight, is_returning,
                                            returning_factor, scaled_shift,
@@ -330,6 +331,16 @@ def _stat_angle(labels: BasketballLabels, ctx, game_pk, player: dict,
     edge = abs(p_over - 0.5)
     confidence = _confidence(ctx, market_type, n_games, market_rec,
                              env_f, usage, sd)
+    layers = data_layers(ctx, b, n_games, line_source)
+    # The data-confidence dial (config-gated; ctx carries the audit's layer
+    # verdicts only when the sport's flag is ON): pricing WITHOUT a proven
+    # load-bearing layer costs bounded confidence — evidence-sized, capped,
+    # never zeroing a call.
+    if ctx.get("data_audit_layers"):
+        from props_core.data_audit import confidence_penalty
+        pen = confidence_penalty(layers, ctx["data_audit_layers"])
+        if pen:
+            confidence = max(0.05, round(confidence - pen, 3))
     noun = labels.stat_noun(market_type)
     call = ("over" if side == "YES" else "under")
     line_rate = hit_rate_vs_line(_recent_values(rows, stat), line)
@@ -351,6 +362,9 @@ def _stat_angle(labels: BasketballLabels, ctx, game_pk, player: dict,
         "venue_factor": venue,
         "stat_sd": sd,
         "line_source": line_source,
+        # The data ledger: which layers were actually WARM at build time (a
+        # neutral 1.0 factor can't tell present from missing — this can).
+        "layers_present": layers,
         "prop_target": (f"{noun} O/U {line} (YES = over); model expects "
                         f"{mean:.1f}"),
     }

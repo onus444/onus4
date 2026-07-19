@@ -526,6 +526,12 @@ class GlobalConfig:
         # sport has a settled attribution sample.
         self.wnba_autopsy_enabled = True
         self.mlb_autopsy_enabled = True
+        # The data-confidence dial: when ON, building WITHOUT a layer the data
+        # audit has PROVEN load-bearing costs bounded confidence (evidence-
+        # sized instead of hand-tuned faith). OFF by default — flip per sport
+        # only after the audit's verdicts hold stable across weekly autopsies.
+        self.wnba_data_confidence_enabled = False
+        self.mlb_data_confidence_enabled = False
         # Cap on how many distinct games per day we'll spend event-odds credits
         # on. On the paid plan this covers a full slate (max ~15 games); the
         # delivery-window filter below concentrates spend on games about to start.

@@ -888,9 +888,12 @@ class MLBNiche(Niche):
             # market line (CLV) — credit-capped, paid-plan only.
             self._grade_clv_once_daily()
             # Once a day: grade every evidence factor on the settled record
-            # (the attribution loop). MLB has no epoch layer → epoch=None.
+            # (the attribution loop) and every data layer on its measured
+            # contribution (the data audit). MLB has no epoch layer → None.
             from props_core.attribution_cycle import run_attribution_cycle
+            from props_core.data_audit_cycle import run_data_audit_cycle
             run_attribution_cycle(self.memory, sport="mlb")
+            run_data_audit_cycle(self.memory, sport="mlb")
             return n
         except Exception:  # noqa: BLE001 — settlement is best-effort
             log.exception("mlb: settle_due_theses failed")
@@ -1043,9 +1046,25 @@ class MLBNiche(Niche):
             # Sprint 15: models append CanonicalMeta dicts here as they consult
             # normalizers; predict() attaches the list to the Prediction.
             "data_sources_consulted": [],
+            # The data-confidence dial: the audit's layer verdicts, riding
+            # into the build ONLY when the flag is on (default OFF) — pricing
+            # without a proven load-bearing layer then costs confidence.
+            "data_audit_layers": self._data_audit_layers(),
             "niche_name": "mlb",
             "config": self.config,
         }
+
+    def _data_audit_layers(self) -> list:
+        """The stored data-audit layer report for the dial — empty (dial
+        inert) unless ``mlb_data_confidence_enabled`` is ON."""
+        if not bool(cfg_get(self.config, "mlb_data_confidence_enabled",
+                            False)):
+            return []
+        try:
+            rep = self.memory.system.get_system_state("mlb_data_audit") or {}
+            return list(rep.get("layers") or [])
+        except Exception:  # noqa: BLE001 — the dial degrades to inert
+            return []
 
     def _prop_consensus(self) -> Optional["MLBPropConsensus"]:
         """The player-prop consensus lookup for this scan, or None when The Odds

@@ -66,7 +66,9 @@ def due_autopsy(memory, config, now: float, *, sport: str,
             return []                       # nothing settled yet — wait, free
         rows = memory.output_feed.settled_with_evidence(
             sport, epoch=epoch, limit=400)
-        embeds = render_autopsy(sport, report, rows, today.isoformat())
+        data_report = system.get_system_state(f"{sport}_data_audit") or None
+        embeds = render_autopsy(sport, report, rows, today.isoformat(),
+                                data_report=data_report)
         system.set_system_state(key, {"last_date_ct": today.isoformat()})
         return [{"embed": e, "system": True, "priority": None}
                 for e in embeds]
@@ -76,10 +78,12 @@ def due_autopsy(memory, config, now: float, *, sport: str,
 
 
 def render_autopsy(sport: str, report: dict, rows: list[dict],
-                   date_ct: str) -> list[dict]:
+                   date_ct: str, data_report: dict | None = None
+                   ) -> list[dict]:
     """The post itself (pure): embed 1 is the factor scorecard + miss taxonomy
     + earned trust cuts; embed 2 audits the week's worst misses one angle at a
-    time. Always at least the scorecard embed."""
+    time; embed 3 (when the data audit has run) grades the RAW MATERIALS —
+    the layer scorecard + the data wishlist. Always at least embed 1."""
     tag = sport.upper()
     embeds = [{"title": f"🔬 {tag} weekly self-audit — {date_ct}",
                "description": _scorecard(report)[:_DESC_LIMIT]}]
@@ -88,6 +92,11 @@ def render_autopsy(sport: str, report: dict, rows: list[dict],
         embeds.append({
             "title": f"🔬 {tag} — the week's worst misses, audited",
             "description": "\n\n".join(worst)[:_DESC_LIMIT]})
+    data = _data_section(data_report)
+    if data:
+        embeds.append({
+            "title": f"🔬 {tag} — data audit (which layers earn their keep)",
+            "description": data[:_DESC_LIMIT]})
     return embeds
 
 
@@ -123,6 +132,46 @@ def _scorecard(report: dict) -> str:
                          for k, v in sorted(damp.items()))
         lines.append(f"\n**Trust cuts earned**: {cuts} — applied only when "
                      "the sport's feedback dial is ON.")
+    return "\n".join(lines)
+
+
+# ------------------------------------------------------------ the data audit
+
+_LAYER_MARK = {"load_bearing": "✅", "neutral": "➖", "inert": "🗑️"}
+# A wishlist line needs the miss-missing rate to beat the hit-missing rate by
+# at least this much to be worth the operator's attention.
+_WISHLIST_GAP = 0.10
+
+
+def _data_section(data_report: dict | None) -> str | None:
+    """The layer scorecard + wishlist from the stored ``{sport}_data_audit``
+    report — None when the audit hasn't run or graded nothing."""
+    layers = list((data_report or {}).get("layers") or [])
+    if not layers:
+        return None
+    lines = ["**Layer scorecard** (call hit rate WITH the layer vs WITHOUT, "
+             "within market type):"]
+    for e in layers:
+        mark = _LAYER_MARK.get(e.get("verdict"), "•")
+        verdict = e.get("verdict") or "no comparison yet"
+        delta = (f"Δ{_signed_pct(e['delta'])}" if e.get("delta") is not None
+                 else "Δ n/a")
+        lines.append(
+            f"{mark} {e.get('layer')}: {_pct(e.get('present_hit'))} with "
+            f"(n={e.get('present_n')}) vs {_pct(e.get('absent_hit'))} without "
+            f"(n={e.get('absent_n')}) — {delta} — {verdict}")
+    wish = [e for e in layers
+            if e.get("miss_missing_rate") is not None
+            and e.get("hit_missing_rate") is not None
+            and e["miss_missing_rate"] - e["hit_missing_rate"] >= _WISHLIST_GAP]
+    wish.sort(key=lambda e: -(e["miss_missing_rate"] - e["hit_missing_rate"]))
+    if wish:
+        lines.append("\n**Data wishlist** — misses were missing these far "
+                     "more often than hits (the 'what we didn't know'):")
+        for e in wish[:3]:
+            lines.append(
+                f"• {e['layer']}: missing on {_pct(e['miss_missing_rate'])} "
+                f"of misses vs {_pct(e['hit_missing_rate'])} of hits")
     return "\n".join(lines)
 
 

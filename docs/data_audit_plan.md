@@ -1,6 +1,21 @@
 # The Data Audit — grading the RAW MATERIALS, not just the reasoning
 
-*Phase plan (D1–D6). Status: PROPOSED — nothing in this document is built yet.*
+*Phase plan (D1–D6). Status: **BUILT** (all phases shipped; the D5
+data-confidence dial is OFF per sport until the audit's verdicts hold stable
+across weekly autopsies).*
+
+Where things live: `props_core/data_audit.py` (pure math + the bounded
+confidence penalty), `niches/mlb/data_ledger.py` + `niches/basketball/
+data_ledger.py` (the `layers_present` stamps), `props_core/data_audit_cycle.py`
+(nightly run → `{sport}_data_audit`), the data section in
+`props_core/autopsy.py` (weekly Discord), the layers block in
+`scripts/attribution_status.py` (the readiness probe), the dial application at
+each sport's thesis-assembly seam, and `engine/hypothesis_notes.py` (weekly
+LLM research leads to the system channel, budget-gated, quarantined from
+pricing). Flags: `{sport}_data_confidence_enabled` (default OFF),
+`hypothesis_notes_enabled` (default ON). Note: `layers_present` rides the
+evidence object as its one documented non-numeric field — additive; the site
+ignores it.
 
 ## The idea in one paragraph
 

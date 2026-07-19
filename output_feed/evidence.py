@@ -54,6 +54,9 @@ EVIDENCE_FIELDS: dict[str, str] = {
                      "this stat; 1.0 = neutral",
     "opponent_lineup_factor": "multiplier — the opposing lineup's profile "
                               "(e.g. team K%); 1.0 = neutral",
+    "layers_present": "list of strings — the data layers that were WARM when "
+                      "this angle was priced (the data-audit ledger; "
+                      "operator/audit field, not a render target)",
 }
 
 # The factor keys that live on the card's internal ``evidence`` dict.
@@ -72,7 +75,9 @@ _FROM_CARD = ("steam_move",)
 
 def feed_evidence(card: dict | None) -> dict:
     """The public factor object for one angle card: the documented factors that
-    are present, each a plain number. Absent factors are omitted. Never raises."""
+    are present, each a plain number. Absent factors are omitted. Never raises.
+    ``layers_present`` (the data-audit ledger) is the one documented
+    NON-numeric field — a list of strings carried through verbatim."""
     card = card or {}
     ev = card.get("evidence") or {}
     out: dict = {}
@@ -84,6 +89,9 @@ def feed_evidence(card: dict | None) -> dict:
         val = _num(card.get(key))
         if val is not None:
             out[key] = val
+    layers = ev.get("layers_present")
+    if isinstance(layers, (list, tuple)) and layers:
+        out["layers_present"] = [str(l) for l in layers]
     return out
 
 

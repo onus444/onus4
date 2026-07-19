@@ -984,6 +984,9 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
         # Time-driven niche notifications (e.g. MLB game-start alerts) — once per
         # cycle, after the niches have priced/followed this scan's markets.
         self._emit_niche_notifications()
+        # Weekly LLM hypothesis notes over the learning tables — operator-facing
+        # research leads to the SYSTEM channel; quarantined from pricing.
+        self._emit_hypothesis_notes()
         # Game-time re-prices (e.g. MLB lineup/weather/umpire signal changes).
         self._emit_niche_repredictions()
         # Settle delivered theses whose game has finaled (self-learning feedback).
@@ -992,6 +995,22 @@ class Orchestrator(CapabilityMixin, SettlementMixin, RepredictMixin,
         # "idle" with the interval so it can show "next scan in Xm".
         self._set_phase("idle", {"interval_seconds": cfg_get(
             self.config, "scan_interval_seconds", 300)})
+
+    def _emit_hypothesis_notes(self) -> None:
+        """Once a week: the LLM reads the attribution + data-audit tables and
+        posts 2-4 testable improvement hypotheses to the system channel —
+        suggestions for the operator, never wired into pricing. Budget-gated;
+        best-effort (a quiet failure just retries next scan)."""
+        try:
+            if not self.llm_budget.can_spend():
+                return
+            from engine.hypothesis_notes import due_hypothesis_notes
+            embed = due_hypothesis_notes(self.memory, self.config, self.llm)
+            if embed:
+                self.llm_budget.record(self.llm.cost_for("hypothesis"))
+                self.reporter.send_to_system(embed)
+        except Exception:  # noqa: BLE001 — notes are decoration on the scan
+            log.exception("hypothesis notes emit failed")
 
     def _emit_niche_notifications(self) -> None:
         """Pump each enabled niche's time-driven notifications to its Discord

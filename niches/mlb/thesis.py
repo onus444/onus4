@@ -123,8 +123,9 @@ class Thesis:
         # aliases) — what plugs MLB into the shared evidence contract: the
         # site's 'why' chips and the attribution loop that grades each factor
         # on its settled record.
+        from niches.mlb.data_ledger import stamp_layers
         from niches.mlb.public_factors import stamp_public_factors
-        d["evidence"] = stamp_public_factors(d.get("evidence"))
+        d["evidence"] = stamp_layers(stamp_public_factors(d.get("evidence")))
         # Flat, presentation-ready fields the card + dashboard read directly, so
         # the operator sees the "expected metric" (the heart of how a line is
         # chosen), the confidence, and whether the angle is a strong call or just
@@ -487,6 +488,17 @@ def _build(spec, model, gb, player, player_id, meta, context, extra_reasons,
         reasons.append(meta["regression_note"])
         conviction *= _regression_mult(meta.get("regression_due"),
                                        meta.get("regression_strength"), side)
+    # The data-confidence dial (config-gated; ctx carries the audit's layer
+    # verdicts only when the flag is ON): pricing WITHOUT a proven
+    # load-bearing layer costs bounded confidence.
+    if context.get("data_audit_layers"):
+        from niches.mlb.data_ledger import stamp_layers
+        from props_core.data_audit import confidence_penalty
+        pen = confidence_penalty(
+            stamp_layers(evidence).get("layers_present"),
+            context["data_audit_layers"])
+        if pen:
+            confidence = max(0.05, round(confidence - pen, 3))
     return Thesis(
         game_pk=gb.game_pk, player=player, player_id=player_id,
         market_type=spec.market_type, line=spec.threshold,
