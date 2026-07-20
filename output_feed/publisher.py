@@ -143,6 +143,10 @@ def publish_feed_snapshot(memory, board: dict | None = None,
     if memory is None:
         return
     try:
+        # Advance the monotonic platform tally on this write path (the feed
+        # READ never mutates state), then snapshot.
+        from output_feed.platform_stats import bump_platform_stats
+        bump_platform_stats(memory)
         feed = build_feed(memory, board=board,
                           scan_interval_seconds=scan_interval_seconds,
                           sport=sport)

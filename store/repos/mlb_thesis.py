@@ -138,6 +138,19 @@ class ThesisRepo:
             (int(game_pk),))
         return [dict(r) for r in rows]
 
+    def count(self) -> int:
+        """Total player lines ever scored into this sport's ledger (settled or
+        not) — one row per (player, game, market) the model evaluated. The
+        cumulative 'player performances' tally. Pure read."""
+        return int(self._db.query(
+            f"SELECT COUNT(*) AS c FROM {self._t}")[0]["c"])
+
+    def distinct_games(self) -> int:
+        """Distinct games this sport has ever analyzed (distinct game_pk over
+        the ledger). Pure read."""
+        return int(self._db.query(
+            f"SELECT COUNT(DISTINCT game_pk) AS c FROM {self._t}")[0]["c"])
+
     def type_reliability(self, market_type: str, side: str) -> dict:
         """``{games, wins, win_rate}`` for a (market_type, side) bucket over
         settled theses. ``win_rate`` is None until the bucket has any games — the

@@ -60,7 +60,22 @@ def build_feed(memory, board: dict | None = None,
         "results": _recent_results(memory, sport=sport),
         "track_record": _track_record(memory, sport, epoch),
         "bet_type_predictability": _predictability(memory, sport),
+        # Platform-wide cumulative totals for the marketing stat bar — the SAME
+        # object on every sport's feed (all sports, all time), monotonic. A
+        # read-only computation: it never mutates state (the scan's write path
+        # advances the high-water mark).
+        "platform_stats": _platform_stats(memory, now_fn),
     }
+
+
+def _platform_stats(memory, now_fn) -> dict:
+    """The cumulative platform totals object (real, monotonic, cross-sport).
+    Degrades to just the freshness label when nothing is countable yet."""
+    from output_feed.platform_stats import UPDATED_LABEL, platform_stats
+    try:
+        return platform_stats(memory, now_fn=now_fn)
+    except Exception:  # noqa: BLE001 — the bar degrades to the label alone
+        return {"updated_label": UPDATED_LABEL}
 
 
 def _current_epoch(memory, sport: str):
