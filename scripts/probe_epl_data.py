@@ -51,13 +51,39 @@ def _get(url: str, params: dict | None = None):
 
 # ------------------------------------------------------------------ ESPN eng.1
 
+def _scoreboard(date: str | None):
+    params = {"dates": date} if date else None
+    sb, _ = _get(f"{_ESPN}/scoreboard", params)
+    return sb.get("events") or []
+
+
+def _find_played_date(start: str | None) -> tuple[str | None, list]:
+    """Walk back from ``start`` (or today) to the most recent date that has a
+    PLAYED match — the box-shape check needs completed stats, and out of
+    season (or before kickoff) the requested date is empty. Bounded search."""
+    import datetime as _dt
+    day = (_dt.datetime.strptime(start, "%Y%m%d").date() if start
+           else _dt.date.today())
+    for _ in range(40):                    # ~6 weeks back, weekly-ish slates
+        stamp = day.strftime("%Y%m%d")
+        try:
+            evs = _scoreboard(stamp)
+        except Exception:  # noqa: BLE001
+            evs = []
+        played = [e for e in evs
+                  if ((e.get("status") or {}).get("type") or {}).get(
+                      "completed")]
+        if played:
+            return stamp, played
+        day -= _dt.timedelta(days=1)
+    return None, []
+
+
 def probe_espn(date: str | None) -> str | None:
     """Scoreboard (+ one box + one roster). Returns an event id for reuse."""
     print("== ESPN soccer/eng.1 ==")
     try:
-        params = {"dates": date} if date else None
-        sb, _ = _get(f"{_ESPN}/scoreboard", params)
-        events = sb.get("events") or []
+        events = _scoreboard(date)
         print(f"scoreboard{' ' + date if date else ''}: {len(events)} event(s)")
         for ev in events[:6]:
             st = ((ev.get("status") or {}).get("type") or {})
@@ -68,33 +94,56 @@ def probe_espn(date: str | None) -> str | None:
             print(f"  {ev.get('id')}  {ev.get('date')}  "
                   f"{st.get('name')}  {names}")
         if not events:
-            print("  (no events on this date — pass --date inside the season, "
-                  "e.g. an opening-weekend Saturday)")
-            return None
+            print("  (no events on this date — preseason or an off day)")
+        # The box shape must be checked on a PLAYED match; out of season, walk
+        # back to the last one (last season's data is still served).
+        played = [e for e in events
+                  if ((e.get("status") or {}).get("type") or {}).get(
+                      "completed")]
+        if not played:
+            stamp, played = _find_played_date(date)
+            if not played:
+                print("  no played match found in the last ~6 weeks — box "
+                      "shape UNVERIFIED")
+                return None
+            print(f"  → walking back for a PLAYED match: {stamp} "
+                  f"({len(played)} final)")
+        events = played
         eid = events[0].get("id")
 
-        # The box: does ESPN carry the stats our props settle on?
+        # The box: does ESPN carry the stats our props settle on, and under
+        # exactly which keys? (This mapping IS the settlement contract.)
         box, _ = _get(f"{_ESPN}/summary", {"event": eid})
         players = (box.get("boxscore") or {}).get("players") or []
         print(f"\nbox for {eid}: {len(players)} team block(s)")
-        wanted = {"shotsTotal", "shotsOnTarget", "totalShots", "goals",
-                  "goalAssists", "assists", "saves", "minutes",
-                  "appearances", "foulsCommitted", "totalPasses",
-                  "totalTackles"}
+        sample_printed = False
         seen: set = set()
         for team_block in players:
             for group in team_block.get("statistics") or []:
-                for k in group.get("keys") or []:
-                    seen.add(k)
-                for lab in group.get("labels") or []:
-                    seen.add(lab)
+                keys = list(group.get("keys") or [])
+                labels = list(group.get("labels") or [])
+                names = keys or labels
+                seen.update(names)
+                athletes = group.get("athletes") or []
+                if names and athletes and not sample_printed:
+                    print(f"  stat vector ({len(names)} fields): {names}")
+                    for ath in athletes[:2]:
+                        who = (ath.get("athlete") or {})
+                        stats = ath.get("stats") or []
+                        pairs = dict(zip(names, stats))
+                        print(f"   · {who.get('displayName')} "
+                              f"(id={who.get('id')}, "
+                              f"pos={((who.get('position') or {}).get('abbreviation'))}"
+                              f", starter={ath.get('starter')}): {pairs}")
+                    sample_printed = True
+        wanted = ("shot", "save", "goal", "assist", "minute", "appear",
+                  "pass", "tackle")
         hits = sorted(k for k in seen
-                      if k in wanted or "shot" in str(k).lower()
-                      or "save" in str(k).lower()
-                      or "goal" in str(k).lower())
-        print(f"  stat keys/labels matching our props: {hits or 'NONE'}")
-        print(f"  (all keys seen: {len(seen)}; settlement needs shots/SOT/"
-              "goals/assists/saves per player)")
+                      if any(w in str(k).lower() for w in wanted))
+        print(f"  fields matching our props: {hits or 'NONE'}")
+        if not seen:
+            print("  ⚠ no per-player statistics in this summary — settlement "
+                  "would need the FPL fallback (E1 already carries it)")
 
         # A roster (player ids + positions — the identity spine).
         comp = (events[0].get("competitions") or [{}])[0]

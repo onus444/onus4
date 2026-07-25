@@ -4,6 +4,25 @@
 built. Season kickoff ≈ 30 days out; the plan targets live-but-quiet by
 kickoff, learning from matchday 1.*
 
+## E0 RESULTS — the live probe, 2026-07-25 (27 days to kickoff)
+
+Run: `python scripts/probe_epl_data.py --date 20260815 --odds` on Railway.
+
+| Question | Answer |
+|---|---|
+| **Season start** | **2026-08-21**, not 08-15 (my guess was wrong). FPL GW1 deadline `2026-08-21T17:30Z`; first kickoff `19:00Z`. **27 days.** |
+| **FPL API** | ✅ **Fully verified.** 558 players · 20 teams · 38 gameweeks · 380 fixtures. `element fields required by the model: ALL PRESENT`. Haaland reads xG 25.50 / xA 2.67 / 2953 min / status `a` — **last season's per-90 priors are available RIGHT NOW**, which is exactly what the cold start needs. Per-GW history is (correctly) empty until GW1 plays; `history_past` carries 4 seasons. |
+| **Odds API `soccer_epl`** | ✅ **Board already live**: 10 events. `h2h outcomes: 3 → 3-WAY CONFIRMED` (FanDuel: Arsenal 1.13 / Coventry 16.0 / **Draw 7.0**). The game-script extension (E2) is therefore real and buildable. Credits: 12,304 used / **7,696 remaining**. |
+| **Player props** | ⏳ **All five keys returned "not offered"** — read 27 days pre-kickoff. Books post player props ~match week, so this is preseason, **not** evidence of no coverage. **The menu freeze is deferred to a re-run on match week (~Aug 19–21).** |
+| **ESPN box shape** | ⏳ Unverified — 0 events on the probed date. The probe now **auto-walks back to the most recent PLAYED match** (last season's data is still served) and prints the actual per-player stat vector, so this can be closed today rather than in 27 days. |
+
+**Consequences adopted into the plan:**
+1. **The prop menu is modeled-but-unfrozen.** `labels.STATS` carries the researched five; the existing publish-time offered-market gate is what actually decides a publish — the same guard every sport already runs. Re-probe on match week and prune anything genuinely absent.
+2. **Priors are unblocked.** FPL prior-season per-90s exist today, so E2's cold start is buildable now, not blocked on the season.
+3. **The 3-way board is confirmed** — E2's normalizer extension proceeds as specified.
+4. **Credit budget is a live constraint** (7,696 left). EPL prop pulls must inherit the same per-day game cap + delivery-window gating MLB/WNBA use; a third sport sharing one budget is an E3 config decision, not an afterthought.
+5. **Settlement has a verified fallback regardless of ESPN**: FPL's per-GW rows carry minutes/goals/assists/saves, so an unparseable ESPN box degrades rather than blocking.
+
 ## The thesis in one paragraph
 
 The engine's whole architecture was built so a new sport is a REUSE, not a

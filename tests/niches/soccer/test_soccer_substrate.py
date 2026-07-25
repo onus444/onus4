@@ -1,0 +1,101 @@
+"""The EPL substrate: the league spec pins the verified identifiers, the
+labels map the modeled props to Odds-API keys / nouns / settlement fields,
+the ESPN adapter parses an unknown-vocabulary box defensively, and the data
+ledger records which layers were warm."""
+
+from niches.soccer.data_ledger import layers_present
+from niches.soccer.espn_data import SoccerData, _stat_index
+from niches.soccer.labels import STATS, SoccerLabels
+from niches.soccer.league import EPL
+
+
+def test_league_spec_matches_the_probe_verified_identifiers():
+    assert EPL.key == "epl" and EPL.espn_league == "eng.1"
+    assert EPL.espn_sport == "soccer"
+    # The E0 probe confirmed a 3-outcome h2h on soccer_epl (win/draw/win).
+    assert EPL.odds_sport_key == "soccer_epl" and EPL.three_way is True
+    assert EPL.market_type("shots_on_target") == "epl_player_shots_on_target"
+
+
+def test_labels_map_every_modeled_prop_end_to_end():
+    L = SoccerLabels(EPL)
+    assert len(L.market_types) == len(STATS)
+    keys = L.odds_api_keys()
+    assert keys["epl_player_shots_on_target"] == "player_shots_on_target"
+    assert keys["epl_player_goal"] == "player_goal_scorer_anytime"
+    assert keys["epl_player_saves"] == "player_saves"
+    # The goalscorer prop is a yes/no at-least call; the rest are O/U lines.
+    assert L.threshold_mode("epl_player_goal") == "at_least"
+    assert L.threshold_mode("epl_player_shots") == "over"
+    assert L.stat_noun("epl_player_saves") == "saves"
+    assert L.bet_type_label("epl_player_goal") == "Anytime Goalscorer"
+    assert "over 1.5 shots on target" in L.angle_call_label({
+        "player": "Erling Haaland", "side": "YES", "line": 1.5,
+        "threshold_mode": "over",
+        "market_type": "epl_player_shots_on_target"})
+
+
+def test_settlement_reads_the_box_and_abstains_when_absent():
+    L = SoccerLabels(EPL)
+    box = {"sh": 4.0, "sot": 2.0, "goals": 1.0, "ast": 0.0, "saves": None}
+    assert L.actual_value("epl_player_shots_on_target", box) == 2.0
+    assert L.actual_value("epl_player_goal", box) == 1.0
+    assert L.actual_value("epl_player_assists", box) == 0.0
+    # A missing stat abstains (None) rather than scoring a fabricated zero.
+    assert L.actual_value("epl_player_saves", box) is None
+    assert L.actual_value("epl_player_shots", None) is None
+
+
+def test_box_parsing_accepts_alias_vocabularies_and_abstains_on_unknown():
+    # ESPN's soccer column names vary; the index accepts the known aliases…
+    idx = _stat_index(["MIN", "Shots", "Shots on Goal", "G", "A", "SV"], None)
+    assert idx["min"] == 0 and idx["sh"] == 1 and idx["sot"] == 2
+    assert idx["goals"] == 3 and idx["ast"] == 4 and idx["saves"] == 5
+    # …falls back to camelCase keys…
+    idx2 = _stat_index(None, ["minutes", "totalShots", "shotsOnTarget"])
+    assert idx2["sot"] == 2
+    # …and abstains entirely on a vocabulary it doesn't recognize.
+    assert _stat_index(["Zorp", "Blat"], ["quux"]) == {}
+
+
+class _Src:
+    """ESPN stand-in serving one match summary in the real nested shape."""
+
+    def get(self, q):
+        if q.get("kind") == "summary":
+            return {"boxscore": {"players": [{
+                "team": {"id": "359"},
+                "statistics": [{
+                    "labels": ["MIN", "SH", "SOT", "G", "A", "SV"],
+                    "athletes": [
+                        {"athlete": {"id": "1", "displayName": "Haaland",
+                                     "position": {"abbreviation": "F"}},
+                         "starter": True,
+                         "stats": ["90'", "5", "3", "2", "0", "0"]},
+                        {"athlete": {"id": "2", "displayName": "Sub Guy"},
+                         "starter": False,
+                         "stats": ["--", "0", "0", "0", "0", "0"]}]}]}]}}
+        return []
+
+
+def test_adapter_parses_a_real_shaped_box_including_unplayed():
+    lines = {ln["player"]: ln
+             for ln in SoccerData(_Src(), EPL).box_player_lines("123")}
+    h = lines["Haaland"]
+    assert h["min"] == 90 and h["sh"] == 5 and h["sot"] == 3
+    assert h["goals"] == 2 and h["played"] is True
+    assert h["team_id"] == 359 and h["starter"] is True
+    # An unused sub has no minutes → flagged unplayed (settlement voids
+    # rather than scoring a fabricated zero).
+    assert lines["Sub Guy"]["played"] is False
+
+
+def test_data_ledger_records_the_warm_layers():
+    ctx = {"opponent_env": {"x": 1}, "fixture_calendar": {"y": 2}}
+    b = {"fpl_record": {"id": 355}, "prior_season": {"xg": 25.5},
+         "box_sample": [1], "board_matched": True, "xi_confirmed": True}
+    assert layers_present(ctx, b, appearances=6, line_source="consensus") == [
+        "congestion", "consensus_line", "espn_box", "fpl", "fpl_history",
+        "odds_board_3way", "opponent_env", "prior_season", "xi_confirmed"]
+    # A cold build reports an honest short list (never faked).
+    assert layers_present({}, {}, appearances=0, line_source="model") == []
