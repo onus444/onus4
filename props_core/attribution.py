@@ -50,6 +50,8 @@ FACTOR_SPECS: tuple = (
     ("pitch_mix_factor", "Pitch mix", "multiplier"),
     ("umpire_factor", "Umpire", "multiplier"),
     ("opponent_lineup_factor", "Opposing lineup", "multiplier"),
+    # Soccer factors (stamped by the soccer thesis).
+    ("game_script_factor", "Game script", "multiplier"),
     # Shared.
     ("steam_move", "Market steam", "signed"),
 )

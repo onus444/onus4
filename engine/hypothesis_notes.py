@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 
 STATE_KEY = "hypothesis_notes_state"
 _PERIOD_DAYS = 7
-_SPORTS = ("mlb", "wnba")
+_SPORTS = ("mlb", "wnba", "epl")
 _MAX_TOKENS = 700
 _DESC_LIMIT = 3900
 

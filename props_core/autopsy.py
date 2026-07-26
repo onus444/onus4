@@ -41,7 +41,8 @@ _SHORT = {"opponent_factor": "matchup", "usage_factor": "usage",
           "opposing_pitcher_factor": "opp pitcher", "platoon_factor": "platoon",
           "park_factor": "park", "statcast_factor": "statcast",
           "pitch_mix_factor": "pitch mix", "umpire_factor": "umpire",
-          "opponent_lineup_factor": "opp lineup"}
+          "opponent_lineup_factor": "opp lineup",
+          "game_script_factor": "game script"}
 
 
 def due_autopsy(memory, config, now: float, *, sport: str,

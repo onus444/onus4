@@ -62,6 +62,9 @@ _SPECS = (
      "The home-plate umpire's environment {dir} this stat."),
     ("opponent_lineup", "opponent_lineup_factor", "Opposing lineup",
      "The opposing lineup's profile {dir} the projection."),
+    # Soccer.
+    ("game_script", "game_script_factor", "Game script",
+     "The match's expected shape {dir} this player's workload."),
 )
 
 

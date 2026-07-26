@@ -54,6 +54,9 @@ EVIDENCE_FIELDS: dict[str, str] = {
                      "this stat; 1.0 = neutral",
     "opponent_lineup_factor": "multiplier — the opposing lineup's profile "
                               "(e.g. team K%); 1.0 = neutral",
+    "game_script_factor": "multiplier — the match's expected shape from the "
+                          "3-way market (tempo, dominance, draw risk); "
+                          "1.0 = neutral",
     "layers_present": "list of strings — the data layers that were WARM when "
                       "this angle was priced (the data-audit ledger; "
                       "operator/audit field, not a render target)",
@@ -67,7 +70,7 @@ _FROM_EVIDENCE = (
     "minutes_correction",
     "opposing_pitcher_factor", "platoon_factor", "park_factor",
     "statcast_factor", "pitch_mix_factor", "umpire_factor",
-    "opponent_lineup_factor",
+    "opponent_lineup_factor", "game_script_factor",
 )
 # Factor keys that live on the card TOP LEVEL (stamped after the thesis built).
 _FROM_CARD = ("steam_move",)

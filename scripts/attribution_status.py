@@ -38,6 +38,9 @@ def _epoch_for(sport: str):
     if sport == "wnba":
         from niches.basketball.epoch import MODEL_EPOCH
         return MODEL_EPOCH
+    if sport == "epl":
+        from niches.soccer.epoch import MODEL_EPOCH
+        return MODEL_EPOCH
     return None                                    # mlb has no epoch layer
 
 
@@ -136,7 +139,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default=os.environ.get("ONUS4_MEMORY",
                                                    "onus4_memory.sqlite"))
-    ap.add_argument("--sport", choices=["mlb", "wnba"], default=None,
+    ap.add_argument("--sport", choices=["mlb", "wnba", "epl"], default=None,
                     help="one sport; default prints both")
     args = ap.parse_args()
 
@@ -151,7 +154,7 @@ def main() -> int:
         print(f"attribution readiness — reading {args.db}")
         print("verdict needs 60+ fired calls AND a stable sign on both halves; "
               "this shows where each factor stands now.")
-        for sport in ([args.sport] if args.sport else ["mlb", "wnba"]):
+        for sport in ([args.sport] if args.sport else ["mlb", "wnba", "epl"]):
             try:
                 _print_sport(mem, sport)
             except Exception as exc:  # noqa: BLE001 — one sport never blocks
