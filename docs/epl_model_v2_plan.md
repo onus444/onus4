@@ -1,7 +1,17 @@
 # EPL model v2 — turning the neutral placeholders into real reads
 
-*Phase plan (M1–M6). Status: PROPOSED — nothing built. Target: M1–M3 before
-matchday 1 (2026-08-21); M4–M5 as the season supplies data.*
+*Phase plan (M1–M6). Status: **M1, M2, M3 BUILT and green**; M4–M5 pending as
+the season supplies data. Target was M1–M3 before matchday 1 (2026-08-21) —
+met.*
+
+| Phase | Status | What landed |
+|---|---|---|
+| M1 | **built** | `niches/soccer/team_env.py` — pure accumulator + table |
+| M2 | **built** | `team_env_store.py` (I/O), ctx wiring, keeper workload + save rate |
+| M3 | **built** | `niches/soccer/roles.py` — penalty / set-piece flags from FPL |
+| M4 | pending | per-player shot history (needs the season to supply matches) |
+| M5 | pending | new prop slots (after the first weekly autopsy) |
+| M6 | **built** | suite green (1702), probe extended, doc status |
 
 ## The problem, stated honestly
 
@@ -53,7 +63,7 @@ every new data layer by the data audit** the day it ships.
 
 ---
 
-## M1 — `niches/soccer/team_env.py` (pure): the per-stat opponent table
+## M1 — `niches/soccer/team_env.py` (pure): the per-stat opponent table  ✅ BUILT
 
 **One job:** turn played-match box lines into per-club, per-stat environment
 factors. The WNBA lesson, applied: never one blended "defence" number.
@@ -77,21 +87,38 @@ Optionally seed with last season's finishing table position as a *very* weak
 prior; I lean against it (a promoted side's prior is misleading) and would
 rather report "cold" via the data audit.
 
-## M2 — wiring the table + the keeper's real workload
+## M2 — wiring the table + the keeper's real workload  ✅ BUILT
 
 **One job each, kept separate:**
 
-- **`niche._build_ctx`** fetches recent finished matches (the slate window
-  already reaches them) and populates `ctx["opponent_env"]`. Pure I/O.
-- **`squad.py`** stops hardcoding `_DEFAULT_OPP_SOT = 4.5` and reads the
-  opponent's **generated** SOT from the table; it also computes each keeper's
-  own `save_rate` as `saves ÷ (saves + goals_conceded)` from FPL, with the
-  existing ≥10-shot floor before it's trusted.
+- **`niches/soccer/team_env_store.py`** (new) folds every newly-finished match
+  into the durable store and persists it under `epl_team_env`. Pure I/O, and
+  free: the box is the same payload settlement already reads, and
+  `record_match` is idempotent by match id so a match is fetched once ever.
+  The scan's look-back widened from 2 days to 3 so a restart can't silently
+  lose a matchday.
+- **`niche._build_ctx`** reads that store and populates `ctx["opponent_env"]`.
+  Refreshing the store deliberately happens OUTSIDE the ctx build — a day
+  with no fixtures still has yesterday's finals to learn from.
+- **`thesis.py`** delegates the attacker's factor to
+  `team_env.allowed_factor` (one definition of the lookup and the clamp), and
+  fills the keeper's `opp_sot_per90` from `generated_per_match` — an
+  explicitly supplied value still wins, so the seam stays open.
+- **`squad.py`** no longer hardcodes `_DEFAULT_OPP_SOT = 4.5` (how many shots
+  a keeper faces is a fact about the OPPONENT, not about him), and computes
+  each keeper's own `save_rate` as `saves ÷ (saves + goals_conceded)` from
+  FPL, with the existing ≥10-shot floor before it's trusted. `goals_conceded`
+  was added to the FPL normalizer.
 
 Result: the saves prop finally prices off *this* opponent's shot volume ×
 *this* keeper's stopped share — the model you originally described, complete.
 
-## M3 — `niches/soccer/roles.py` (pure): penalties and set pieces
+**One bug found and fixed while testing M1:** a stat ESPN simply doesn't
+report was being recorded as a genuine zero, which reads as "this club allows
+nothing." The accumulator now tracks a PER-STAT match count and only records
+a stat when both sides reported it, so a missing column stays a gap.
+
+## M3 — `niches/soccer/roles.py` (pure): penalties and set pieces  ✅ BUILT
 
 **One job:** read FPL's published set-piece orders into the role flags the
 prop specs already consume.

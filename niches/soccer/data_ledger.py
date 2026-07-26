@@ -24,6 +24,7 @@ def layers_present(ctx: dict, b: dict, appearances, line_source) -> list[str]:
     - ``consensus_line`` a market consensus line priced this prop
     - ``odds_board_3way`` the 3-way board matched (win/draw/win → game script)
     - ``xi_confirmed``   the starting XI was confirmed before we priced it
+    - ``roles``          the club's published set-piece orders were readable
     - ``opponent_env``   the per-stat opponent environment table was warm
     - ``congestion``     the fixture calendar (midweek/rotation risk) was warm
     """
@@ -45,6 +46,8 @@ def layers_present(ctx: dict, b: dict, appearances, line_source) -> list[str]:
         layers.append("odds_board_3way")
     if (b or {}).get("xi_confirmed"):
         layers.append("xi_confirmed")
+    if (b or {}).get("has_roles"):
+        layers.append("roles")
     if ctx.get("opponent_env"):
         layers.append("opponent_env")
     if ctx.get("fixture_calendar"):

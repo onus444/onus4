@@ -217,6 +217,7 @@ def probe_fpl() -> None:
             missing = [f for f in need if f not in els[0]]
             print(f"  element fields required by the model: "
                   f"{'ALL PRESENT' if not missing else 'MISSING ' + str(missing)}")
+            _probe_v2_fields(els)
             star = max(els, key=lambda e: float(e.get("expected_goal_involvements")
                                                 or 0))
             print(f"  top xGI last season: {star.get('web_name')} "
@@ -234,6 +235,37 @@ def probe_fpl() -> None:
               f"{(fixtures[0] or {}).get('kickoff_time') if fixtures else '?'}")
     except Exception as exc:  # noqa: BLE001
         print(f"  FPL probe FAILED: {exc}")
+
+
+def _probe_v2_fields(els: list) -> None:
+    """The model-v2 inputs: the published set-piece orders (M3) and the
+    keeper's save-rate denominator (M2). Both are plain bootstrap fields — if
+    FPL ever drops them the modules degrade to 'no role known' / the
+    league-typical rate, so this line is how we find out."""
+    roles = ("penalties_order", "direct_freekicks_order",
+             "corners_and_indirect_freekicks_order")
+    absent = [f for f in roles if f not in (els[0] or {})]
+    takers = [e for e in els if e.get("penalties_order") == 1]
+    print(f"  set-piece order fields (M3): "
+          f"{'ALL PRESENT' if not absent else 'MISSING ' + str(absent)} · "
+          f"{len(takers)} first-choice penalty takers named")
+    if takers:
+        names = ", ".join(str(t.get("web_name")) for t in takers[:5])
+        print(f"    e.g. {names}")
+    keepers = [e for e in els
+               if e.get("saves") is not None
+               and e.get("goals_conceded") is not None
+               and (e.get("saves") or 0) + (e.get("goals_conceded") or 0) >= 10]
+    print(f"  keeper save-rate inputs (M2): saves+goals_conceded "
+          f"{'PRESENT' if 'goals_conceded' in (els[0] or {}) else 'MISSING'} · "
+          f"{len(keepers)} keepers past the 10-shot floor")
+    if keepers:
+        best = max(keepers, key=lambda e: (e.get("saves") or 0)
+                   / max(1, (e.get("saves") or 0) + (e.get("goals_conceded") or 0)))
+        faced = (best.get("saves") or 0) + (best.get("goals_conceded") or 0)
+        print(f"    best stopped share: {best.get('web_name')} "
+              f"{(best.get('saves') or 0)}/{faced} = "
+              f"{(best.get('saves') or 0) / faced:.3f}")
 
 
 # ----------------------------------------------------------- The Odds API

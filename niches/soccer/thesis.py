@@ -26,6 +26,7 @@ from niches.soccer.game_script import (attack_factor, implied_probs,
 from niches.soccer.labels import SoccerLabels
 from niches.soccer.minutes import expected_minutes, minutes_share
 from niches.soccer.prop_specs import SPECS, PropInputs
+from niches.soccer.team_env import allowed_factor, generated_per_match
 from props_core.hit_rate import hit_rate_vs_line
 from props_core.lines import prop_line_label
 
@@ -163,7 +164,7 @@ def _player_angles(labels, ctx, game, p, board) -> list:
             (spec.set_piece_boost if p.get("is_set_piece_taker") else 1.0),
             is_penalty_taker=bool(p.get("is_penalty_taker")),
             is_set_piece_taker=bool(p.get("is_set_piece_taker")),
-            opp_sot_per90=p.get("opp_sot_per90"),
+            opp_sot_per90=_keeper_workload(p, opp_env),
             save_rate=p.get("save_rate"),
             team_defensive_env=p.get("team_defensive_env"),
             team_context=p.get("team_context") or {})
@@ -226,6 +227,7 @@ def _price(labels, ctx, game, p, spec, inp, board, minutes, availability,
             "prior_season": p.get("prior_totals"),
             "box_sample": p.get("recent_values"),
             "board_matched": board.get("matched"),
+            "has_roles": p.get("has_role_data"),
             "xi_confirmed": p.get("xi_confirmed")},
             p.get("appearances"), line_source),
         "prop_target": (f"{noun} {'1+' if mode == 'at_least' else f'O/U {line}'}"
@@ -260,15 +262,24 @@ def _resolve_line(consensus: dict, player, market_type, lam, mode):
 
 
 def _opp_factor(opp_env: dict, opponent, stat: str) -> float:
-    """The per-stat opponent environment (SOT props off SOT allowed, saves
-    off SOT generated) — 1.0 when the table is cold."""
-    entry = (opp_env or {}).get(str(opponent or "").lower()) or {}
-    f = entry.get(stat)
-    try:
-        f = float(f)
-    except (TypeError, ValueError):
-        return 1.0
-    return max(0.75, min(1.30, f)) if f > 0 else 1.0
+    """The per-stat opponent environment an ATTACKER reads: what the side he
+    faces ALLOWS of this stat. 1.0 when the table is cold — the lookup and the
+    clamping both belong to ``team_env``, so there is one definition."""
+    return allowed_factor(opp_env, opponent, stat)
+
+
+def _keeper_workload(p: dict, opp_env: dict) -> float | None:
+    """The shots on target a keeper is expected to face: what the OPPONENT
+    GENERATES per match. Before the table existed every keeper was handed the
+    same flat league number; now a side that puts 8 on target and one that
+    manages 2 produce different props. An explicitly supplied value (a future
+    source, or a test) still wins."""
+    if p.get("position") != "GKP":
+        return p.get("opp_sot_per90")
+    supplied = p.get("opp_sot_per90")
+    if supplied is not None:
+        return supplied
+    return generated_per_match(opp_env, p.get("opponent"), "sot")
 
 
 def _confidence(ctx, p, spec, board, minutes) -> float:

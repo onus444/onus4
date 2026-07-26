@@ -131,7 +131,13 @@ class SoccerNiche(Niche):
         data = self._data()
         if data is None:
             return
-        matches = self._todays_slate(data, now)
+        recent = self._recent_games(data, now)
+        # Learn from what already finished BEFORE building today's board — a
+        # day with no fixtures still has yesterday's finals to record, so this
+        # can't live inside the ctx build (which only runs when there's a
+        # slate). Idempotent and bounded; costs nothing when nothing is new.
+        self._learn_team_env(data, recent)
+        matches = self._todays_slate(recent, now)
         board_games: list[dict] = []
         ctx = self._build_ctx(data, matches, now) if matches else {}
         for game in matches:
@@ -153,14 +159,34 @@ class SoccerNiche(Niche):
             board_games.append(entry)
         self._publish_board(board_games, now)
 
-    def _todays_slate(self, data, now: float) -> list[dict]:
+    def _recent_games(self, data, now: float) -> list[dict]:
+        """Today's scoreboard plus the two days behind it, deduped. Today's
+        rows become the board; the finished ones behind it are what the
+        team-env table learns from. Three days rather than one so a restart or
+        a scan gap doesn't silently lose a matchday's boxes."""
+        raw: list[dict] = []
+        from core.slate_window import scoreboard_date
+        for days_back in (0, 1, 2):
+            raw += list(data.slate(scoreboard_date(now - days_back * 86400.0)))
+        return self._dedupe(raw)
+
+    def _todays_slate(self, recent: list, now: float) -> list[dict]:
         """Today's board window — the SHARED slate rule, so the board rolls at
         the Central day boundary exactly like every other sport."""
-        from core.slate_window import scoreboard_date, slate_day, window
-        raw = list(data.slate(scoreboard_date(now)))
-        raw += list(data.slate(scoreboard_date(now - 86400.0)))
-        return window(self._dedupe(raw), today_iso=slate_day(now),
+        from core.slate_window import slate_day, window
+        return window(recent, today_iso=slate_day(now),
                       state_of=self._game_state)
+
+    def _learn_team_env(self, data, recent: list) -> None:
+        """Fold every newly-finished match into the opponent-environment
+        store. Best-effort: a failure here costs the table its warmth for one
+        scan, never the slate."""
+        try:
+            from niches.soccer.team_env_store import refresh
+            refresh(self.memory, self.league.key, data,
+                    [g for g in recent if self._game_state(g) == "final"])
+        except Exception:  # noqa: BLE001
+            log.exception("%s: team-env refresh failed", self.name)
 
     @staticmethod
     def _dedupe(games: list) -> list:
@@ -279,6 +305,16 @@ class SoccerNiche(Niche):
         except Exception:  # noqa: BLE001
             log.exception("%s: squad build failed", self.name)
             ctx["players_by_game"] = {}
+        # The per-stat opponent environment, built from the store the scan
+        # already refreshed. Cold (matchday 1) → empty → every factor 1.0.
+        try:
+            from niches.soccer.team_env import build_team_env
+            from niches.soccer.team_env_store import load as load_team_env
+            ctx["opponent_env"] = build_team_env(load_team_env(self.memory,
+                                                               key))
+        except Exception:  # noqa: BLE001
+            log.exception("%s: team-env build failed", self.name)
+            ctx["opponent_env"] = {}
         # The 3-way board + totals (game script) and the prop consensus.
         try:
             ctx["odds_board_by_game"] = self._odds_board(matches)

@@ -126,6 +126,10 @@ class FPLSource(DataSource):
                 "xa": _num(p.get("expected_assists")),
                 "xgi": _num(p.get("expected_goal_involvements")),
                 "saves": _int(p.get("saves")),
+                # A shot on target is either saved or scored, so saves +
+                # goals_conceded is a keeper's shots-faced denominator — his
+                # own save rate, with no new source and no scraping.
+                "goals_conceded": _int(p.get("goals_conceded")),
                 "clean_sheets": _int(p.get("clean_sheets")),
                 # Availability: the flag, the human note, and the club's
                 # stated chance — soccer's injury report.
@@ -133,6 +137,13 @@ class FPLSource(DataSource):
                                             "active"),
                 "news": p.get("news") or None,
                 "chance_next": _int(p.get("chance_of_playing_next_round")),
+                # The club's PUBLISHED set-piece orders (None = no duty) —
+                # the exact role read niches.soccer.roles turns into flags.
+                "penalties_order": _int(p.get("penalties_order")),
+                "direct_freekicks_order":
+                    _int(p.get("direct_freekicks_order")),
+                "corners_and_indirect_freekicks_order":
+                    _int(p.get("corners_and_indirect_freekicks_order")),
             })
         return out
 

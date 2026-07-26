@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 
 from niches.soccer.minutes import is_congested
+from niches.soccer.roles import has_role_data, role_facts
 
 log = logging.getLogger(__name__)
 
@@ -29,7 +30,7 @@ _TOTALS = {"goal": "xg", "assists": "xa", "saves": "saves"}
 
 
 def build_squads(fpl_source, data, matches: list, now: float) -> dict:
-    """``{players_by_game, fixture_calendar, opponent_env}`` for one scan.
+    """``{players_by_game, fixture_calendar}`` for one scan.
 
     ``players_by_game`` maps ESPN match id → the player dicts the thesis
     reads. Empty when FPL is cold — the niche then publishes nothing for the
@@ -45,6 +46,9 @@ def build_squads(fpl_source, data, matches: list, now: float) -> dict:
 
     fixtures = _fpl(fpl_source, {"kind": "fixtures"})
     calendar = _calendar(fixtures)
+    # Did this payload actually carry the published set-piece orders? The
+    # data audit grades the layer honestly rather than assuming it's there.
+    roles_available = has_role_data(players)
     by_team: dict = {}
     for p in players:
         by_team.setdefault(p.get("team_id"), []).append(p)
@@ -63,7 +67,8 @@ def build_squads(fpl_source, data, matches: list, now: float) -> dict:
             congested = is_congested(m.get("game_datetime"),
                                      calendar.get(team_id, []))
             for p in by_team.get(team_id, []):
-                entry = _player_entry(p, is_home, opponent, congested)
+                entry = _player_entry(p, is_home, opponent, congested,
+                                      roles_available)
                 if entry is not None:
                     squad.append(entry)
         if squad:
@@ -71,7 +76,8 @@ def build_squads(fpl_source, data, matches: list, now: float) -> dict:
     return {"players_by_game": out, "fixture_calendar": calendar}
 
 
-def _player_entry(p: dict, is_home: bool, opponent, congested: bool):
+def _player_entry(p: dict, is_home: bool, opponent, congested: bool,
+                  roles_available: bool = False):
     """One player's thesis input, or None when he can't be priced at all."""
     if str(p.get("availability") or "active") == "out":
         return None                     # ruled out — no prop, full stop
@@ -81,8 +87,11 @@ def _player_entry(p: dict, is_home: bool, opponent, congested: bool):
     # Shots aren't in FPL's payload; xG is the closest honest proxy for shot
     # VOLUME only in aggregate, so shots/SOT rely on the positional baseline
     # until per-match history accumulates. Stated, not hidden.
+    roles = role_facts(p)
     return {
         "player": p.get("player"), "player_id": p.get("player_id"),
+        # Set-piece duty, read from FPL's published orders (never guessed).
+        **roles,
         "fpl_record": {"id": p.get("player_id")},
         "team": p.get("team_id"), "position": p.get("position"),
         "is_home": is_home, "opponent": opponent,
@@ -95,16 +104,33 @@ def _player_entry(p: dict, is_home: bool, opponent, congested: bool):
         "prior_minutes": minutes or None,
         "current_totals": {}, "current_minutes": None,
         "congested": congested,
+        "has_role_data": roles_available,
         "recent_values": {},
-        "save_rate": None,
-        "opp_sot_per90": _DEFAULT_OPP_SOT if p.get("position") == "GKP"
-        else None,
+        "save_rate": _save_rate(p),
+        # How many shots on target he'll face is a fact about the OPPONENT,
+        # not about him — the thesis reads it from the team-env table.
+        "opp_sot_per90": None,
     }
 
 
-# A league-typical shots-on-target-against rate, used until the per-team
-# opponent environment is warm. Stated here rather than buried in the model.
-_DEFAULT_OPP_SOT = 4.5
+def _save_rate(p: dict):
+    """A keeper's own stopped share, from his season record. A shot on target
+    is either saved or conceded, so ``saves + goals_conceded`` is the shots-
+    faced denominator. None for outfielders and for a sample too thin to
+    trust — the model then falls back to the league-typical rate rather than
+    to a fluke."""
+    if str(p.get("position") or "") != "GKP":
+        return None
+    saves, conceded = p.get("saves"), p.get("goals_conceded")
+    if saves is None or conceded is None:
+        return None
+    from niches.soccer.models import save_rate
+    try:
+        return save_rate(saves, float(saves) + float(conceded))
+    except (TypeError, ValueError):
+        return None
+
+
 # FPL reports season minutes; ~90 per appearance is the honest divisor for a
 # starter-heavy sample and understates cameos (which the start rate corrects).
 _MINUTES_PER_APP = 90.0
