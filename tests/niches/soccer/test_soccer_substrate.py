@@ -103,6 +103,77 @@ def test_adapter_parses_the_soccer_rosters_shape_by_stat_NAME():
     assert lines["Keeper"]["saves"] == 4
 
 
+class _RealSrc:
+    """The EXACT payload shape the E0 probe captured from a played match
+    (2026-05-24): 14 self-describing stats per player, and notably NO minutes
+    field anywhere in ESPN's soccer feed."""
+
+    _FIELDS = (("appearances", "APP", "Appearances"),
+               ("foulsCommitted", "FC", "Fouls Committed"),
+               ("foulsAgainst", "FA", "Fouls Against"),
+               ("ownGoals", "OG", "Own Goals"),
+               ("redCards", "RC", "Red Cards"),
+               ("substituteAppearances", "SUB", "Substitute Appearances"),
+               ("yellowCards", "YC", "Yellow Cards"),
+               ("goalsConceded", "GA", "Goals Against"),
+               ("saves", "SV", "Saves"),
+               ("shotsFaced", "SHF", "Shots Faced"),
+               ("goalAssists", "A", "Assists"),
+               ("shotsOnTarget", "SOG", "Shots On Goal"),
+               ("totalGoals", "G", "Total Goals"),
+               ("totalShots", "SHOT", "Shots"))
+
+    def _entry(self, pid, name, starter, values):
+        return {"athlete": {"id": pid, "displayName": name},
+                "starter": starter,
+                "stats": [{"name": n, "abbreviation": a, "displayName": d,
+                           "displayValue": str(values.get(a, 0))}
+                          for n, a, d in self._FIELDS]}
+
+    def get(self, q):
+        if q.get("kind") != "summary":
+            return []
+        return {"rosters": [{"team": {"id": "371"}, "roster": [
+            # A keeper, exactly as probed: APP=1, SV=3, everything else 0.
+            self._entry("281564", "Mads Hermansen", True,
+                        {"APP": 1, "SV": 3}),
+            # A striker who featured and produced.
+            self._entry("355", "Erling Haaland", True,
+                        {"APP": 1, "SHOT": 5, "SOG": 3, "G": 2, "A": 1}),
+            # An UNUSED substitute: no appearance at all.
+            self._entry("999", "Bench Warmer", False, {}),
+        ]}]}
+
+
+def test_the_probed_field_names_settle_every_modeled_prop():
+    """The confirmed ESPN soccer contract: totalShots/SHOT, shotsOnTarget/SOG,
+    totalGoals/G, goalAssists/A, saves/SV — all matched by name."""
+    L = SoccerLabels(EPL)
+    lines = {ln["player"]: ln
+             for ln in SoccerData(_RealSrc(), EPL).box_player_lines("740971")}
+
+    h = lines["Erling Haaland"]
+    assert h["sh"] == 5 and h["sot"] == 3 and h["goals"] == 2
+    assert h["ast"] == 1 and h["played"] is True
+    # Straight through the labels layer to a settled value, per prop.
+    assert L.actual_value("epl_player_shots_on_target", h) == 3.0
+    assert L.actual_value("epl_player_shots", h) == 5.0
+    assert L.actual_value("epl_player_goal", h) == 2.0
+    assert L.actual_value("epl_player_assists", h) == 1.0
+
+    k = lines["Mads Hermansen"]
+    assert L.actual_value("epl_player_saves", k) == 3.0
+    # A meaningful ZERO settles as 0.0, never as "missing" (the falsiness bug).
+    assert L.actual_value("epl_player_goal", k) == 0.0
+    assert k["played"] is True                    # APP=1, despite no minutes
+
+    # ESPN's soccer feed carries NO minutes — so the played flag rides on
+    # appearances, and an unused sub is correctly NOT played (settlement
+    # voids his props rather than scoring a fabricated zero).
+    assert h.get("min") is None
+    assert lines["Bench Warmer"]["played"] is False
+
+
 class _Src:
     """ESPN stand-in serving one match summary in the parallel-array shape."""
 

@@ -16,6 +16,41 @@ Run: `python scripts/probe_epl_data.py --date 20260815 --odds` on Railway.
 | **Player props** | ⏳ **All five keys returned "not offered"** — read 27 days pre-kickoff. Books post player props ~match week, so this is preseason, **not** evidence of no coverage. **The menu freeze is deferred to a re-run on match week (~Aug 19–21).** |
 | **ESPN box shape** | ⏳ Unverified — 0 events on the probed date. The probe now **auto-walks back to the most recent PLAYED match** (last season's data is still served) and prints the actual per-player stat vector, so this can be closed today rather than in 27 days. |
 
+### E0 addendum — the ESPN settlement contract, CONFIRMED
+
+A later probe run (range walk-back → 2026-05-24, a real played match) closed
+the last unknown. ESPN's **soccer** summaries carry per-player stats under
+**`rosters[].roster[]`** as *self-describing* dicts (`name` / `abbreviation` /
+`displayName`), **not** under `boxscore.players` with parallel arrays like
+basketball and baseball — `boxscore.players` is empty for soccer. Stats are
+therefore matched by NAME, with no column-index guessing at all.
+
+The 14 confirmed fields, and their mapping:
+
+| ESPN `name` / `abbr` / `displayName` | ours | use |
+|---|---|---|
+| `totalShots` / SHOT / Shots | `sh` | shots prop |
+| `shotsOnTarget` / SOG / Shots On Goal | `sot` | **the flagship SOT prop** |
+| `totalGoals` / G / Total Goals | `goals` | anytime goalscorer |
+| `goalAssists` / A / Assists | `ast` | assists prop |
+| `saves` / SV / Saves | `saves` | keeper saves prop |
+| `shotsFaced` / SHF / Shots Faced | `shots_faced` | the save-rate denominator |
+| `appearances` / APP | `app` | **the played flag** |
+| `substituteAppearances` / SUB | `sub_app` | featured off the bench |
+| `goalsConceded` / GA, `yellowCards` / YC, `redCards` / RC, `foulsCommitted` / FC, `foulsAgainst` / FA, `ownGoals` / OG | stamped | future card prop + data audit |
+
+**Two findings that changed the build:**
+1. **ESPN's soccer feed has NO minutes field.** So (a) the "did he feature?"
+   flag rides on `appearances`, not minutes, and (b) the minutes-accountability
+   loop (projected vs actual) must read **FPL's** per-gameweek `minutes` —
+   already carried by the E1 source. An unused substitute reads as
+   not-played, so settlement voids his props instead of scoring a fake zero.
+2. **`shotsFaced` is unreliable** — the probed keeper shows `SV: 3` with
+   `SHF: 0`. The save-rate read already requires ≥10 shots faced before it
+   trusts a computed rate and otherwise falls back to the league-typical
+   stopped share, so this degrades safely; treat SHF as a bonus, never a
+   dependency.
+
 **Consequences adopted into the plan:**
 1. **The prop menu is modeled-but-unfrozen.** `labels.STATS` carries the researched five; the existing publish-time offered-market gate is what actually decides a publish — the same guard every sport already runs. Re-probe on match week and prune anything genuinely absent.
 2. **Priors are unblocked.** FPL prior-season per-90s exist today, so E2's cold start is buildable now, not blocked on the season.

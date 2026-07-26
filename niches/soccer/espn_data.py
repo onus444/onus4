@@ -21,17 +21,35 @@ from niches.soccer.league import LeagueSpec
 
 log = logging.getLogger(__name__)
 
-# Our box vocabulary → the label/key spellings ESPN has been seen to use.
-# Compared case-insensitively after stripping; first match wins.
+# Our box vocabulary → the spellings ESPN uses. CONFIRMED by the E0 probe
+# against a real played match (2026-05-24): each soccer stat arrives as a
+# self-describing dict carrying a `name` (totalShots), an `abbreviation`
+# (SHOT) and a `displayName` (Shots), so all three spellings are listed and
+# any one of them matches. Compared case-insensitively after stripping
+# non-alphanumerics; first match wins.
 _ALIASES = {
-    "sh": ("shots", "totalshots", "shotstotal", "sh", "totshots"),
-    "sot": ("shotsontarget", "shotsontgt", "sot", "ontarget",
-            "shotsongoal", "sog"),
-    "goals": ("goals", "g", "totalgoals", "goalsscored"),
-    "ast": ("assists", "a", "goalassists", "ast"),
+    "sh": ("totalshots", "shots", "shot", "sh", "shotstotal", "totshots"),
+    "sot": ("shotsontarget", "shotsongoal", "sog", "sot", "ontarget",
+            "shotsontgt"),
+    "goals": ("totalgoals", "goals", "g", "goalsscored"),
+    "ast": ("goalassists", "assists", "a", "ast"),
     "saves": ("saves", "sv", "totalsaves", "goalkeepersaves"),
-    "min": ("minutes", "min", "minutesplayed", "mins"),
+    # A keeper's shots faced — the denominator of his own save rate, and the
+    # opponent's shot-on-target volume. Confirmed present as shotsFaced/SHF.
+    "shots_faced": ("shotsfaced", "shf"),
+    "goals_against": ("goalsconceded", "goalsagainst", "ga"),
+    # Appearances (APP=1) is how soccer says "this player featured" — ESPN's
+    # soccer stats carry NO minutes field, so this is the played flag.
+    "app": ("appearances", "app"),
+    "sub_app": ("substituteappearances", "sub"),
+    # Cards — not modeled today, but stamped so a future card prop (and the
+    # data audit) has the history the day it's wanted.
+    "yellow": ("yellowcards", "yc"),
+    "red": ("redcards", "rc"),
     "fouls": ("foulscommitted", "fouls", "fc"),
+    # NB: ESPN's soccer feed has NO minutes. Expected-vs-actual minutes (the
+    # accountability loop) therefore reads FPL's per-gameweek `minutes`.
+    "min": ("minutes", "min", "minutesplayed", "mins"),
     "passes": ("totalpasses", "passes", "passesattempted"),
     "tackles": ("totaltackles", "tackles", "tkl"),
 }
@@ -154,10 +172,25 @@ def _lines_from_rosters(rosters) -> list[dict]:
                 if stat and stat not in line:
                     line[stat] = _cell(s.get("value") if s.get("value")
                                        is not None else s.get("displayValue"))
-            line["played"] = bool((line.get("min") or 0) > 0
-                                  or line.get("starter"))
+            line["played"] = _played(line)
             out.append(line)
     return out
+
+
+def _played(line: dict) -> bool:
+    """Whether this player actually featured. ESPN's soccer stats carry no
+    minutes, so the signal is APPEARANCES (1 = featured), falling back to a
+    substitute appearance, the starter flag, or recorded minutes if a feed
+    ever supplies them. An unused substitute is False — settlement then voids
+    his props instead of scoring a fabricated zero."""
+    for key in ("app", "sub_app"):
+        v = line.get(key)
+        if v is not None:
+            if v > 0:
+                return True
+    if (line.get("min") or 0) > 0:
+        return True
+    return bool(line.get("starter"))
 
 
 def _lines_from_boxscore(teams) -> list[dict]:
