@@ -191,3 +191,24 @@ def test_platform_stats_counts_epl_automatically():
         assert s["player_performances"] == 1 and s["games_analyzed"] == 1
     finally:
         mem.close()
+
+
+def test_the_feed_route_serves_epl_with_no_route_change(tmp_path):
+    """?sport=epl works because the route was built sport-agnostic — the
+    third sport needed no server edit at all."""
+    import pytest
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from output_feed import create_app
+    from output_feed.publisher import publish_feed_snapshot
+
+    path = str(tmp_path / "mem.sqlite")
+    mem = MarketMemory(path)
+    publish_feed_snapshot(mem, board={"as_of": 1.0, "games": []}, sport="epl")
+    mem.close()
+
+    client = TestClient(create_app(path))
+    body = client.get("/feed?sport=epl").json()
+    assert body["sport"] == "epl" and "disclaimer" in body
+    # MLB's frozen v1 document is untouched by the new sport.
+    assert client.get("/feed").json()["sport"] == "mlb"

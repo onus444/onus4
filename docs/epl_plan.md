@@ -1,8 +1,8 @@
 # EPL — the third sport: Premier League player props
 
-*Phase plan (E0–E6). Status: PROPOSED — research + planning only, nothing
-built. Season kickoff ≈ 30 days out; the plan targets live-but-quiet by
-kickoff, learning from matchday 1.*
+*Phase plan (E0–E6). Status: **BUILT** (E0–E5 complete; E6 is matchday
+itself). The sport is registered, scanning, and silent until kickoff
+2026-08-21. Readiness report + the site prompt: `docs/epl_readiness.md`.*
 
 ## E0 RESULTS — the live probe, 2026-07-25 (27 days to kickoff)
 
