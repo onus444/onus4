@@ -87,10 +87,21 @@ class SoccerData:
         return [r for r in rows if r.get("record_type") == "game"]
 
     def game_status(self, game_id) -> str:
-        for g in self.slate():
-            if str(g.get("game_id")) == str(game_id):
-                return str(g.get("status") or "")
-        return ""
+        """One match's ESPN status, read from its OWN summary (keyed by event
+        id). Deliberately not from a dated scoreboard: an evening kickoff
+        finishes after the Central date rolls, so a settlement that looked up
+        'today's board' would never see it end. The summary is the same
+        payload the box comes from, so this costs no extra fetch."""
+        summary = self._summary(game_id)
+        header = summary.get("header") or {}
+        for comp in header.get("competitions") or []:
+            name = (((comp.get("status") or {}).get("type") or {})
+                    .get("name"))
+            if name:
+                return str(name)
+        # Fallback: some payloads carry the status at the top level.
+        name = (((summary.get("status") or {}).get("type") or {}).get("name"))
+        return str(name or "")
 
     # --------------------------------------------------------------- the box
     def box_player_lines(self, game_id) -> list[dict]:

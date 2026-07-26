@@ -1610,3 +1610,86 @@ def _led_006_bullet_reasoning(conn: sqlite3.Connection) -> None:
     for col in ("summary", "key_points_json", "quant_flags_json"):
         if col not in adj_cols:
             conn.execute(f"ALTER TABLE ai_adjustments ADD COLUMN {col} TEXT")
+
+@MEMORY.register(48, "epl_thesis_tables")
+def _mem_048_epl_thesis_tables(conn: sqlite3.Connection) -> None:
+    """The Premier League's OWN graded ledger + gate-rejection + identity
+    tables — the third sport's isolated track record, served by the same
+    sport-parameterized repos.
+
+    Per-sport tables (never a sport column on a shared ledger) so each sport's
+    settled history — the fuel for calibration, baselines, ROI/CLV learning,
+    the proven-negative side blacklist, and market-shrink trust — is isolated
+    by construction: a cold-start EPL can never dilute MLB's or the WNBA's.
+    Columns mirror the existing pair exactly (including the epoch-2 surfaces
+    added by 46/47) so every shared read works unchanged; ``opposing_pitcher``
+    rides along unused rather than forking the repo's column list."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS epl_thesis_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            game_pk INTEGER,
+            player TEXT NOT NULL,
+            player_id INTEGER,
+            market_type TEXT NOT NULL,
+            line REAL,
+            threshold_mode TEXT,
+            side TEXT NOT NULL,
+            model_prob REAL,
+            baseline REAL,
+            conviction REAL,
+            date_ct TEXT,
+            created_at TEXT,
+            outcome INTEGER,
+            actual_value REAL,
+            settled_at TEXT,
+            evidence_json TEXT,
+            edge REAL,
+            confidence REAL,
+            opposing_pitcher TEXT,
+            kalshi_market_id TEXT,
+            features_json TEXT,
+            market_prob REAL,
+            edge_vs_market REAL,
+            bet_recommended INTEGER,
+            expected_value REAL,
+            expected_stat TEXT,
+            closing_market_prob REAL,
+            clv REAL,
+            model_epoch INTEGER,
+            grade TEXT,
+            pickem_tier TEXT,
+            UNIQUE (game_pk, player, market_type)
+        );
+        CREATE INDEX IF NOT EXISTS idx_epl_thesis_pending
+            ON epl_thesis_ledger (outcome, game_pk);
+        CREATE INDEX IF NOT EXISTS idx_epl_thesis_type
+            ON epl_thesis_ledger (market_type, side, outcome);
+        CREATE TABLE IF NOT EXISTS epl_angle_rejections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            game_pk INTEGER,
+            player TEXT,
+            player_id INTEGER,
+            market_type TEXT,
+            side TEXT,
+            reason TEXT NOT NULL,
+            date_ct TEXT,
+            created_at TEXT,
+            UNIQUE (game_pk, player, market_type, reason)
+        );
+        CREATE INDEX IF NOT EXISTS idx_epl_angle_rejections_date
+            ON epl_angle_rejections (date_ct, reason);
+        CREATE TABLE IF NOT EXISTS epl_players (
+            player_id INTEGER PRIMARY KEY,
+            name_key TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            team_id INTEGER,
+            position TEXT,
+            status TEXT,
+            fpl_id INTEGER,
+            updated_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_epl_players_name
+            ON epl_players (name_key);
+        CREATE INDEX IF NOT EXISTS idx_epl_players_fpl
+            ON epl_players (fpl_id);
+    """)

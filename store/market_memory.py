@@ -90,6 +90,12 @@ class MarketMemory:
         from store.repos.basketball_players import BasketballPlayerRepo
         self.wnba_players = BasketballPlayerRepo(self._db,
                                                  table="wnba_players")
+        # The Premier League's graded ledger + identity — same repos, its own
+        # isolated tables (the third sport, resolved by the same convention).
+        self.epl_thesis = MLBThesisRepo(
+            self._db, table="epl_thesis_ledger",
+            rejections_table="epl_angle_rejections")
+        self.epl_players = BasketballPlayerRepo(self._db, table="epl_players")
         self.output_feed = OutputFeedRepo(self._db)
         self.api_credits = ApiCreditRepo(self._db)
         self.titled_tuesday = TitledTuesdayRepo(self._db)

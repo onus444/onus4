@@ -1,0 +1,163 @@
+"""Squad assembly — who is available for each match, with their rates.
+
+Single responsibility: join the FPL player universe (rates, availability,
+history) to this slate's matches, producing the per-match player list the
+thesis prices. This is the sport's identity + availability spine:
+
+* FPL is the anchor (its own player/team ids, official availability with the
+  club's stated chance of playing, and the per-90 raw material).
+* The fixture calendar supplies the congestion flag — the rotation-risk input
+  that separates a 90-minute starter from a rested one.
+* ESPN's slate supplies the match ids everything else is keyed by.
+
+One pass per scan, so a 10-match matchday costs one FPL read. Every part is
+best-effort: a cold source yields fewer players, never a crash and never a
+fabricated squad.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from niches.soccer.minutes import is_congested
+
+log = logging.getLogger(__name__)
+
+# The FPL stat keys → our per-90 stat vocabulary. xG/xA are the honest inputs
+# for goals/assists (they measure chance quality, not finishing luck).
+_TOTALS = {"goal": "xg", "assists": "xa", "saves": "saves"}
+
+
+def build_squads(fpl_source, data, matches: list, now: float) -> dict:
+    """``{players_by_game, fixture_calendar, opponent_env}`` for one scan.
+
+    ``players_by_game`` maps ESPN match id → the player dicts the thesis
+    reads. Empty when FPL is cold — the niche then publishes nothing for the
+    slate, which is the honest outcome (no squad data, no props)."""
+    if fpl_source is None or not matches:
+        return {"players_by_game": {}, "fixture_calendar": {}}
+    rows = _fpl(fpl_source, {"kind": "bootstrap"})
+    players = [r for r in rows if r.get("record_type") == "player"]
+    teams = {r.get("team_id"): r for r in rows
+             if r.get("record_type") == "team"}
+    if not players:
+        return {"players_by_game": {}, "fixture_calendar": {}}
+
+    fixtures = _fpl(fpl_source, {"kind": "fixtures"})
+    calendar = _calendar(fixtures)
+    by_team: dict = {}
+    for p in players:
+        by_team.setdefault(p.get("team_id"), []).append(p)
+
+    out: dict = {}
+    for m in matches:
+        home_id = _team_id_for(m.get("home_team"), teams)
+        away_id = _team_id_for(m.get("away_team"), teams)
+        squad = []
+        for team_id, is_home, opponent in ((home_id, True,
+                                            m.get("away_team")),
+                                           (away_id, False,
+                                            m.get("home_team"))):
+            if team_id is None:
+                continue
+            congested = is_congested(m.get("game_datetime"),
+                                     calendar.get(team_id, []))
+            for p in by_team.get(team_id, []):
+                entry = _player_entry(p, is_home, opponent, congested)
+                if entry is not None:
+                    squad.append(entry)
+        if squad:
+            out[str(m.get("game_id"))] = squad
+    return {"players_by_game": out, "fixture_calendar": calendar}
+
+
+def _player_entry(p: dict, is_home: bool, opponent, congested: bool):
+    """One player's thesis input, or None when he can't be priced at all."""
+    if str(p.get("availability") or "active") == "out":
+        return None                     # ruled out — no prop, full stop
+    minutes = float(p.get("minutes") or 0)
+    apps = _appearances(minutes)
+    prior_totals = {stat: p.get(key) for stat, key in _TOTALS.items()}
+    # Shots aren't in FPL's payload; xG is the closest honest proxy for shot
+    # VOLUME only in aggregate, so shots/SOT rely on the positional baseline
+    # until per-match history accumulates. Stated, not hidden.
+    return {
+        "player": p.get("player"), "player_id": p.get("player_id"),
+        "fpl_record": {"id": p.get("player_id")},
+        "team": p.get("team_id"), "position": p.get("position"),
+        "is_home": is_home, "opponent": opponent,
+        "availability": p.get("availability"),
+        "chance_next": p.get("chance_next"),
+        "avg_minutes": (minutes / apps) if apps else None,
+        "start_rate": _start_rate(p, apps),
+        "appearances": apps,
+        "prior_totals": prior_totals,
+        "prior_minutes": minutes or None,
+        "current_totals": {}, "current_minutes": None,
+        "congested": congested,
+        "recent_values": {},
+        "save_rate": None,
+        "opp_sot_per90": _DEFAULT_OPP_SOT if p.get("position") == "GKP"
+        else None,
+    }
+
+
+# A league-typical shots-on-target-against rate, used until the per-team
+# opponent environment is warm. Stated here rather than buried in the model.
+_DEFAULT_OPP_SOT = 4.5
+# FPL reports season minutes; ~90 per appearance is the honest divisor for a
+# starter-heavy sample and understates cameos (which the start rate corrects).
+_MINUTES_PER_APP = 90.0
+
+
+def _appearances(minutes: float) -> int:
+    return int(round(minutes / _MINUTES_PER_APP)) if minutes else 0
+
+
+def _start_rate(p: dict, apps: int):
+    starts = p.get("starts")
+    if starts is None or not apps:
+        return None
+    try:
+        return max(0.0, min(1.0, float(starts) / float(apps)))
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _calendar(fixtures: list) -> dict:
+    """``{team_id: [kickoff_iso, ...]}`` — the congestion raw material."""
+    cal: dict = {}
+    for f in fixtures or []:
+        if f.get("record_type") != "fixture":
+            continue
+        for key in ("home_team_id", "away_team_id"):
+            tid = f.get(key)
+            if tid is not None and f.get("kickoff_time"):
+                cal.setdefault(tid, []).append(f["kickoff_time"])
+    return cal
+
+
+def _team_id_for(name, teams: dict):
+    """Map an ESPN club name onto an FPL team id by normalized name — the one
+    cross-source join this sport needs."""
+    key = _norm(name)
+    if not key:
+        return None
+    for tid, t in (teams or {}).items():
+        for candidate in (t.get("name"), t.get("short_name")):
+            c = _norm(candidate)
+            if c and (c == key or c in key or key in c):
+                return tid
+    return None
+
+
+def _norm(text) -> str:
+    return "".join(ch for ch in str(text or "").lower() if ch.isalnum())
+
+
+def _fpl(source, query: dict) -> list:
+    try:
+        return source.get(query) or []
+    except Exception:  # noqa: BLE001 — a cold source ≠ a crash
+        log.info("epl: FPL read failed for %s", query.get("kind"))
+        return []

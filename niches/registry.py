@@ -17,12 +17,14 @@ def build_niches(config) -> dict[str, Niche]:
     from niches.chess.niche import ChessNiche
     from niches.cs2.niche import Cs2Niche
     from niches.mlb.niche import MLBNiche
+    from niches.soccer.niche import EPLNiche
 
     available = {
         "chess": ChessNiche,
         "cs2": Cs2Niche,
         "mlb": MLBNiche,
         "wnba": WNBANiche,
+        "epl": EPLNiche,
     }
     enabled = cfg_get(config, "enabled_niches", list(available))
     out: dict[str, Niche] = {}

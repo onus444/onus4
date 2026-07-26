@@ -532,6 +532,24 @@ class GlobalConfig:
         # only after the audit's verdicts hold stable across weekly autopsies.
         self.wnba_data_confidence_enabled = False
         self.mlb_data_confidence_enabled = False
+        # --- Premier League (the third sport) --------------------------------
+        # Quality control: soccer's counting stats are low-count and noisy, so
+        # the publish floor starts STRICTER than basketball's and the per-match
+        # cap lower. Raise the floor / lower the cap for a tighter board.
+        self.epl_publish_min_edge = 0.04
+        self.epl_max_angles_per_game = 20
+        # The hard firm-up cutoff (minutes before kickoff) — the same contract
+        # the site's early-read gate is aligned to. The starting XI drops ~an
+        # hour out, so priced-and-confirmed angles exist before this fires.
+        self.epl_firm_cutoff_minutes = 60
+        self.epl_steam_threshold = 0.03
+        # The two learning dials — OFF until EPL's own verdicts stabilize.
+        self.epl_attribution_feedback_enabled = False
+        self.epl_data_confidence_enabled = False
+        self.epl_autopsy_enabled = True
+        # The weekly self-audit + marketing. Marketing stays OFF until the
+        # board's quality is proven on real settled results (the WNBA lesson).
+        self.epl_marketing_enabled = False
         # Cap on how many distinct games per day we'll spend event-odds credits
         # on. On the paid plan this covers a full slate (max ~15 games); the
         # delivery-window filter below concentrates spend on games about to start.
@@ -778,7 +796,7 @@ class GlobalConfig:
         # one-line config change, never a code change (see niches/registry.py).
         # The WNBA runs alongside MLB — same engine, its own ledgers, feed rows
         # tagged sport='wnba' (the site gates who sees them).
-        self.enabled_niches = ["mlb", "wnba"]
+        self.enabled_niches = ["mlb", "wnba", "epl"]
         # Gate the chess-only data sources (Lichess, Chess.com). With chess out
         # of ``enabled_niches`` they are dead weight; keeping them off avoids
         # needless startup health probes. Flip True (and re-add "chess" above)
@@ -800,7 +818,7 @@ class GlobalConfig:
         import logging
         log = logging.getLogger(__name__)
         result = {}
-        for niche in ["chess", "cs2", "mlb", "wnba"]:
+        for niche in ["chess", "cs2", "mlb", "wnba", "epl"]:
             url = os.environ.get(f"DISCORD_WEBHOOK_{niche.upper()}", "")
             if url:
                 result[niche] = url

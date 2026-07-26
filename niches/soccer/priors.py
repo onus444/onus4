@@ -95,3 +95,31 @@ def _num(v):
         return float(v) if v is not None else None
     except (TypeError, ValueError):
         return None
+
+
+# ------------------------------------------------------- structural priors
+def structural_profiles(league) -> dict:
+    """``{market_type: StructuralProfile}`` for one soccer competition — handed
+    to ``bet_priority.score_bet_types(structural=...)`` so the predictability
+    ranking speaks this sport's types.
+
+    The honest soccer ordering: SAVES are the most structural prop we offer (a
+    keeper plays the full match and his workload is driven by the opponent's
+    shot volume — a big, stable sample), then SHOTS, then shots on target.
+    ASSISTS are the noisiest counting stat in the sport (they require a
+    teammate to finish), and the ANYTIME GOALSCORER is a low-probability tail
+    event like MLB's home run — real, but never mistaken for a lock."""
+    from bet_priority.scoring import StructuralProfile
+    mt = league.market_type
+    return {
+        mt("saves"): StructuralProfile(
+            single_actor=0.85, data_quality=0.80, opportunity_sample=0.85),
+        mt("shots"): StructuralProfile(
+            single_actor=0.80, data_quality=0.80, opportunity_sample=0.70),
+        mt("shots_on_target"): StructuralProfile(
+            single_actor=0.80, data_quality=0.80, opportunity_sample=0.55),
+        mt("goal"): StructuralProfile(
+            single_actor=0.75, data_quality=0.80, opportunity_sample=0.30),
+        mt("assists"): StructuralProfile(
+            single_actor=0.45, data_quality=0.80, opportunity_sample=0.30),
+    }
