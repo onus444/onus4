@@ -117,8 +117,30 @@ def probe_espn(date: str | None) -> str | None:
         # The box: does ESPN carry the stats our props settle on, and under
         # exactly which keys? (This mapping IS the settlement contract.)
         box, _ = _get(f"{_ESPN}/summary", {"event": eid})
+        print(f"\nsummary for {eid}: top-level keys = {sorted(box.keys())}")
+        # SOCCER shape: ESPN serves per-player stats under `rosters` (a list of
+        # {name, abbreviation, displayValue} dicts), NOT the parallel
+        # labels/stats arrays basketball and baseball use under `boxscore`.
+        rosters = box.get("rosters") or []
+        if rosters:
+            print(f"  rosters: {len(rosters)} team block(s) "
+                  "← the soccer per-player shape")
+            for block in rosters[:1]:
+                entries = block.get("roster") or []
+                print(f"   team {(block.get('team') or {}).get('id')}: "
+                      f"{len(entries)} player entries")
+                for ent in entries[:2]:
+                    who = ent.get("athlete") or {}
+                    stats = ent.get("stats") or []
+                    named = {(s.get("abbreviation") or s.get("name")):
+                             s.get("displayValue")
+                             for s in stats if isinstance(s, dict)}
+                    print(f"    · {who.get('displayName')} "
+                          f"(id={who.get('id')}, starter={ent.get('starter')}"
+                          f", subbedOut={ent.get('subbedOutFor') is not None})"
+                          f"\n      stats({len(stats)}): {named}")
         players = (box.get("boxscore") or {}).get("players") or []
-        print(f"\nbox for {eid}: {len(players)} team block(s)")
+        print(f"  boxscore.players: {len(players)} team block(s)")
         sample_printed = False
         seen: set = set()
         for team_block in players:
@@ -139,6 +161,13 @@ def probe_espn(date: str | None) -> str | None:
                               f"pos={((who.get('position') or {}).get('abbreviation'))}"
                               f", starter={ath.get('starter')}): {pairs}")
                     sample_printed = True
+        for block in rosters:
+            for ent in block.get("roster") or []:
+                for s in ent.get("stats") or []:
+                    if isinstance(s, dict):
+                        seen.update(x for x in (s.get("name"),
+                                                s.get("abbreviation"),
+                                                s.get("displayName")) if x)
         wanted = ("shot", "save", "goal", "assist", "minute", "appear",
                   "pass", "tackle")
         hits = sorted(k for k in seen

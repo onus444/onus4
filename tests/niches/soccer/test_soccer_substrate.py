@@ -58,8 +58,53 @@ def test_box_parsing_accepts_alias_vocabularies_and_abstains_on_unknown():
     assert _stat_index(["Zorp", "Blat"], ["quux"]) == {}
 
 
+class _RosterSrc:
+    """ESPN stand-in serving the SOCCER summary shape: per-player stats under
+    `rosters`, as self-describing {name, abbreviation, displayValue} dicts."""
+
+    def get(self, q):
+        if q.get("kind") == "summary":
+            return {"rosters": [{
+                "team": {"id": "359"},
+                "roster": [
+                    {"athlete": {"id": "9", "displayName": "Haaland"},
+                     "starter": True,
+                     "position": {"abbreviation": "F"},
+                     "stats": [
+                         {"name": "minutes", "abbreviation": "MIN",
+                          "displayValue": "90"},
+                         {"name": "shotsTotal", "abbreviation": "SH",
+                          "value": 5, "displayValue": "5"},
+                         {"name": "shotsOnTarget", "abbreviation": "ST",
+                          "value": 3, "displayValue": "3"},
+                         {"name": "totalGoals", "abbreviation": "G",
+                          "value": 2, "displayValue": "2"},
+                         {"name": "goalAssists", "abbreviation": "A",
+                          "value": 0, "displayValue": "0"}]},
+                    {"athlete": {"id": "1", "displayName": "Keeper"},
+                     "starter": True,
+                     "position": {"abbreviation": "G"},
+                     "stats": [
+                         {"name": "minutes", "displayValue": "90"},
+                         {"name": "saves", "abbreviation": "SV",
+                          "value": 4, "displayValue": "4"}]}]}]}
+        return []
+
+
+def test_adapter_parses_the_soccer_rosters_shape_by_stat_NAME():
+    """Soccer summaries name each stat, so there is no column-index guessing
+    — this is the primary settlement path."""
+    lines = {ln["player"]: ln
+             for ln in SoccerData(_RosterSrc(), EPL).box_player_lines("1")}
+    h = lines["Haaland"]
+    assert h["min"] == 90 and h["sh"] == 5 and h["sot"] == 3
+    assert h["goals"] == 2 and h["ast"] == 0
+    assert h["team_id"] == 359 and h["starter"] is True and h["played"]
+    assert lines["Keeper"]["saves"] == 4
+
+
 class _Src:
-    """ESPN stand-in serving one match summary in the real nested shape."""
+    """ESPN stand-in serving one match summary in the parallel-array shape."""
 
     def get(self, q):
         if q.get("kind") == "summary":

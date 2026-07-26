@@ -79,21 +79,17 @@ class SoccerData:
         """Per-player settled stats for one match:
         ``{player, player_id, team_id, min, sh, sot, goals, ast, saves,
         starter}``. Empty when ESPN carries no per-player statistics for the
-        match — the caller then falls back to the FPL read."""
+        match — the caller then falls back to the FPL read.
+
+        Reads BOTH shapes ESPN uses, because soccer differs from the other
+        sports: soccer summaries carry per-player stats under ``rosters`` as
+        self-describing ``{name, abbreviation, displayValue}`` dicts, while
+        basketball/baseball use ``boxscore.players`` with parallel
+        labels/stats arrays. Whichever is present wins; neither → empty."""
         summary = self._summary(game_id)
-        teams = (summary.get("boxscore") or {}).get("players") or []
-        out: list[dict] = []
-        for block in teams:
-            team_id = ((block.get("team") or {}).get("id"))
-            for group in block.get("statistics") or []:
-                idx = _stat_index(group.get("labels"), group.get("keys"))
-                if not idx:
-                    continue                  # unknown vocabulary → abstain
-                for ath in group.get("athletes") or []:
-                    line = _player_line(ath, idx, team_id)
-                    if line is not None:
-                        out.append(line)
-        return out
+        return (_lines_from_rosters(summary.get("rosters"))
+                or _lines_from_boxscore(
+                    (summary.get("boxscore") or {}).get("players")))
 
     def _summary(self, game_id) -> dict:
         try:
@@ -129,6 +125,62 @@ class SoccerData:
 
 
 # --------------------------------------------------------------------- parsing
+
+def _lines_from_rosters(rosters) -> list[dict]:
+    """The SOCCER shape: ``rosters[].roster[]`` entries whose ``stats`` are
+    self-describing dicts (``name`` / ``abbreviation`` / ``displayValue``), so
+    each stat is matched by NAME — no column-index guessing at all."""
+    out: list[dict] = []
+    for block in rosters or []:
+        team_id = ((block.get("team") or {}).get("id"))
+        for ent in block.get("roster") or []:
+            who = ent.get("athlete") or {}
+            pid, name = _int(who.get("id")), who.get("displayName")
+            if pid is None and not name:
+                continue
+            line = {"player": name, "player_id": pid, "team_id": _int(team_id),
+                    "starter": bool(ent.get("starter")),
+                    "position": (((ent.get("position") or who.get("position")
+                                   or {}) or {}).get("abbreviation"))}
+            for s in ent.get("stats") or []:
+                if not isinstance(s, dict):
+                    continue
+                stat = None
+                for spelling in (s.get("name"), s.get("abbreviation"),
+                                 s.get("displayName")):
+                    stat = _LOOKUP.get(_norm(spelling))
+                    if stat:
+                        break
+                if stat and stat not in line:
+                    line[stat] = _cell(s.get("value") if s.get("value")
+                                       is not None else s.get("displayValue"))
+            line["played"] = bool((line.get("min") or 0) > 0
+                                  or line.get("starter"))
+            out.append(line)
+    return out
+
+
+def _lines_from_boxscore(teams) -> list[dict]:
+    """The parallel-array shape (basketball/baseball style), kept because
+    ESPN's soccer payloads are undocumented and vary by competition."""
+    out: list[dict] = []
+    for block in teams or []:
+        team_id = ((block.get("team") or {}).get("id"))
+        for group in block.get("statistics") or []:
+            idx = _stat_index(group.get("labels"), group.get("keys"))
+            if not idx:
+                continue                      # unknown vocabulary → abstain
+            for ath in group.get("athletes") or []:
+                line = _player_line(ath, idx, team_id)
+                if line is not None:
+                    out.append(line)
+    return out
+
+
+def _cell(value):
+    """One self-describing stat's value as a float (handles '3', 3, '90'')."""
+    return _stat_value([value], 0)
+
 
 def _stat_index(labels, keys) -> dict:
     """``{our_stat: column_index}`` from a block's column vocabulary, trying
@@ -168,7 +220,12 @@ def _stat_value(stats: list, i):
     minutes. None for missing/unparseable — models abstain."""
     if i is None or i >= len(stats):
         return None
-    s = str(stats[i] or "").strip().rstrip("'")
+    raw = stats[i]
+    if raw is None:
+        return None
+    # NB: an explicit None check, never truthiness — a real, meaningful ZERO
+    # (0 shots, 0 assists) must read as 0.0, not as "missing".
+    s = str(raw).strip().rstrip("'")
     if not s or s in ("--", "-"):
         return None
     if ":" in s:
