@@ -58,24 +58,27 @@ def _scoreboard(date: str | None):
 
 
 def _find_played_date(start: str | None) -> tuple[str | None, list]:
-    """Walk back from ``start`` (or today) to the most recent date that has a
-    PLAYED match — the box-shape check needs completed stats, and out of
-    season (or before kickoff) the requested date is empty. Bounded search."""
+    """The most recent PLAYED match, for the box-shape check. ESPN accepts a
+    DATE RANGE (``dates=YYYYMMDD-YYYYMMDD``), so one call covers a whole
+    window — necessary because the summer gap between seasons is ~10 weeks,
+    far past any day-by-day walk-back."""
     import datetime as _dt
-    day = (_dt.datetime.strptime(start, "%Y%m%d").date() if start
+    end = (_dt.datetime.strptime(start, "%Y%m%d").date() if start
            else _dt.date.today())
-    for _ in range(40):                    # ~6 weeks back, weekly-ish slates
-        stamp = day.strftime("%Y%m%d")
+    # Widen in steps: this season → last season's run-in (EPL ends in May).
+    for back in (45, 120, 300):
+        span = f"{(end - _dt.timedelta(days=back)):%Y%m%d}-{end:%Y%m%d}"
         try:
-            evs = _scoreboard(stamp)
+            evs = _scoreboard(span)
         except Exception:  # noqa: BLE001
-            evs = []
+            continue
         played = [e for e in evs
                   if ((e.get("status") or {}).get("type") or {}).get(
                       "completed")]
         if played:
-            return stamp, played
-        day -= _dt.timedelta(days=1)
+            played.sort(key=lambda e: str(e.get("date") or ""))
+            last = played[-1]
+            return str(last.get("date") or "")[:10], [last]
     return None, []
 
 
