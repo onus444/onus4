@@ -136,7 +136,25 @@ the live payload (one probe line, no credits). If FPL ever drops them, the
 module degrades to "no role known" and every flag stays False — today's
 behaviour.
 
-## M4 — real shot volume (the honest weakness closed)
+## M4 / M5 — superseded by a detailed plan
+
+> **See `docs/epl_model_m4_m5_plan.md`.** Architecting these two in detail
+> turned up two findings that reshape them, so the sketches below are kept
+> only for history:
+>
+> 1. **Shots and SOT have no player-level rate at all today** — every forward
+>    is modelled at the same 2.30 shots/90 positional baseline, because FPL
+>    publishes no shot counts and `prior_totals` therefore has no `shots` key.
+> 2. **FPL's bootstrap totals reset at the season rollover**, so what the code
+>    calls `prior_minutes` becomes *current*-season minutes on matchday 1 —
+>    which would open the season on positional baselines for every prop. The
+>    real prior season lives in `element-summary.history_past`. Fixing this
+>    (M4a) is the highest-value item left and must ship BEFORE matchday 1.
+>
+> The M5 table below also lists ideas whose box data we don't currently parse;
+> the new plan ranks candidates against `espn_data._ALIASES` instead.
+
+## M4 — real shot volume (the honest weakness closed) — *superseded*
 
 **One job:** accumulate per-player, per-match `shots` / `shots_on_target`
 from the ESPN boxes the settlement already fetches, into a small rolling
@@ -146,7 +164,7 @@ shot *volume*, so until this lands a striker who takes six speculative shots
 reads like one who takes two good ones. Real by roughly gameweek 8; the
 existing `blended_rate` handles the transition with no new logic.
 
-## M5 — new prop slots (registry entries only)
+## M5 — new prop slots (registry entries only) — *superseded*
 
 With M1's **style** table available, each of these is one `PropSpec` plus its
 label/settlement vocabulary — no other change anywhere:
