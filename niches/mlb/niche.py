@@ -796,6 +796,10 @@ class MLBNiche(Niche):
                 # Buyer protection: strike any published angle whose starter is
                 # no longer starting this game.
                 self._invalidate_dropped_angles(g, build)
+                # …and the other half of the provisional-read bargain: once a
+                # lineup is CONFIRMED, retract any live batter angle whose
+                # subject isn't in it.
+                self._retract_absent_batters(g)
                 # Cache when there's something to show (published cards) or a
                 # definitive verdict (a plain 'no angles'); a still-pending game
                 # with nothing yet caches nothing, so the next scan keeps trying.
@@ -833,6 +837,38 @@ class MLBNiche(Niche):
                 "final": final, "feed_published": bool(pub_cards),
                 "stage": ("final" if final else "preliminary") if pub_cards
                 else None}
+
+    def _retract_absent_batters(self, game: dict) -> None:
+        """Void live batter angles the confirmed lineup contradicts.
+
+        A batter prop can be published on an ASSUMED plate-appearance count in
+        one narrow case: first pitch is imminent and no lineup ever posted.
+        That is only defensible if the read is genuinely provisional — so when
+        the lineup does arrive and says he isn't playing, the angle is pulled
+        rather than left in front of someone who already unlocked it.
+
+        Conservative by construction: the decision module fires only on a
+        positive contradiction (confirmed lineup, both orders readable, player
+        in neither). Best-effort — never raises."""
+        repo = getattr(self.memory, "output_feed", None) if self.memory else None
+        if repo is None:
+            return
+        pk = game.get("matched_game_pk") or game.get("game_id") \
+            or game.get("game_pk")
+        try:
+            from niches.mlb.lineup import fetch_lineup
+            from niches.mlb.lineup_retraction import (RETRACTION_REASON,
+                                                      contradicted_angle_ids)
+            lineup = fetch_lineup(pk, {"mlb_stats_api":
+                                       get_source("mlb_stats_api")})
+            dead = contradicted_angle_ids(lineup, repo.angles_for_game(pk))
+            if dead:
+                from output_feed import invalidate_game_angles
+                invalidate_game_angles(self.memory, dead, RETRACTION_REASON)
+                log.info("mlb: retracted %d angle(s) for %s — absent from the "
+                         "confirmed lineup", len(dead), pk)
+        except Exception:  # noqa: BLE001 — retraction is best-effort
+            log.exception("mlb: lineup retraction failed for %s", pk)
 
     def _invalidate_dropped_angles(self, game: dict, build) -> None:
         """Buyer protection for the earlier publish: invalidate any already-

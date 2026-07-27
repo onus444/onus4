@@ -25,12 +25,14 @@ from niches.mlb.models.player_home_run import (_consensus_blend, _knowledge,
 from niches.mlb.models.poisson import prob_for_threshold
 from niches.mlb.calibration import blend_weight_for
 from niches.mlb.rolling_form import blend_rate
+from niches.mlb.expected_pa import resolve as resolve_expected_pa
 
 log = logging.getLogger(__name__)
 
 MODEL_NAME = "mlb_player_hits_v1"
 
-DEFAULT_PA_PER_GAME = 4.1
+# Expected PA (and whether it was assumed) comes from one place:
+# niches/mlb/expected_pa.py
 _LINE_MATCH_TOLERANCE = 0.5
 
 
@@ -76,7 +78,7 @@ class MLBPlayerHitsModel(QuantModel):
         if metadata.get("rolling_hit_rate") is not None:
             hit_rate = blend_rate(hit_rate, metadata.get("rolling_hit_rate"), w_roll)
 
-        pa = float(metadata.get("expected_pa") or DEFAULT_PA_PER_GAME)
+        pa, pa_assumed = resolve_expected_pa(metadata)
         pitcher_factor = _pitcher_factor(metadata)
         platoon = float(metadata.get("platoon_factor") or 1.0)
         statcast_hits = float(metadata.get("statcast_hits_factor") or 1.0)
@@ -129,6 +131,9 @@ class MLBPlayerHitsModel(QuantModel):
                 "threshold": threshold,
                 "hits_per_pa": round(hit_rate, 5),
                 "expected_pa": round(pa, 2),
+                # Visible when the lineup hadn't posted and the
+                # league-typical count stood in (RULE 1 corollary 3).
+                "expected_pa_assumed": pa_assumed,
                 "pitcher_factor": round(pitcher_factor, 3),
                 "platoon_factor": round(platoon, 3),
                 "statcast_hits_factor": round(statcast_hits, 3),

@@ -32,6 +32,7 @@ from niches.mlb.models.player_home_run import (_consensus_blend, _knowledge,
                                                _pitcher_factor)
 from niches.mlb.models.poisson import prob_for_threshold
 from niches.mlb.rolling_form import blend_rate
+from niches.mlb.expected_pa import resolve as resolve_expected_pa
 
 log = logging.getLogger(__name__)
 
@@ -90,7 +91,9 @@ class MLBPlayerTotalBasesModel(QuantModel):
         if metadata.get("rolling_tb_rate") is not None:
             tb_rate = blend_rate(tb_rate, metadata.get("rolling_tb_rate"), w_roll)
 
-        pa = float(metadata.get("expected_pa") or DEFAULT_PA_PER_GAME)
+        # Total bases keeps its own, deliberately LOWER assumption (see the
+        # constant above) so an over isn't overstated for an unknown slot.
+        pa, pa_assumed = resolve_expected_pa(metadata, DEFAULT_PA_PER_GAME)
         pitcher_factor = _pitcher_factor(metadata)
         platoon = float(metadata.get("platoon_factor") or 1.0)
         # Expected-slugging lift: xSLG is expected total bases per AB — the natural
@@ -143,6 +146,9 @@ class MLBPlayerTotalBasesModel(QuantModel):
                 "threshold": threshold,
                 "tb_per_pa": round(tb_rate, 5),
                 "expected_pa": round(pa, 2),
+                # Visible when the lineup hadn't posted and the
+                # league-typical count stood in (RULE 1 corollary 3).
+                "expected_pa_assumed": pa_assumed,
                 "pitcher_factor": round(pitcher_factor, 3),
                 "platoon_factor": round(platoon, 3),
                 "statcast_tb_factor": round(statcast, 3),

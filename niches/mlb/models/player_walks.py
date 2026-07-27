@@ -23,12 +23,14 @@ from niches.mlb.matchup_history import blend as blend_matchup
 from niches.mlb.matchup_history import record_prop_outcome
 from niches.mlb.models.player_home_run import _consensus_blend, _knowledge
 from niches.mlb.models.poisson import prob_for_threshold
+from niches.mlb.expected_pa import resolve as resolve_expected_pa
 
 log = logging.getLogger(__name__)
 
 MODEL_NAME = "mlb_player_walks_v1"
 
-DEFAULT_PA_PER_GAME = 4.1
+# Expected PA (and whether it was assumed) comes from one place:
+# niches/mlb/expected_pa.py
 # League references: batters walk in ~8.2% of PA; starters walk ~3.1 per 9.
 _LEAGUE_BB9 = 3.1
 # Below this season PA the BB rate is noise — abstain rather than guess.
@@ -86,7 +88,7 @@ class MLBPlayerWalksModel(QuantModel):
         if opp_bb9 is not None:
             pitcher_factor = max(0.6, min(1.5, float(opp_bb9) / _LEAGUE_BB9))
 
-        pa = float(metadata.get("expected_pa") or DEFAULT_PA_PER_GAME)
+        pa, pa_assumed = resolve_expected_pa(metadata)
         lam = max(0.02, pa * bb_rate * pitcher_factor)
         line_mode = metadata.get("threshold_mode", "over")
         prob = prob_for_threshold(lam, float(threshold), line_mode)
@@ -137,6 +139,9 @@ class MLBPlayerWalksModel(QuantModel):
                 "threshold": threshold,
                 "bb_per_pa": round(bb_rate, 5),
                 "expected_pa": round(pa, 2),
+                # Visible when the lineup hadn't posted and the
+                # league-typical count stood in (RULE 1 corollary 3).
+                "expected_pa_assumed": pa_assumed,
                 "opp_pitcher_bb9": opp_bb9,
                 "pitcher_factor": round(pitcher_factor, 3),
                 "walk_pair_pa": pair_pa or None,
