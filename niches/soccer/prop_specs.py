@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from niches.soccer import models
-from niches.soccer.priors import blended_rate
+from niches.soccer.priors import blended_rate, has_player_sample, rate_source
 
 # FPL position codes.
 GKP, DEF, MID, FWD = "GKP", "DEF", "MID", "FWD"
@@ -69,6 +69,25 @@ class PropInputs:
             prior_total=self.prior_totals.get(stat),
             prior_minutes=self.prior_minutes)
 
+    def rate_source(self, stat: str) -> str:
+        """'current' / 'prior' / 'baseline' — where ``rate(stat)`` came from."""
+        return rate_source(
+            current_total=self.current_totals.get(stat),
+            current_minutes=self.current_minutes,
+            prior_total=self.prior_totals.get(stat),
+            prior_minutes=self.prior_minutes)
+
+    def rate_is_real(self, stat: str) -> bool:
+        """Whether ``rate(stat)`` is about THIS PLAYER rather than about every
+        player who shares his position. A spec that prices on a False here
+        would be publishing a positional constant under a named person's
+        photo, which is the failure CLAUDE.md RULE 1 forbids."""
+        return has_player_sample(
+            current_total=self.current_totals.get(stat),
+            current_minutes=self.current_minutes,
+            prior_total=self.prior_totals.get(stat),
+            prior_minutes=self.prior_minutes)
+
 
 @dataclass(frozen=True)
 class PropSpec:
@@ -86,8 +105,14 @@ class PropSpec:
 # --------------------------------------------------------------- λ builders
 
 def _counting(stat: str):
-    """The standard shape: per-90 rate × minutes × opponent × game script."""
+    """The standard shape: per-90 rate × minutes × opponent × game script.
+
+    Abstains when we have never observed THIS player doing THIS thing — the
+    projection would otherwise be his position's league average wearing his
+    name (CLAUDE.md RULE 1)."""
     def build(inp: PropInputs):
+        if not inp.rate_is_real(stat):
+            return None
         return models.expected_count(inp.rate(stat), inp.minutes_share,
                                      inp.opponent_factor, inp.env_factor)
     return build
@@ -96,6 +121,8 @@ def _counting(stat: str):
 def _goals(inp: PropInputs):
     """Goals, plus the designated penalty taker's spot-kick share — a large,
     identifiable slice of chances a blended rate under-attributes."""
+    if not inp.rate_is_real("goal"):
+        return None
     lam = models.expected_count(inp.rate("goal"), inp.minutes_share,
                                 inp.opponent_factor, inp.env_factor)
     return models.penalty_boost(lam, inp.is_penalty_taker,
@@ -104,7 +131,15 @@ def _goals(inp: PropInputs):
 
 def _saves(inp: PropInputs):
     """Saves are not a scoring rate: they are the opponent's shot-on-target
-    volume times the share this keeper stops."""
+    volume times the share this keeper stops.
+
+    Both halves must be real. Without his own stopped share we would be
+    asserting that a named keeper saves the league-typical 70%; without a warm
+    opponent table we would be asserting a league-typical workload. With
+    neither, the projection contains no information about this match at all —
+    so the prop abstains until the table warms (roughly matchday 2 onward)."""
+    if inp.save_rate is None or inp.opp_sot_per90 is None:
+        return None
     return models.expected_saves(
         opp_sot_per90=inp.opp_sot_per90, save_rate=inp.save_rate,
         minutes_share=inp.minutes_share,

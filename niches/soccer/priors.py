@@ -13,6 +13,13 @@ later" shape ``niches/basketball/priors.py`` uses.
 
 Pure functions over plain numbers. No I/O, no opponent adjustment (that's
 ``stat_env``'s job), no minutes scaling (that's ``minutes``').
+
+The module also answers where a rate CAME FROM (``rate_source`` /
+``has_player_sample``), because the baseline is a legitimate shrink target and
+an illegitimate substitute. Blending a thin real sample toward the positional
+prior is honest; handing a player the prior as his entire estimate is a claim
+about his job title wearing his name, and callers have to be able to tell the
+two apart (CLAUDE.md RULE 1).
 """
 
 from __future__ import annotations
@@ -67,6 +74,45 @@ def shrunk_rate(stat: str, position: str | None, total, minutes) -> float:
     m = _num(minutes) or 0.0
     w = max(0.0, min(1.0, m / FULL_TRUST_MINUTES))
     return round(w * raw + (1.0 - w) * base, 4)
+
+
+# Where a rate's information actually came from. This is the difference
+# between a number ABOUT A PLAYER and a number about his job title.
+CURRENT = "current"        # his own minutes this season
+PRIOR = "prior"            # his own minutes last season
+BASELINE_ONLY = "baseline"  # nobody's minutes — the positional constant
+
+
+def rate_source(*, current_total=None, current_minutes=None,
+                prior_total=None, prior_minutes=None) -> str:
+    """Which sample, if any, this player's rate is built from.
+
+    ``blended_rate`` always returns a usable number, which is what makes it
+    safe to call — and also what makes it dangerous to trust blindly. When
+    neither sample clears the minimum minutes, what comes back is the
+    POSITIONAL BASELINE: every forward in the league gets the same figure.
+    This function is how a caller finds that out."""
+    if per90(current_total, current_minutes) is not None:
+        return CURRENT
+    if per90(prior_total, prior_minutes) is not None:
+        return PRIOR
+    return BASELINE_ONLY
+
+
+def has_player_sample(*, current_total=None, current_minutes=None,
+                      prior_total=None, prior_minutes=None) -> bool:
+    """Whether the rate says anything at all about THIS player.
+
+    False means the only thing we know is his position, and per CLAUDE.md
+    RULE 1 the honest response is to abstain rather than to publish a
+    confident number that is really a statement about a job title.
+
+    Note a real, meaningful ZERO counts as a sample: a striker with 0 goals in
+    2000 minutes is a fact about him, not a gap."""
+    return rate_source(current_total=current_total,
+                       current_minutes=current_minutes,
+                       prior_total=prior_total,
+                       prior_minutes=prior_minutes) != BASELINE_ONLY
 
 
 def blended_rate(stat: str, position: str | None, *,

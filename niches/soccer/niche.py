@@ -311,6 +311,7 @@ class SoccerNiche(Niche):
         except Exception:  # noqa: BLE001
             log.exception("%s: squad build failed", self.name)
             ctx["players_by_game"] = {}
+        self._record_rate_coverage(ctx.get("players_by_game"))
         # The per-stat opponent environment, built from the store the scan
         # already refreshed. Cold (matchday 1) → empty → every factor 1.0.
         try:
@@ -400,6 +401,25 @@ class SoccerNiche(Niche):
                      cov.get("resolved"), cov.get("n_fpl"),
                      cov.get("unresolved"))
         return registry
+
+    def _record_rate_coverage(self, players_by_game) -> None:
+        """Publish how much of today's board we actually have player-level
+        rates for. A prop that abstains leaves no trace on the board, so
+        without this a half-empty slate and a quiet matchday look identical."""
+        from niches.soccer.rate_coverage import (blind_stats, coverage,
+                                                 summarize)
+        try:
+            report = summarize([coverage(sq)
+                                for sq in (players_by_game or {}).values()])
+            self.memory.system.set_system_state(
+                f"{self.league.key}_rate_coverage", report)
+            blind = blind_stats(report)
+            if blind:
+                log.info("%s: no player-level rate for %s — those props "
+                         "abstain rather than price a positional average",
+                         self.name, ", ".join(blind))
+        except Exception:  # noqa: BLE001 — reporting never breaks a scan
+            log.exception("%s: rate coverage report failed", self.name)
 
     def _odds_board(self, matches: list) -> dict:
         """``{game_id: {home_dec, draw_dec, away_dec, total_point}}`` — the

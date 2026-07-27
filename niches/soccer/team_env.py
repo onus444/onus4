@@ -131,16 +131,21 @@ def allowed_factor(env: dict | None, club_key, stat: str) -> float:
         return 1.0
 
 
-def generated_per_match(env: dict | None, club_key, stat: str) -> float:
+def generated_per_match(env: dict | None, club_key, stat: str) -> float | None:
     """How much of ``stat`` ``club_key`` produces per match — what the KEEPER
-    facing them will have to deal with. Falls back to the league-typical
-    number so a cold table still yields an honest workload (this is the one
-    place the old hardcoded 4.5 now lives)."""
+    facing them will have to deal with.
+
+    **None when we have no sample for that club.** It would be easy to return
+    the league-typical number here, and that is exactly what the old flat 4.5
+    did: it asserts a specific workload for a named keeper on the strength of
+    nothing. The league constant survives only as a SHRINK TARGET inside
+    ``build_team_env``, where it pulls a thin sample toward the middle — never
+    as a substitute for having no sample (CLAUDE.md RULE 1)."""
     v = _lens(env, club_key, "generated").get(stat)
     try:
-        return float(v) if v is not None else LEAGUE_DEFAULT.get(stat, 0.0)
+        return float(v) if v is not None else None
     except (TypeError, ValueError):
-        return LEAGUE_DEFAULT.get(stat, 0.0)
+        return None
 
 
 def matches_recorded(store: dict | None) -> int:

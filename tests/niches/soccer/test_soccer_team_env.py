@@ -31,22 +31,28 @@ def _store_of(*matches):
 # ------------------------------------------------------------- the cold start
 
 def test_a_cold_store_builds_nothing_and_every_factor_stays_neutral():
-    """Matchday 1: no matches played. The honest answer is 'no opinion' —
-    the model must behave exactly as it did before this module existed."""
+    """Matchday 1: no matches played. The honest answer is 'no opinion'.
+
+    The two lenses degrade DIFFERENTLY, and the difference is the whole of
+    RULE 1. A missing multiplier degrades to 1.0, which literally means "no
+    opinion" and leaves the projection built from the player's own rate. A
+    missing per-match VOLUME has no such neutral value — any number we return
+    is a specific claim about a specific club — so it degrades to None and the
+    prop that needed it abstains."""
     assert build_team_env(empty_store()) == {}
     assert build_team_env(None) == {}
     for bad in (None, {}, {"clubs": "nonsense"}):
         assert allowed_factor(build_team_env(bad), "Arsenal", "sot") == 1.0
-    # …but the keeper still needs a number, so the league-typical one stands.
-    assert generated_per_match({}, "Arsenal", "sot") == LEAGUE_DEFAULT["sot"]
+    assert generated_per_match({}, "Arsenal", "sot") is None
 
 
 def test_an_unknown_club_is_never_invented():
     env = build_team_env(_store_of(("1", {"sot": 6}, {"sot": 2})))
     assert allowed_factor(env, "Real Madrid", "sot") == 1.0
     assert allowed_factor(env, None, "sot") == 1.0
-    assert generated_per_match(env, "Real Madrid", "sot") \
-        == LEAGUE_DEFAULT["sot"]
+    # No sample for this club → no volume. The league average is a shrink
+    # target inside the table, never a stand-in for a club we've never seen.
+    assert generated_per_match(env, "Real Madrid", "sot") is None
 
 
 # ------------------------------------------------------------ the accumulator
@@ -175,8 +181,7 @@ def test_garbage_in_the_stored_table_degrades_to_neutral():
                  {"arsenal": "not a dict"},
                  {"arsenal": {}}, "not a table", None):
         assert allowed_factor(junk, "Arsenal", "sot") == 1.0
-        assert generated_per_match(junk, "Arsenal", "sot") \
-            == LEAGUE_DEFAULT["sot"]
+        assert generated_per_match(junk, "Arsenal", "sot") is None
 
 
 def test_the_store_survives_a_json_round_trip():

@@ -132,12 +132,30 @@ def test_a_scan_publishes_epl_angles_under_the_shared_contract(monkeypatch):
         rows = _rows(mem)
         assert rows, "expected published EPL angles"
         assert all(r["sport"] == "epl" for r in rows)
-        # Ruled-out players never get a prop; the keeper gets only saves.
         players = {r["player"] for r in rows}
-        assert "Hurt Guy" not in players
-        keeper_types = {r["market_type"] for r in rows
-                        if r["player"] == "Ben Wilson"}
-        assert keeper_types == {"epl_player_saves"}
+        assert "Hurt Guy" not in players      # ruled out — never a prop
+
+        # MATCHDAY 1, honestly. FPL publishes xG/xA, so goals and assists have
+        # real player-level rates and DO publish. It publishes no shot counts,
+        # so a shots projection would only be the FWD positional average
+        # wearing his name — those abstain. The opponent table is still cold,
+        # so no keeper has a known workload and saves abstains too. This is
+        # the shape of an opening day under CLAUDE.md RULE 1: fewer props,
+        # every one of them actually about a real player.
+        types = {r["market_type"] for r in rows}
+        # What DOES publish is priced off xG/xA — a real per-90 for this man.
+        assert types <= {"epl_player_goal", "epl_player_assists"}
+        assert "Kai Havertz" in players
+        # What does NOT: no shot data exists for anyone, at all.
+        assert "epl_player_shots" not in types
+        assert "epl_player_shots_on_target" not in types
+        # …and no keeper has a known workload on matchday 1.
+        assert not [r for r in rows if r["player"] == "Ben Wilson"]
+
+        # …and the silence is COUNTED rather than merely suffered.
+        cov = mem.system.get_system_state("epl_rate_coverage")
+        assert cov["shots"]["rate"] == 0.0 and cov["shots"]["real"] == 0
+        assert cov["goal"]["rate"] == 1.0
         # No market line yet → honest early reads, priced only by the model.
         assert all(r["stage"] == "preliminary" for r in rows)
         assert all(r["calibrated_prob"] is None for r in rows)

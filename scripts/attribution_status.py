@@ -82,6 +82,7 @@ def _print_sport(mem, sport: str) -> None:
               f"{m['blowout_misses']} blowout")
 
     _print_identity(mem, sport)
+    _print_rate_coverage(mem, sport)
     _print_layers(mem, sport)
 
     # The bottom line: what WOULD the dial do today, and is it safe?
@@ -124,6 +125,28 @@ def _print_identity(mem, sport: str) -> None:
     if rate is not None and rate < 0.90:
         print("    ⚠ below 90% — every unresolved player is silently "
               "unpublishable. Check the name aliases before blaming the model.")
+
+
+def _print_rate_coverage(mem, sport: str) -> None:
+    """What share of players we have a REAL per-90 for, per stat.
+
+    A prop that abstains leaves no trace on the board, so without this a
+    half-empty slate and a quiet matchday look the same. 0% is not a bug — it
+    is the honest statement that we have no player-level data for that stat
+    and are declining to publish a positional average instead."""
+    try:
+        cov = mem.system.get_system_state(f"{sport}_rate_coverage") or {}
+    except Exception:  # noqa: BLE001
+        return
+    if not cov:
+        return
+    print("  rate coverage (players priced off their OWN record vs the "
+          "positional average):")
+    for stat, entry in sorted(cov.items()):
+        real, blind = entry.get("real") or 0, entry.get("baseline_only") or 0
+        note = "  ← BLIND: this prop abstains entirely" if not real else ""
+        print(f"    {stat:18} {_pct(entry.get('rate')):>4}  "
+              f"({real} real / {real + blind} players){note}")
 
 
 def _print_layers(mem, sport: str) -> None:

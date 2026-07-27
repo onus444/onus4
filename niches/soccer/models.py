@@ -98,13 +98,20 @@ def expected_saves(*, opp_sot_per90: float | None,
     ``save_rate``      this keeper's own stopped share (0-1).
     ``defensive_env``  his side's defensive quality as a multiplier on the
                        volume he faces (<1 = a stingy defence limits it).
-    A keeper who isn't playing (share 0) has no prop — None."""
+
+    None — abstain — when a keeper isn't playing (share 0), when we don't know
+    the opponent's volume, or when we haven't measured this keeper's own
+    stopped share. Every input here must be REAL; there is nothing to
+    substitute that wouldn't be an invention about a named person."""
     sot, rate, share = (_num(opp_sot_per90), _num(save_rate),
                         _num(minutes_share))
     if sot is None or share is None or share <= 0 or sot <= 0:
         return None
+    # No substituting a league-typical stopped share for a keeper we haven't
+    # measured: that would be a specific claim about a named person built from
+    # nothing (CLAUDE.md RULE 1). The caller abstains instead.
     if rate is None or not 0.0 < rate <= 1.0:
-        rate = 0.70                       # league-typical save share
+        return None
     lam = sot * share * rate
     env = _num(defensive_env)
     if env is not None and env > 0:

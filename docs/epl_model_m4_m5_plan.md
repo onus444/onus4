@@ -96,7 +96,25 @@ behaviour, never worse.
 
 ---
 
-## M4b — the shot-volume harvest
+## M4b — the shot-volume harvest  ✅ GATE PASSED
+
+**Probe verdict (2026-07-27), on the played match 2026-05-24:**
+
+```
+players: 40 · SHOT field present on 40 · non-zero on 15
+match total: 29 shots · 12 on target
+  Valentín Castellanos: 4 · Brenden Aaronson: 4 · Tomás Soucek: 3 …
+✓ VERDICT: real per-player shot data. M4b is buildable.
+note: Mads Hermansen has SV=3 but SHF=0.0 — shotsFaced is unreliable
+```
+
+29 shots / 12 on target is a normal Premier League match, so ESPN's
+per-player shot columns carry real data and the harvest below can be built.
+Two side findings: `shotsFaced` **is** stubbed (a keeper with 3 saves faced 0
+shots), which retro-justifies M2 deriving keeper workload from the opponent's
+*generated* SOT instead; and the accented and mononym names in that list
+(`Valentín`, `Tomás`, `Pablo`) are exactly the identity cases I1 now folds.
+
 
 **One job:** accumulate per-player `shots` / `shots_on_target` from the ESPN
 boxes, because FPL never publishes them and Finding 1 is otherwise permanent.

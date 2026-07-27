@@ -49,12 +49,31 @@ def test_the_keeper_no_longer_faces_a_flat_league_average():
     assert facing_coventry < LEAGUE_DEFAULT["sot"] < facing_arsenal
 
 
-def test_a_cold_table_hands_the_keeper_the_league_number_unchanged():
-    """Matchday 1: no matches played. The old constant is exactly what he
-    gets, so nothing regresses — it just lives in one place now."""
+def test_a_cold_table_gives_the_keeper_no_workload_at_all():
+    """Matchday 1: no matches played, so we do not know what the side in
+    front of him will face. The old flat 4.5 was a specific claim about a
+    named keeper's afternoon built from nothing — it's gone, and the saves
+    prop abstains until the table warms."""
     k = _keeper(opponent="Arsenal", opp_sot_per90=None)
-    assert _keeper_workload(k, {}) == LEAGUE_DEFAULT["sot"]
-    assert _keeper_workload(k, None) == LEAGUE_DEFAULT["sot"]
+    assert _keeper_workload(k, {}) is None
+    assert _keeper_workload(k, None) is None
+
+
+def test_the_saves_prop_abstains_rather_than_invent_either_half():
+    """Both inputs must be real. A league-typical workload times a
+    league-typical stopped share is a confident number containing no
+    information about this keeper or this match."""
+    from niches.soccer.prop_specs import PropInputs, spec_for
+    saves = spec_for("saves")
+    warm = PropInputs(position="GKP", minutes_share=1.0,
+                      opp_sot_per90=5.0, save_rate=0.72)
+    assert saves.lam_fn(warm) is not None
+    # No opponent volume (cold table) → abstain.
+    assert saves.lam_fn(PropInputs(position="GKP", minutes_share=1.0,
+                                   opp_sot_per90=None, save_rate=0.72)) is None
+    # No measured stopped share for THIS keeper → abstain.
+    assert saves.lam_fn(PropInputs(position="GKP", minutes_share=1.0,
+                                   opp_sot_per90=5.0, save_rate=None)) is None
 
 
 def test_an_explicitly_supplied_workload_still_wins():

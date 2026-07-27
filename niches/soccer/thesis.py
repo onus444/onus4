@@ -276,7 +276,10 @@ def _keeper_workload(p: dict, opp_env: dict) -> float | None:
     GENERATES per match. Before the table existed every keeper was handed the
     same flat league number; now a side that puts 8 on target and one that
     manages 2 produce different props. An explicitly supplied value (a future
-    source, or a test) still wins."""
+    source, or a test) still wins.
+
+    None while the table is cold, which abstains the saves prop rather than
+    inventing a workload — see ``prop_specs._saves``."""
     if p.get("position") != "GKP":
         return p.get("opp_sot_per90")
     supplied = p.get("opp_sot_per90")
