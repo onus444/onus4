@@ -66,39 +66,58 @@ def probe_epl() -> None:
         print(f"  EPL history probe FAILED: {exc}")
 
 
+def _mlb_source():
+    """Build the Stats API source directly. The shared registry is populated
+    by the running app, not on import, so a bare script has to construct its
+    own — the same thing scripts/probe_mlb_data.py does."""
+    from config.global_config import GlobalConfig
+    from data_sources.mlb_stats_api import MLBStatsAPISource
+    from store.market_memory import MarketMemory
+    return MLBStatsAPISource(MarketMemory(":memory:"), GlobalConfig())
+
+
+def _wnba_source():
+    from config.global_config import GlobalConfig
+    from data_sources.espn_api import ESPNSource
+    return ESPNSource(GlobalConfig())
+
+
 def probe_mlb() -> None:
     """MLB Stats API carries full career splits by season; the question is
     what OUR source will hand back and from which year the columns we price
     on (xwOBA, barrel rate, sprint speed) actually exist."""
     print("\n== MLB / Stats API + Statcast ==")
     try:
-        from data_sources import get_source
-        api = get_source("mlb_stats_api")
-        if api is None:
-            print("  mlb_stats_api not registered in this environment.")
-            return
-        pid = None
-        for attr in ("get_player_id", "resolve_player_id"):
-            if hasattr(api, attr):
-                pid = getattr(api, attr)(MLB_SUBJECT)
-                break
+        api = _mlb_source()
+        # The structural question first, because it answers offline: can the
+        # source be ASKED for an older season at all? Reported unconditionally
+        # — an earlier version of this probe hid it behind a resolved player
+        # id, which made a working accessor look like a missing one.
+        import inspect
+        print("  per-season accessors:")
+        for attr in ("get_batter_season_stats", "get_pitcher_season_stats",
+                     "get_batter_recent_games", "get_pitcher_recent_starts"):
+            if not hasattr(api, attr):
+                print(f"    {attr:30} MISSING")
+                continue
+            sig = inspect.signature(getattr(api, attr))
+            ok = "season" in sig.parameters
+            print(f"    {attr:30} {'takes season ✓' if ok else 'NO season arg'}"
+                  f"  {sig}")
+
+        pid = api.get_player_id(MLB_SUBJECT) \
+            if hasattr(api, "get_player_id") else None
         print(f"  subject: {MLB_SUBJECT} → id {pid}")
         if pid is None:
-            print("  could not resolve the subject — cannot judge depth.")
+            print("    (couldn't resolve live — the signatures above still "
+                  "answer whether multi-season is REACHABLE)")
             return
-        seasons = None
-        for attr in ("get_player_season_history", "get_player_yearly_stats",
-                     "get_player_career_stats"):
-            if hasattr(api, attr):
-                seasons = getattr(api, attr)(pid)
-                print(f"  {attr}() → {_describe(seasons)}")
-                break
-        if seasons is None:
-            print("  NO per-season history accessor on the source yet — that "
-                  "is the gap to close before MLB can weight multiple years.")
+        for season in (None, 2024, 2022, 2019, 2015):
+            print(f"    season={season!s:>6} → "
+                  f"{_describe(api.get_batter_season_stats(pid, season=season))}")
         print("  NB: Statcast columns (xwOBA, barrel%, sprint speed) start in "
-              "2015; anything earlier has none, so those seasons could only "
-              "contribute the plain counting stats.")
+              "2015; earlier seasons have none, so they could only contribute "
+              "the plain counting stats.")
     except Exception as exc:  # noqa: BLE001
         print(f"  MLB history probe FAILED: {exc}")
 
@@ -106,21 +125,25 @@ def probe_mlb() -> None:
 def probe_wnba() -> None:
     print("\n== WNBA / ESPN + WNBA Stats API ==")
     try:
-        from data_sources import get_source
-        api = get_source("wnba_stats_api") or get_source("espn_api")
-        if api is None:
-            print("  no WNBA source registered in this environment.")
-            return
-        print(f"  source: {getattr(api, 'name', api.__class__.__name__)}")
-        found = [attr for attr in ("get_player_season_history",
-                                   "get_player_career", "gamelog_rows",
-                                   "get_player_gamelog")
-                 if hasattr(api, attr)]
-        print(f"  history accessors present: {found or 'NONE'}")
-        print("  NB: the basketball niche prices off GAME LOGS for the current "
-              "season only (niches/basketball/minutes.py). Multi-season would "
-              "need a per-season accessor; the game-log path stops at the "
-              "season boundary.")
+        from niches.basketball.espn_data import BasketballData
+        from niches.basketball.league import WNBA
+        api = _wnba_source()
+        data = BasketballData(api, WNBA)
+        print(f"  source: {api.name} · adapter accessors: "
+              f"{sorted(a for a in dir(data) if not a.startswith('_'))}")
+        # Does the game-log read take a season at all? That is the question:
+        # the niche prices off the CURRENT season's logs, and multi-season
+        # needs either a season argument or a per-season endpoint.
+        import inspect
+        if hasattr(data, "gamelog_rows"):
+            sig = inspect.signature(data.gamelog_rows)
+            print(f"  gamelog_rows{sig}")
+            takes_season = "season" in sig.parameters
+            print(f"  → can request an OLDER season: "
+                  f"{'yes' if takes_season else 'NO — current season only'}")
+        print("  NB: niches/basketball/minutes.py projects from the current "
+              "season's game logs. Multi-season here is a new source "
+              "capability, not just a weighting change.")
     except Exception as exc:  # noqa: BLE001
         print(f"  WNBA history probe FAILED: {exc}")
 
