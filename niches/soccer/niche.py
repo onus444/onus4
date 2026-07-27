@@ -305,9 +305,10 @@ class SoccerNiche(Niche):
         fpl_source = get_source("fpl_api")
         registry = self._identity(data, fpl_source, matches)
         ctx["identity"] = registry
+        history = self._player_history(fpl_source, registry)
         try:
             ctx.update(build_squads(fpl_source, data, matches, now,
-                                    registry=registry))
+                                    registry=registry, history=history))
         except Exception:  # noqa: BLE001
             log.exception("%s: squad build failed", self.name)
             ctx["players_by_game"] = {}
@@ -401,6 +402,29 @@ class SoccerNiche(Niche):
                      cov.get("resolved"), cov.get("n_fpl"),
                      cov.get("unresolved"))
         return registry
+
+    def _player_history(self, fpl_source, registry: dict) -> dict:
+        """The multi-season prior store, warmed a slice at a time.
+
+        Spends its per-scan fetch budget only on players we could actually
+        price — the identity-resolved ones — since anybody unresolved is
+        already gated out of publishing."""
+        from niches.soccer.player_history_store import (coverage, load,
+                                                        refresh, state_key)
+        key = self.league.key
+        ids = list((registry or {}).get("resolved") or {})
+        try:
+            store = refresh(self.memory, key, fpl_source, ids)
+        except Exception:  # noqa: BLE001 — a cold store ≠ a dead scan
+            log.exception("%s: player-history refresh failed", self.name)
+            return load(self.memory, key)
+        try:
+            cov = coverage(store, ids)
+            self.memory.system.set_system_state(f"{state_key(key)}_coverage",
+                                                cov)
+        except Exception:  # noqa: BLE001
+            pass
+        return store
 
     def _record_rate_coverage(self, players_by_game) -> None:
         """Publish how much of today's board we actually have player-level

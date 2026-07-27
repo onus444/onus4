@@ -57,9 +57,15 @@ class FPLSource(DataSource):
         self._session.headers.update(_UA)
 
     def cache_ttl_for(self, query: dict) -> float:
-        # Fixtures barely move day-to-day; player summaries follow gameweeks.
-        return 6 * 3600.0 if (query or {}).get("kind") == "fixtures" \
-            else self.cache_ttl
+        kind = (query or {}).get("kind")
+        if kind == "fixtures":
+            return 6 * 3600.0            # barely moves day-to-day
+        if kind == "element_summary":
+            # Read for COMPLETED-season history, which changes once a year.
+            # This is ~560 one-per-player requests, so caching it hard is what
+            # makes the multi-season prior store affordable at all.
+            return 24 * 3600.0
+        return self.cache_ttl
 
     def fetch(self, query: dict) -> Any:
         kind = (query or {}).get("kind", "bootstrap")

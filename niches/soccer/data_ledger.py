@@ -19,7 +19,8 @@ def layers_present(ctx: dict, b: dict, appearances, line_source) -> list[str]:
 
     - ``fpl``            the official FPL player record (rates + availability)
     - ``fpl_history``    per-gameweek history (recency), not just season totals
-    - ``prior_season``   last season's per-90s (the epoch-1 cold-start priors)
+    - ``prior_season``   a completed season's per-90s (the cold-start priors)
+    - ``multi_season``   TWO OR MORE completed seasons, recency-weighted
     - ``espn_box``       a real appearance sample from ESPN box lines
     - ``consensus_line`` a market consensus line priced this prop
     - ``odds_board_3way`` the 3-way board matched (win/draw/win → game script)
@@ -39,6 +40,11 @@ def layers_present(ctx: dict, b: dict, appearances, line_source) -> list[str]:
         pass
     if (b or {}).get("prior_season"):
         layers.append("prior_season")
+    try:
+        if int((b or {}).get("prior_seasons") or 0) >= 2:
+            layers.append("multi_season")
+    except (TypeError, ValueError):
+        pass
     if (b or {}).get("box_sample"):
         layers.append("espn_box")
     if str(line_source or "") == "consensus":

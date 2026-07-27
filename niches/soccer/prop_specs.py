@@ -46,6 +46,12 @@ class PropInputs:
     current_minutes: float | None = None
     prior_totals: dict = field(default_factory=dict)
     prior_minutes: float | None = None
+    # Per-stat prior minutes. Multi-season priors need this: expected goals
+    # weren't published for every season, so a player can have four seasons of
+    # saves behind him and only two of xG. Pairing each stat's total with the
+    # minutes of the seasons that actually reported it keeps the numerator and
+    # denominator over the same games. Falls back to ``prior_minutes``.
+    prior_minutes_by_stat: dict = field(default_factory=dict)
     # Match environment.
     env_factor: float = 1.0          # the game-script factor for this prop
     opponent_factor: float = 1.0     # per-stat opponent environment
@@ -67,7 +73,12 @@ class PropInputs:
             current_total=self.current_totals.get(stat),
             current_minutes=self.current_minutes,
             prior_total=self.prior_totals.get(stat),
-            prior_minutes=self.prior_minutes)
+            prior_minutes=self._prior_minutes(stat))
+
+    def _prior_minutes(self, stat: str):
+        """The minutes behind this stat's prior total — per-stat when the
+        multi-season store supplied them, else the player's overall."""
+        return self.prior_minutes_by_stat.get(stat, self.prior_minutes)
 
     def rate_source(self, stat: str) -> str:
         """'current' / 'prior' / 'baseline' — where ``rate(stat)`` came from."""
@@ -75,7 +86,7 @@ class PropInputs:
             current_total=self.current_totals.get(stat),
             current_minutes=self.current_minutes,
             prior_total=self.prior_totals.get(stat),
-            prior_minutes=self.prior_minutes)
+            prior_minutes=self._prior_minutes(stat))
 
     def rate_is_real(self, stat: str) -> bool:
         """Whether ``rate(stat)`` is about THIS PLAYER rather than about every
@@ -86,7 +97,7 @@ class PropInputs:
             current_total=self.current_totals.get(stat),
             current_minutes=self.current_minutes,
             prior_total=self.prior_totals.get(stat),
-            prior_minutes=self.prior_minutes)
+            prior_minutes=self._prior_minutes(stat))
 
 
 @dataclass(frozen=True)

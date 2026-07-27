@@ -297,6 +297,7 @@ def probe_fpl() -> None:
             print(f"  element-summary rows for {star.get('web_name')}: "
                   f"{len(hist)} (per-GW history"
                   f"{' — EMPTY until GW1 plays; history_past carries seasons' if not summ.get('history') else ''})")
+            _probe_season_depth(summ, star.get("web_name"))
         fixtures, _ = _get(f"{_FPL}/fixtures/")
         print(f"  fixtures: {len(fixtures)} rows; first kickoff "
               f"{(fixtures[0] or {}).get('kickoff_time') if fixtures else '?'}")
@@ -304,7 +305,29 @@ def probe_fpl() -> None:
         print(f"  FPL probe FAILED: {exc}")
 
 
-def _probe_v2_fields(els: list, positions: dict | None = None) -> None:
+def _probe_season_depth(summary: dict, who) -> None:
+    """HOW FAR BACK the history actually goes, and which stats each season
+    carries. The multi-season priors weight older seasons down rather than
+    discarding them, but a season can only contribute a stat it actually
+    published — FPL added expected goals partway through its history, and a
+    missing xG must never be read as 'he generated no chances'."""
+    past = summary.get("history_past") or []
+    if not past:
+        print("    season history: NONE (a first-season player, or the "
+              "endpoint changed)")
+        return
+    print(f"    season history for {who}: {len(past)} completed season(s) — "
+          f"{past[0].get('season_name')} … {past[-1].get('season_name')}")
+    for row in past:
+        mins = row.get("minutes") or 0
+        xg, goals = row.get("expected_goals"), row.get("goals_scored") or 0
+        try:
+            has_xg = xg is not None and not (float(xg) == 0.0 and goals > 0)
+        except (TypeError, ValueError):
+            has_xg = False
+        print(f"      {row.get('season_name'):>8}  {mins:>5} min · "
+              f"{goals:>2}G {row.get('assists') or 0:>2}A · "
+              f"xG {'PUBLISHED' if has_xg else 'not published (goals used)'}")
     """The model-v2 inputs: the published set-piece orders (M3) and the
     keeper's save-rate denominator (M2). Both are plain bootstrap fields — if
     FPL ever drops them the modules degrade to 'no role known' / the

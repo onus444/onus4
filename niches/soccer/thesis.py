@@ -158,6 +158,7 @@ def _player_angles(labels, ctx, game, p, board) -> list:
             current_minutes=p.get("current_minutes"),
             prior_totals=p.get("prior_totals") or {},
             prior_minutes=p.get("prior_minutes"),
+            prior_minutes_by_stat=p.get("prior_minutes_by_stat") or {},
             env_factor=(saves if spec.env == "saves" else attack),
             opponent_factor=_opp_factor(opp_env, p.get("opponent"),
                                         spec.stat) *
@@ -225,6 +226,7 @@ def _price(labels, ctx, game, p, spec, inp, board, minutes, availability,
         "layers_present": data_layers(ctx, {
             "fpl_record": p.get("fpl_record"),
             "prior_season": p.get("prior_totals"),
+            "prior_seasons": p.get("prior_seasons"),
             "box_sample": p.get("recent_values"),
             "board_matched": board.get("matched"),
             "has_roles": p.get("has_role_data"),

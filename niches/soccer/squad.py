@@ -31,7 +31,8 @@ _TOTALS = {"goal": "xg", "assists": "xa", "saves": "saves"}
 
 
 def build_squads(fpl_source, data, matches: list, now: float,
-                 registry: dict | None = None) -> dict:
+                 registry: dict | None = None,
+                 history: dict | None = None) -> dict:
     """``{players_by_game, fixture_calendar}`` for one scan.
 
     ``players_by_game`` maps ESPN match id → the player dicts the thesis
@@ -75,7 +76,7 @@ def build_squads(fpl_source, data, matches: list, now: float,
                                      calendar.get(team_id, []))
             for p in by_team.get(team_id, []):
                 entry = _player_entry(p, is_home, opponent, congested,
-                                      roles_available, registry)
+                                      roles_available, registry, history)
                 if entry is not None:
                     squad.append(entry)
         if squad:
@@ -84,7 +85,8 @@ def build_squads(fpl_source, data, matches: list, now: float,
 
 
 def _player_entry(p: dict, is_home: bool, opponent, congested: bool,
-                  roles_available: bool = False, registry: dict | None = None):
+                  roles_available: bool = False, registry: dict | None = None,
+                  history: dict | None = None):
     """One player's thesis input, or None when he can't be priced at all."""
     if str(p.get("availability") or "active") == "out":
         return None                     # ruled out — no prop, full stop
@@ -95,7 +97,11 @@ def _player_entry(p: dict, is_home: bool, opponent, congested: bool,
         return None
     minutes = float(p.get("minutes") or 0)
     apps = _appearances(minutes)
-    prior_totals = {stat: p.get(key) for stat, key in _TOTALS.items()}
+    # Priors: several completed seasons, recency-weighted, when the history
+    # store has warmed for this player. Otherwise FPL's bootstrap totals —
+    # which are CURRENT-season once a season is under way and reset to zero at
+    # the rollover, which is exactly the blindness the store exists to fix.
+    prior = _priors(p, history)
     # Shots aren't in FPL's payload; xG is the closest honest proxy for shot
     # VOLUME only in aggregate, so shots/SOT rely on the positional baseline
     # until per-match history accumulates. Stated, not hidden.
@@ -116,8 +122,10 @@ def _player_entry(p: dict, is_home: bool, opponent, congested: bool,
         "avg_minutes": (minutes / apps) if apps else None,
         "start_rate": _start_rate(p, apps),
         "appearances": apps,
-        "prior_totals": prior_totals,
-        "prior_minutes": minutes or None,
+        "prior_totals": prior["totals"],
+        "prior_minutes": prior["minutes"],
+        "prior_minutes_by_stat": prior["minutes_by_stat"],
+        "prior_seasons": prior["seasons"],
         "current_totals": {}, "current_minutes": None,
         "congested": congested,
         "has_role_data": roles_available,
@@ -127,6 +135,28 @@ def _player_entry(p: dict, is_home: bool, opponent, congested: bool,
         # not about him — the thesis reads it from the team-env table.
         "opp_sot_per90": None,
     }
+
+
+def _priors(p: dict, history: dict | None) -> dict:
+    """This player's prior raw material: several recency-weighted seasons from
+    the history store when it has warmed for him, else FPL's bootstrap totals.
+
+    The bootstrap path is the one that goes blind at the season rollover — its
+    totals reset to zero — so a warm store is strictly better and a cold one
+    is exactly today's behaviour."""
+    from niches.soccer.player_history_store import priors_for
+    entry = priors_for(history, p.get("player_id"))
+    if entry and entry.get("minutes"):
+        by_stat = dict(entry.get("minutes") or {})
+        return {"totals": dict(entry.get("totals") or {}),
+                # The overall figure is the deepest stat's sample — only a
+                # fallback for a stat the store has no minutes for.
+                "minutes": max(by_stat.values()),
+                "minutes_by_stat": by_stat,
+                "seasons": int(entry.get("seasons") or 0)}
+    minutes = float(p.get("minutes") or 0)
+    return {"totals": {stat: p.get(key) for stat, key in _TOTALS.items()},
+            "minutes": minutes or None, "minutes_by_stat": {}, "seasons": 0}
 
 
 def _save_rate(p: dict):
