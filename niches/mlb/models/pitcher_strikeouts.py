@@ -30,7 +30,8 @@ log = logging.getLogger(__name__)
 
 MODEL_NAME = "mlb_pitcher_strikeouts_v1"
 
-DEFAULT_IP_PER_START = 5.3
+# NB: there is deliberately no DEFAULT_IP_PER_START. A pitcher whose workload
+# we don't know is not priced — see _expected_ip.
 LEAGUE_BAT_K_PCT = 0.225
 _MIN_OPP_FACTOR = 0.80
 _MAX_OPP_FACTOR = 1.20
@@ -85,6 +86,10 @@ class MLBPitcherStrikeoutsModel(QuantModel):
         k9 = float(k9) * float(statcast_k) * pitch_mix_k
 
         expected_ip = _expected_ip(metadata, ip_per_start)
+        if expected_ip is None:
+            log.info("mlb_pitcher_strikeouts: abstaining on %s — no workload "
+                     "for %r", market.market_id, pitcher)
+            return None
         opp_factor = _opponent_factor(metadata)
         ump_factor = float(metadata.get("umpire_k_factor") or 1.0)
         lam = max(0.05, float(k9) * (expected_ip / 9.0) * opp_factor * ump_factor)
@@ -172,14 +177,24 @@ def _knowledge(context):
     return MLBPlayerKnowledge(repo, context.get("mlb_stats_api"))
 
 
-def _expected_ip(metadata, ip_per_start) -> float:
+def _expected_ip(metadata, ip_per_start) -> float | None:
+    """Tonight's projected innings, or None when we have no workload for this
+    pitcher at all.
+
+    This used to substitute a league-typical 5.3, which put a specific claim
+    about a named man's outing straight into the projection — a swingman who
+    goes three and an ace who goes seven priced identically. The sibling
+    ``pitcher_outs`` model has always abstained on exactly this input; the two
+    now agree (CLAUDE.md RULE 1)."""
     raw = metadata.get("expected_ip")
     if raw is None:
         raw = ip_per_start
+    if raw is None:
+        return None
     try:
-        ip = float(raw) if raw is not None else DEFAULT_IP_PER_START
+        ip = float(raw)
     except (TypeError, ValueError):
-        ip = DEFAULT_IP_PER_START
+        return None
     return max(_MIN_IP, min(_MAX_IP, ip))
 
 

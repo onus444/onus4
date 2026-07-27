@@ -28,7 +28,8 @@ def test_pure_starter_ip_per_start_is_trusted():
 
 def test_reliever_turned_starter_reports_no_workload():
     # 30 IP across 24 appearances but only 4 starts: IP÷GS says 7.5 "per
-    # start" — contaminated. The profile reports None → default (5.3) applies.
+    # start" — contaminated. The profile reports None, and nothing downstream
+    # substitutes a number for it any more.
     k9, ip_per_start, _ = _profile({"K9": 13.38, "IP": 30.0,
                                     "games_started": 4, "games_pitched": 24})
     assert ip_per_start is None
@@ -42,13 +43,21 @@ def test_missing_games_pitched_keeps_the_old_behavior():
     assert ip_per_start == 6.0
 
 
-def test_the_montgomery_class_now_prices_sanely():
-    """End math: with the contaminated 7.5 IP rejected, the same 13.38 K/9
-    prices ~7.9 expected K instead of 11.2 — still high, but no longer a
-    clamped-at-97% absurdity, and the market blend/firm-up handle the rest."""
-    from niches.mlb.models.pitcher_strikeouts import (DEFAULT_IP_PER_START,
-                                                      _expected_ip)
-    assert _expected_ip({}, None) == DEFAULT_IP_PER_START == 5.3
-    lam_before = 13.38 * (7.5 / 9.0)
-    lam_after = 13.38 * (5.3 / 9.0)
-    assert lam_before > 11 and lam_after < 8
+def test_a_pitcher_with_no_known_workload_is_not_priced_at_all():
+    """The Montgomery class, resolved honestly. A contaminated IP÷GS is
+    rejected upstream, and the strikeouts model then has NO workload for him —
+    so it abstains instead of substituting a league-typical 5.3 innings, which
+    was a specific claim about his outing built from nothing.
+
+    Its sibling ``pitcher_outs`` has always abstained on this exact input; the
+    two models now agree (CLAUDE.md RULE 1)."""
+    from niches.mlb.models.pitcher_outs import _expected_ip as outs_ip
+    from niches.mlb.models.pitcher_strikeouts import _expected_ip as k_ip
+
+    assert k_ip({}, None) is None
+    assert outs_ip({}, None) is None          # the model that always did this
+    # A real workload from either source still prices, and is clamped.
+    assert k_ip({"expected_ip": 6.0}, None) == 6.0
+    assert k_ip({}, 6.2) == 6.2
+    assert k_ip({"expected_ip": 12.0}, None) == 7.5     # sane ceiling
+    assert k_ip({"expected_ip": "junk"}, None) is None
