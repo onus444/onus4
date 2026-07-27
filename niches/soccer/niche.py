@@ -299,9 +299,15 @@ class SoccerNiche(Niche):
             "max_angles_per_game": cfg_get(self.config,
                                            f"{key}_max_angles_per_game", 20),
         }
-        # Squads: FPL rates + availability joined to this slate's matches.
+        # Identity FIRST: resolve every club's squad against its ESPN roster,
+        # because a player we can't tie to a real person must not be priced
+        # at all (CLAUDE.md RULE 1). Squads are then built behind that gate.
+        fpl_source = get_source("fpl_api")
+        registry = self._identity(data, fpl_source, matches)
+        ctx["identity"] = registry
         try:
-            ctx.update(build_squads(get_source("fpl_api"), data, matches, now))
+            ctx.update(build_squads(fpl_source, data, matches, now,
+                                    registry=registry))
         except Exception:  # noqa: BLE001
             log.exception("%s: squad build failed", self.name)
             ctx["players_by_game"] = {}
@@ -367,6 +373,33 @@ class SoccerNiche(Niche):
             except Exception:  # noqa: BLE001
                 log.exception("%s: %s read failed", self.name, state_key)
         return ctx
+
+    def _identity(self, data, fpl_source, matches: list) -> dict:
+        """The scan's resolved identity registry, with its coverage and its
+        ESPN→FPL map persisted. Best-effort in the sense that a failure yields
+        an EMPTY registry — which gates every player out rather than letting
+        unidentified ones through. Failing closed is the point."""
+        from niches.soccer.identity import merge
+        from niches.soccer.identity_registry import (build_slate_registry,
+                                                     record_coverage,
+                                                     record_map)
+        try:
+            rows = fpl_source.get({"kind": "bootstrap"}) or [] \
+                if fpl_source is not None else []
+            players = [r for r in rows if r.get("record_type") == "player"]
+            teams = {r.get("team_id"): r for r in rows
+                     if r.get("record_type") == "team"}
+            registry = build_slate_registry(data, players, teams, matches)
+        except Exception:  # noqa: BLE001
+            log.exception("%s: identity resolution failed", self.name)
+            return merge([])
+        cov = record_coverage(self.memory, self.league.key, registry)
+        record_map(self.memory, self.league.key, registry)
+        if cov.get("unresolved"):
+            log.info("%s: identity resolved %s/%s (%s unresolved)", self.name,
+                     cov.get("resolved"), cov.get("n_fpl"),
+                     cov.get("unresolved"))
+        return registry
 
     def _odds_board(self, matches: list) -> dict:
         """``{game_id: {home_dec, draw_dec, away_dec, total_point}}`` — the
@@ -536,13 +569,24 @@ class SoccerNiche(Niche):
         lines = data.box_player_lines(game_pk)
         if not lines:
             return 0                      # box not up yet — stay pending
-        by_id = {ln["player_id"]: ln for ln in lines if ln.get("player_id")}
-        by_name = {_name_key(ln.get("player")): ln for ln in lines}
+        # Join the box back to what we published by CONFIRMED identity: the
+        # scan resolved each ESPN athlete id to an FPL player id, so map the
+        # box lines through it. The old lookup compared an FPL id straight
+        # against an ESPN id — two different number spaces, so it could never
+        # legitimately match and, on a collision, would have graded the WRONG
+        # player. Names remain a secondary path: they either find the right
+        # person or nobody, which is a degrade rather than a fabrication.
+        from niches.soccer.identity import canonical
+        from niches.soccer.identity_registry import load_map
+        id_map = load_map(self.memory, self.league.key)
+        by_id = {fpl_id: ln for ln in lines
+                 if (fpl_id := id_map.get(ln.get("player_id"))) is not None}
+        by_name = {canonical(ln.get("player")): ln for ln in lines}
         from props_core.outcomes import thesis_won
         n = 0
         for row in repo.pending_for_game(game_pk):
             line = by_id.get(row.get("player_id")) \
-                or by_name.get(_name_key(row.get("player")))
+                or by_name.get(canonical(row.get("player")))
             if line is None:
                 continue
             if not line.get("played"):

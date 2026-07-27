@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 
+from niches.soccer.identity import espn_id_for, is_resolved
 from niches.soccer.minutes import is_congested
 from niches.soccer.roles import has_role_data, role_facts
 
@@ -29,12 +30,18 @@ log = logging.getLogger(__name__)
 _TOTALS = {"goal": "xg", "assists": "xa", "saves": "saves"}
 
 
-def build_squads(fpl_source, data, matches: list, now: float) -> dict:
+def build_squads(fpl_source, data, matches: list, now: float,
+                 registry: dict | None = None) -> dict:
     """``{players_by_game, fixture_calendar}`` for one scan.
 
     ``players_by_game`` maps ESPN match id → the player dicts the thesis
     reads. Empty when FPL is cold — the niche then publishes nothing for the
-    slate, which is the honest outcome (no squad data, no props)."""
+    slate, which is the honest outcome (no squad data, no props).
+
+    ``registry`` is the resolved identity registry. It is a HARD GATE: a
+    player we cannot tie to a specific real person is not priced at all
+    (CLAUDE.md RULE 1). Passing None disables the gate and is only for callers
+    that have no ESPN side to resolve against."""
     if fpl_source is None or not matches:
         return {"players_by_game": {}, "fixture_calendar": {}}
     rows = _fpl(fpl_source, {"kind": "bootstrap"})
@@ -68,7 +75,7 @@ def build_squads(fpl_source, data, matches: list, now: float) -> dict:
                                      calendar.get(team_id, []))
             for p in by_team.get(team_id, []):
                 entry = _player_entry(p, is_home, opponent, congested,
-                                      roles_available)
+                                      roles_available, registry)
                 if entry is not None:
                     squad.append(entry)
         if squad:
@@ -77,10 +84,15 @@ def build_squads(fpl_source, data, matches: list, now: float) -> dict:
 
 
 def _player_entry(p: dict, is_home: bool, opponent, congested: bool,
-                  roles_available: bool = False):
+                  roles_available: bool = False, registry: dict | None = None):
     """One player's thesis input, or None when he can't be priced at all."""
     if str(p.get("availability") or "active") == "out":
         return None                     # ruled out — no prop, full stop
+    if registry is not None and not is_resolved(registry, p.get("player_id")):
+        # We could not say WHICH REAL PERSON this row is. Publishing a
+        # confident number under a name we haven't confirmed is exactly the
+        # failure RULE 1 forbids, so he gets no prop rather than a guess.
+        return None
     minutes = float(p.get("minutes") or 0)
     apps = _appearances(minutes)
     prior_totals = {stat: p.get(key) for stat, key in _TOTALS.items()}
@@ -90,6 +102,10 @@ def _player_entry(p: dict, is_home: bool, opponent, congested: bool,
     roles = role_facts(p)
     return {
         "player": p.get("player"), "player_id": p.get("player_id"),
+        # The CONFIRMED ESPN athlete id for this same person. FPL ids and ESPN
+        # ids are different number spaces, so settlement must join on this and
+        # never on player_id (see niches/soccer/identity.py).
+        "espn_player_id": espn_id_for(registry, p.get("player_id")),
         # Set-piece duty, read from FPL's published orders (never guessed).
         **roles,
         "fpl_record": {"id": p.get("player_id")},

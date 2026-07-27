@@ -139,6 +139,7 @@ def probe_espn(date: str | None) -> str | None:
                           f"(id={who.get('id')}, starter={ent.get('starter')}"
                           f", subbedOut={ent.get('subbedOutFor') is not None})"
                           f"\n      stats({len(stats)}): {named}")
+            _probe_shot_coverage(rosters)
         players = (box.get("boxscore") or {}).get("players") or []
         print(f"  boxscore.players: {len(players)} team block(s)")
         sample_printed = False
@@ -194,6 +195,70 @@ def probe_espn(date: str | None) -> str | None:
         return None
 
 
+def _probe_shot_coverage(rosters: list) -> None:
+    """THE GATE FOR M4b: does ESPN actually populate per-player shot counts?
+
+    The first probe run printed a keeper and a centre-back — both legitimately
+    0 shots — which tells us nothing, and it showed SV=3 next to SHF=0, which
+    is a contradiction and hints some of these fields are stubbed. So look at
+    the WHOLE match: a real Premier League match has roughly 20-30 total shots
+    between the two sides. If the sum is 0, the field exists but carries no
+    data, and the per-player shot history M4b depends on cannot be built from
+    ESPN at all."""
+    print("\n  -- per-player shot coverage (the M4b gate) --")
+    rows: list[tuple] = []
+    for block in rosters or []:
+        for ent in block.get("roster") or []:
+            who = ent.get("athlete") or {}
+            vals = {}
+            for s in ent.get("stats") or []:
+                if not isinstance(s, dict):
+                    continue
+                for spelling in (s.get("abbreviation"), s.get("name")):
+                    if spelling:
+                        vals[str(spelling)] = s.get("displayValue")
+            rows.append((who.get("displayName"), vals))
+    if not rows:
+        print("    no roster entries — cannot judge")
+        return
+
+    def _n(v):
+        try:
+            return float(str(v).strip())
+        except (TypeError, ValueError):
+            return None
+
+    shots = [(_n(v.get("SHOT") or v.get("totalShots")), name)
+             for name, v in rows]
+    sog = [_n(v.get("SOG") or v.get("shotsOnTarget")) for _, v in rows]
+    present = [s for s, _ in shots if s is not None]
+    nonzero = [(s, n) for s, n in shots if s]
+    total = sum(present)
+    print(f"    players: {len(rows)} · SHOT field present on "
+          f"{len(present)} · non-zero on {len(nonzero)}")
+    print(f"    match total: {total:.0f} shots · "
+          f"{sum(s for s in sog if s):.0f} on target")
+    for s, name in sorted(nonzero, reverse=True)[:5]:
+        print(f"      {name}: {s:.0f} shots")
+    if total <= 0:
+        print("    ⚠ VERDICT: ESPN carries the shot COLUMNS but no shot DATA "
+              "for this match. M4b cannot be built on this source — the "
+              "per-player shot history needs another provider.")
+    elif total < 12:
+        print("    ⚠ VERDICT: suspiciously low for a real match — check a "
+              "second fixture before trusting it.")
+    else:
+        print("    ✓ VERDICT: real per-player shot data. M4b is buildable.")
+
+    # The keeper contradiction: saves without shots-faced means SHF is stubbed.
+    for name, v in rows:
+        sv, shf = _n(v.get("SV")), _n(v.get("SHF"))
+        if sv and not shf:
+            print(f"    note: {name} has SV={sv:.0f} but SHF={shf} — "
+                  "shotsFaced is unreliable, do not model off it")
+            break
+
+
 # ---------------------------------------------------------------------- FPL
 
 def probe_fpl() -> None:
@@ -203,6 +268,8 @@ def probe_fpl() -> None:
         els = boot.get("elements") or []
         teams = boot.get("teams") or []
         events = boot.get("events") or []
+        positions = {t.get("id"): t.get("singular_name_short")
+                     for t in boot.get("element_types") or []}
         print(f"players: {len(els)} · teams: {len(teams)} · "
               f"gameweeks: {len(events)}")
         if events:
@@ -217,7 +284,7 @@ def probe_fpl() -> None:
             missing = [f for f in need if f not in els[0]]
             print(f"  element fields required by the model: "
                   f"{'ALL PRESENT' if not missing else 'MISSING ' + str(missing)}")
-            _probe_v2_fields(els)
+            _probe_v2_fields(els, positions)
             star = max(els, key=lambda e: float(e.get("expected_goal_involvements")
                                                 or 0))
             print(f"  top xGI last season: {star.get('web_name')} "
@@ -237,7 +304,7 @@ def probe_fpl() -> None:
         print(f"  FPL probe FAILED: {exc}")
 
 
-def _probe_v2_fields(els: list) -> None:
+def _probe_v2_fields(els: list, positions: dict | None = None) -> None:
     """The model-v2 inputs: the published set-piece orders (M3) and the
     keeper's save-rate denominator (M2). Both are plain bootstrap fields — if
     FPL ever drops them the modules degrade to 'no role known' / the
@@ -252,13 +319,18 @@ def _probe_v2_fields(els: list) -> None:
     if takers:
         names = ", ".join(str(t.get("web_name")) for t in takers[:5])
         print(f"    e.g. {names}")
+    # ONLY goalkeepers. FPL awards goals_conceded to defenders and midfielders
+    # too, so filtering on the stat alone counts most of the league as keepers
+    # (the first run of this probe reported "296 keepers" for that reason).
+    pos = positions or {}
     keepers = [e for e in els
-               if e.get("saves") is not None
+               if str(pos.get(e.get("element_type")) or "") == "GKP"
+               and e.get("saves") is not None
                and e.get("goals_conceded") is not None
                and (e.get("saves") or 0) + (e.get("goals_conceded") or 0) >= 10]
     print(f"  keeper save-rate inputs (M2): saves+goals_conceded "
           f"{'PRESENT' if 'goals_conceded' in (els[0] or {}) else 'MISSING'} · "
-          f"{len(keepers)} keepers past the 10-shot floor")
+          f"{len(keepers)} GOALKEEPERS past the 10-shot floor")
     if keepers:
         best = max(keepers, key=lambda e: (e.get("saves") or 0)
                    / max(1, (e.get("saves") or 0) + (e.get("goals_conceded") or 0)))

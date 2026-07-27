@@ -16,6 +16,19 @@ def _iso(dt):
     return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+# ESPN athlete ids are six digits; FPL numbers its players 1..563. The two
+# never share a namespace, which is why identity has to be resolved by name —
+# so the fixtures keep them realistically far apart.
+_ESPN_ROSTERS = {
+    "359": [{"id": "231718", "displayName": "Kai Havertz",
+             "position": {"abbreviation": "F"}},
+            {"id": "148987", "displayName": "Hurt Guy",
+             "position": {"abbreviation": "M"}}],
+    "372": [{"id": "281564", "displayName": "Ben Wilson",
+             "position": {"abbreviation": "G"}}],
+}
+
+
 class _Espn:
     """ESPN stand-in: one match, whose status and box the test controls."""
 
@@ -23,9 +36,15 @@ class _Espn:
         self.status = "STATUS_SCHEDULED"
         self.kickoff = kickoff
         self.box = []
+        self.rosters = dict(_ESPN_ROSTERS)
 
     def get(self, q):
         kind = q.get("kind")
+        if kind == "roster":
+            # The identity spine: every published player is confirmed against
+            # this list before he can be priced.
+            items = self.rosters.get(str(q.get("team_id")), [])
+            return {"athletes": [{"items": [it]} for it in items]}
         if kind == "scoreboard":
             from core.slate_window import scoreboard_date
             if str(q.get("date")) != scoreboard_date(self.kickoff.timestamp()):

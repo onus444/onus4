@@ -228,6 +228,9 @@ def _price(labels, ctx, game, p, spec, inp, board, minutes, availability,
             "box_sample": p.get("recent_values"),
             "board_matched": board.get("matched"),
             "has_roles": p.get("has_role_data"),
+            # A confirmed ESPN athlete id means this row was tied to a real,
+            # specific person rather than name-matched hopefully.
+            "identity_confirmed": p.get("espn_player_id") is not None,
             "xi_confirmed": p.get("xi_confirmed")},
             p.get("appearances"), line_source),
         "prop_target": (f"{noun} {'1+' if mode == 'at_least' else f'O/U {line}'}"

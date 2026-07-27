@@ -81,6 +81,7 @@ def _print_sport(mem, sport: str) -> None:
               f"{m['line_misses']} line · {m['near_misses']} near / "
               f"{m['blowout_misses']} blowout")
 
+    _print_identity(mem, sport)
     _print_layers(mem, sport)
 
     # The bottom line: what WOULD the dial do today, and is it safe?
@@ -98,6 +99,31 @@ def _print_sport(mem, sport: str) -> None:
               f"(trust cuts the dial would apply: {cuts}).")
         print("  → SAFE TO FLIP once these verdicts have held STABLE across "
               "2-3 weekly autopsies. A single snapshot isn't proof.")
+
+
+def _print_identity(mem, sport: str) -> None:
+    """The identity block: what share of the league we can actually name.
+
+    This is a precondition, not a nice-to-have — an unresolved player is never
+    published, so a falling join rate shows up as a quietly shrinking board.
+    Reported so it can never be quiet."""
+    try:
+        cov = mem.system.get_system_state(f"{sport}_identity") or {}
+    except Exception:  # noqa: BLE001
+        return
+    if not cov.get("n_fpl"):
+        return
+    rate = cov.get("rate")
+    print(f"  identity: {cov.get('resolved')}/{cov.get('n_fpl')} players "
+          f"confirmed against the ESPN roster "
+          f"({_pct(rate)}) · {cov.get('unresolved')} unresolved")
+    by_rule = cov.get("by_rule") or {}
+    if by_rule:
+        print("    matched by: "
+              + ", ".join(f"{k} ×{v}" for k, v in sorted(by_rule.items())))
+    if rate is not None and rate < 0.90:
+        print("    ⚠ below 90% — every unresolved player is silently "
+              "unpublishable. Check the name aliases before blaming the model.")
 
 
 def _print_layers(mem, sport: str) -> None:
