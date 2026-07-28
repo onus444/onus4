@@ -22,6 +22,7 @@ def layers_present(ctx: dict, b: dict, appearances, line_source) -> list[str]:
     - ``prior_season``   a completed season's per-90s (the cold-start priors)
     - ``multi_season``   TWO OR MORE completed seasons, recency-weighted
     - ``espn_box``       a real appearance sample from ESPN box lines
+    - ``shot_history``   observed per-match shots (the only source there is)
     - ``consensus_line`` a market consensus line priced this prop
     - ``odds_board_3way`` the 3-way board matched (win/draw/win → game script)
     - ``xi_confirmed``   the starting XI was confirmed before we priced it
@@ -47,6 +48,8 @@ def layers_present(ctx: dict, b: dict, appearances, line_source) -> list[str]:
         pass
     if (b or {}).get("box_sample"):
         layers.append("espn_box")
+    if (b or {}).get("shot_history"):
+        layers.append("shot_history")
     if str(line_source or "") == "consensus":
         layers.append("consensus_line")
     if (b or {}).get("board_matched"):

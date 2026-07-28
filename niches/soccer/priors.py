@@ -126,7 +126,12 @@ def blended_rate(stat: str, position: str | None, *,
     sample it degrades to the positional baseline — never to a guess."""
     cur_m = _num(current_minutes) or 0.0
     prior = shrunk_rate(stat, position, prior_total, prior_minutes)
-    if cur_m <= 0:
+    # No current OBSERVATION of this stat → the prior stands alone. Without
+    # this the current-minutes figure would drag a positional baseline into a
+    # perfectly good prior: the shot history supplies minutes for shots and
+    # shots-on-target, and goals/assists would otherwise be blended toward
+    # their baseline on the strength of a sample that says nothing about them.
+    if cur_m <= 0 or _num(current_total) is None:
         return prior
     cur = shrunk_rate(stat, position, current_total, current_minutes)
     if _num(prior_minutes) is None or (_num(prior_minutes) or 0) <= 0:

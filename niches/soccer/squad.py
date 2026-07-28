@@ -32,7 +32,8 @@ _TOTALS = {"goal": "xg", "assists": "xa", "saves": "saves"}
 
 def build_squads(fpl_source, data, matches: list, now: float,
                  registry: dict | None = None,
-                 history: dict | None = None) -> dict:
+                 history: dict | None = None,
+                 shots: dict | None = None) -> dict:
     """``{players_by_game, fixture_calendar}`` for one scan.
 
     ``players_by_game`` maps ESPN match id → the player dicts the thesis
@@ -76,7 +77,8 @@ def build_squads(fpl_source, data, matches: list, now: float,
                                      calendar.get(team_id, []))
             for p in by_team.get(team_id, []):
                 entry = _player_entry(p, is_home, opponent, congested,
-                                      roles_available, registry, history)
+                                      roles_available, registry, history,
+                                      shots)
                 if entry is not None:
                     squad.append(entry)
         if squad:
@@ -86,7 +88,7 @@ def build_squads(fpl_source, data, matches: list, now: float,
 
 def _player_entry(p: dict, is_home: bool, opponent, congested: bool,
                   roles_available: bool = False, registry: dict | None = None,
-                  history: dict | None = None):
+                  history: dict | None = None, shots: dict | None = None):
     """One player's thesis input, or None when he can't be priced at all."""
     if str(p.get("availability") or "active") == "out":
         return None                     # ruled out — no prop, full stop
@@ -102,6 +104,13 @@ def _player_entry(p: dict, is_home: bool, opponent, congested: bool,
     # which are CURRENT-season once a season is under way and reset to zero at
     # the rollover, which is exactly the blindness the store exists to fix.
     prior = _priors(p, history)
+    # The shot tally is keyed by the CONFIRMED ESPN athlete id, and its
+    # minutes cover only the matches it actually observed him play — see
+    # shot_history's denominator rule.
+    from niches.soccer.shot_history import shot_rates
+    current_totals, current_minutes = shot_rates(
+        shots, espn_id_for(registry, p.get("player_id")),
+        (minutes / apps) if apps else None)
     # Shots aren't in FPL's payload; xG is the closest honest proxy for shot
     # VOLUME only in aggregate, so shots/SOT rely on the positional baseline
     # until per-match history accumulates. Stated, not hidden.
@@ -126,7 +135,9 @@ def _player_entry(p: dict, is_home: bool, opponent, congested: bool,
         "prior_minutes": prior["minutes"],
         "prior_minutes_by_stat": prior["minutes_by_stat"],
         "prior_seasons": prior["seasons"],
-        "current_totals": {}, "current_minutes": None,
+        # THIS season's observed shots — the only current-season sample soccer
+        # has, and the one thing that makes the shot props publishable.
+        "current_totals": current_totals, "current_minutes": current_minutes,
         "congested": congested,
         "has_role_data": roles_available,
         "recent_values": {},

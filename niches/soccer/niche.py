@@ -178,15 +178,16 @@ class SoccerNiche(Niche):
                       state_of=self._game_state)
 
     def _learn_team_env(self, data, recent: list) -> None:
-        """Fold every newly-finished match into the opponent-environment
-        store. Best-effort: a failure here costs the table its warmth for one
-        scan, never the slate."""
+        """Fold every newly-finished match into the learners that read boxes —
+        the opponent table and the per-player shot history — in ONE fetch
+        pass. Best-effort: a failure costs them warmth for one scan, never the
+        slate."""
         try:
-            from niches.soccer.team_env_store import refresh
-            refresh(self.memory, self.league.key, data,
+            from niches.soccer.match_harvest import harvest
+            harvest(self.memory, self.league.key, data,
                     [g for g in recent if self._game_state(g) == "final"])
         except Exception:  # noqa: BLE001
-            log.exception("%s: team-env refresh failed", self.name)
+            log.exception("%s: match harvest failed", self.name)
 
     @staticmethod
     def _dedupe(games: list) -> list:
@@ -306,9 +307,15 @@ class SoccerNiche(Niche):
         registry = self._identity(data, fpl_source, matches)
         ctx["identity"] = registry
         history = self._player_history(fpl_source, registry)
+        # Shots and shots-on-target have no FPL source at all — this tally,
+        # harvested from boxes the scan already fetched, is the only thing
+        # that makes those two props publishable.
+        from niches.soccer.match_harvest import load as load_harvest
+        shots = load_harvest(self.memory, key, "shot_history")
         try:
             ctx.update(build_squads(fpl_source, data, matches, now,
-                                    registry=registry, history=history))
+                                    registry=registry, history=history,
+                                    shots=shots))
         except Exception:  # noqa: BLE001
             log.exception("%s: squad build failed", self.name)
             ctx["players_by_game"] = {}
@@ -316,10 +323,10 @@ class SoccerNiche(Niche):
         # The per-stat opponent environment, built from the store the scan
         # already refreshed. Cold (matchday 1) → empty → every factor 1.0.
         try:
+            from niches.soccer.match_harvest import load as load_harvest
             from niches.soccer.team_env import build_team_env
-            from niches.soccer.team_env_store import load as load_team_env
-            ctx["opponent_env"] = build_team_env(load_team_env(self.memory,
-                                                               key))
+            ctx["opponent_env"] = build_team_env(
+                load_harvest(self.memory, key, "team_env"))
         except Exception:  # noqa: BLE001
             log.exception("%s: team-env build failed", self.name)
             ctx["opponent_env"] = {}
