@@ -33,7 +33,7 @@ from typing import Any
 
 from config import cfg_get
 from data_sources.base import DataSource, SourceHealth
-from data_sources.quota import MonthlyCreditBudget
+from data_sources.odds_credit_pool import CreditPool, KeyTier
 
 log = logging.getLogger(__name__)
 
@@ -75,15 +75,28 @@ class TheOddsAPISource(DataSource):
         self.base_url = cfg_get(config, "the_odds_api_base",
                                 "https://api.the-odds-api.com/v4").rstrip("/")
         self.api_key = cfg_get(config, "the_odds_api_key", "")
-        self.has_key = bool(self.api_key)
         self.regions = cfg_get(config, "the_odds_api_regions", "us")
         self.markets = cfg_get(config, "the_odds_api_markets",
                                ["h2h", "totals"])
         self.cache_ttl = float(cfg_get(config, "the_odds_api_cache_seconds",
                                        3600.0))
         budget = cfg_get(config, "the_odds_api_monthly_credit_budget", 480)
-        # SHARED across instances — the provider meters per key, not per sport.
-        self.budget = MonthlyCreditBudget(_BUDGET_KEY, budget, memory=memory)
+        # TWO keys, spent free-first. The provider grants 500 free credits a
+        # month on a SEPARATE key alongside a paid plan, and unspent free
+        # credits are simply gone at the rollover — so they go first. Each key
+        # is metered under its own name (separate allowances at the provider),
+        # and BOTH meters are shared across sport instances, because the
+        # provider meters per KEY, not per sport.
+        self.pool = CreditPool([
+            KeyTier(meter=f"{_BUDGET_KEY}_free",
+                    key=cfg_get(config, "the_odds_api_free_key", ""),
+                    budget=int(cfg_get(
+                        config, "the_odds_api_free_monthly_credit_budget",
+                        480) or 0)),
+            KeyTier(meter=_BUDGET_KEY, key=self.api_key,
+                    budget=int(budget or 0)),
+        ], memory=memory)
+        self.has_key = self.pool.has_key
         # Player props / event-odds seam, off by default.
         self.event_odds_enabled = bool(
             cfg_get(config, "the_odds_api_event_odds_enabled", False))
@@ -113,16 +126,17 @@ class TheOddsAPISource(DataSource):
             # Only featured-market odds are supported in Phase A.
             return {"backend": "unsupported", "kind": kind, "data": []}
         cost = self._estimated_cost()
-        if not self.budget.can_spend(cost):
-            log.warning("the_odds_api: monthly credit budget exhausted "
-                        "(used=%d, budget=%d) — degrading to no consensus until "
-                        "next month", self.budget.used(), self.budget.budget)
+        tier = self.pool.select(cost)
+        if tier is None:
+            log.warning("the_odds_api: every monthly allowance is spent (%s) — "
+                        "degrading to no consensus until next month",
+                        self.pool.describe())
             return {"backend": "rate_limited", "data": []}
         markets = ",".join(self.markets) if isinstance(
             self.markets, (list, tuple)) else str(self.markets)
         url = f"{self.base_url}/sports/{self.sport_key}/odds"
         params = {"regions": self.regions, "markets": markets,
-                  "oddsFormat": "decimal", "apiKey": self.api_key}
+                  "oddsFormat": "decimal", "apiKey": tier.key}
         try:
             resp = self._session.get(url, params=params, timeout=15.0)
             resp.raise_for_status()
@@ -134,7 +148,7 @@ class TheOddsAPISource(DataSource):
         # else by our estimate — never trust the header over our own running sum.
         last = _header_int(resp, "x-requests-last")
         remaining = _header_int(resp, "x-requests-remaining")
-        self.budget.record(last if last is not None else cost, remaining)
+        self.pool.record(tier, last if last is not None else cost, remaining)
         return {"backend": "api", "kind": kind, "data": data}
 
     def _event_odds_cost(self, markets) -> int:
@@ -157,12 +171,13 @@ class TheOddsAPISource(DataSource):
         if not date:
             return {"backend": "error", "kind": "historical_events",
                     "data": [], "detail": "no date"}
-        if not self.budget.can_spend(1):
+        tier = self.pool.select(1)
+        if tier is None:
             return {"backend": "rate_limited", "kind": "historical_events",
                     "data": []}
         url = f"{self.base_url}/historical/sports/{self.sport_key}/events"
-        params = {"date": str(date), "apiKey": self.api_key}
-        return self._get_and_record(url, params, "historical_events", 1)
+        params = {"date": str(date), "apiKey": tier.key}
+        return self._get_and_record(url, params, "historical_events", 1, tier)
 
     def _fetch_historical_event_odds(self, query: dict) -> Any:
         """One game's player-prop odds AS OF a past instant (``date`` ISO-8601)
@@ -176,10 +191,10 @@ class TheOddsAPISource(DataSource):
                     "data": [], "detail": "need event_id + date"}
         markets = query.get("markets") or self.player_prop_markets
         cost = self.historical_event_odds_cost(markets)
-        if not self.budget.can_spend(cost):
-            log.warning("the_odds_api: budget exhausted — skipping historical "
-                        "odds for %s (used=%d/%d)", event_id,
-                        self.budget.used(), self.budget.budget)
+        tier = self.pool.select(cost)
+        if tier is None:
+            log.warning("the_odds_api: allowances spent — skipping historical "
+                        "odds for %s (%s)", event_id, self.pool.describe())
             return {"backend": "rate_limited", "kind": "historical_event_odds",
                     "data": []}
         mkts = ",".join(markets) if isinstance(markets, (list, tuple)) \
@@ -187,11 +202,12 @@ class TheOddsAPISource(DataSource):
         url = (f"{self.base_url}/historical/sports/{self.sport_key}/events/"
                f"{event_id}/odds")
         params = {"date": str(date), "regions": self.regions, "markets": mkts,
-                  "oddsFormat": "decimal", "apiKey": self.api_key}
-        return self._get_and_record(url, params, "historical_event_odds", cost)
+                  "oddsFormat": "decimal", "apiKey": tier.key}
+        return self._get_and_record(url, params, "historical_event_odds", cost,
+                                    tier)
 
     def _get_and_record(self, url: str, params: dict, kind: str,
-                        est_cost: int) -> Any:
+                        est_cost: int, tier) -> Any:
         """Shared GET + budget accounting for the historical endpoints."""
         try:
             resp = self._session.get(url, params=params, timeout=20.0)
@@ -203,7 +219,8 @@ class TheOddsAPISource(DataSource):
                     "detail": str(exc)[:200]}
         last = _header_int(resp, "x-requests-last")
         remaining = _header_int(resp, "x-requests-remaining")
-        self.budget.record(last if last is not None else est_cost, remaining)
+        self.pool.record(tier, last if last is not None else est_cost,
+                         remaining)
         return {"backend": "api", "kind": kind, "data": data}
 
     def _fetch_event_odds(self, query: dict) -> Any:
@@ -219,16 +236,16 @@ class TheOddsAPISource(DataSource):
                     "detail": "no event_id"}
         markets = query.get("markets") or self.player_prop_markets
         cost = self._event_odds_cost(markets)
-        if not self.budget.can_spend(cost):
-            log.warning("the_odds_api: budget exhausted — skipping event-odds "
-                        "for %s (used=%d/%d)", event_id, self.budget.used(),
-                        self.budget.budget)
+        tier = self.pool.select(cost)
+        if tier is None:
+            log.warning("the_odds_api: allowances spent — skipping event-odds "
+                        "for %s (%s)", event_id, self.pool.describe())
             return {"backend": "rate_limited", "kind": "event_odds", "data": []}
         mkts = ",".join(markets) if isinstance(markets, (list, tuple)) \
             else str(markets)
         url = f"{self.base_url}/sports/{self.sport_key}/events/{event_id}/odds"
         params = {"regions": self.regions, "markets": mkts,
-                  "oddsFormat": "decimal", "apiKey": self.api_key}
+                  "oddsFormat": "decimal", "apiKey": tier.key}
         try:
             resp = self._session.get(url, params=params, timeout=15.0)
             resp.raise_for_status()
@@ -239,7 +256,7 @@ class TheOddsAPISource(DataSource):
                     "detail": str(exc)[:200]}
         last = _header_int(resp, "x-requests-last")
         remaining = _header_int(resp, "x-requests-remaining")
-        self.budget.record(last if last is not None else cost, remaining)
+        self.pool.record(tier, last if last is not None else cost, remaining)
         return {"backend": "api", "kind": "event_odds", "data": data}
 
     def normalize(self, raw: Any) -> list[dict]:
@@ -437,14 +454,14 @@ class TheOddsAPISource(DataSource):
             return SourceHealth(self.name, False, 0.0,
                                 detail="no THE_ODDS_API_KEY — MLB runs without "
                                        "bookmaker consensus")
-        if not self.budget.can_spend(self._estimated_cost()):
+        if self.pool.select(self._estimated_cost()) is None:
             return SourceHealth(
                 self.name, False, 0.0,
-                detail=f"monthly credit budget spent (used={self.budget.used()}/"
-                       f"{self.budget.budget}); resumes next month")
+                detail=f"every monthly allowance spent ({self.pool.describe()})"
+                       "; resumes next month")
         # Don't burn a credit on a health probe — report healthy by configuration.
         return SourceHealth(self.name, True, 0.0,
-                            detail=f"budget {self.budget.remaining()} credits "
+                            detail=f"{self.pool.remaining()} credits "
                                    f"remaining this month",
                             last_success_at=self._last_success_at)
 

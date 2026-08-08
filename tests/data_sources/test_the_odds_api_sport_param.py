@@ -18,9 +18,10 @@ def _cfg(**over):
     return types.SimpleNamespace(**base)
 
 
-def _wnba(cfg=None):
+def _wnba(cfg=None, memory=None):
     return TheOddsAPISource(
-        cfg or _cfg(), sport_key="basketball_wnba", name="the_odds_api_wnba",
+        cfg or _cfg(), memory=memory,
+        sport_key="basketball_wnba", name="the_odds_api_wnba",
         default_prop_markets=["player_points", "player_threes"])
 
 
@@ -65,11 +66,27 @@ def test_default_instance_is_unchanged_mlb():
 
 
 def test_instances_share_one_budget_bucket():
-    # The provider meters per API KEY: both instances must draw from the same
-    # tracked pool, so spend on one is visible to the other.
-    mlb = TheOddsAPISource(_cfg())
-    wnba = _wnba()
-    assert mlb.budget.source_name == wnba.budget.source_name == "the_odds_api"
+    """The provider meters per API KEY, not per sport, so both instances must
+    draw from the same tracked allowances — spend on one is visible to the
+    other. That still holds now that there are TWO keys: each has its own
+    meter, and both meters are shared across every sport instance."""
+    from store.market_memory import MarketMemory
+    mem = MarketMemory(":memory:")
+    try:
+        mlb = TheOddsAPISource(_cfg(), memory=mem)
+        wnba = _wnba(memory=mem)
+        meters = [s["meter"] for s in mlb.pool.snapshot()]
+        assert meters == [s["meter"] for s in wnba.pool.snapshot()]
+        assert "the_odds_api" in meters
+
+        # Spend on the MLB instance; the WNBA instance sees it gone. The
+        # sharing is through the durable counter, which is why this needs a
+        # real store — two instances with no memory keep separate tallies.
+        before = wnba.pool.remaining()
+        mlb.pool.record(mlb.pool.select(1), 3)
+        assert wnba.pool.remaining() == before - 3
+    finally:
+        mem.close()
 
 
 def test_basketball_player_props_survive_the_parser():

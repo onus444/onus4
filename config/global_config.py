@@ -447,6 +447,14 @@ class GlobalConfig:
         self.the_odds_api_enabled = True
         self.the_odds_api_key = os.environ.get("THE_ODDS_API_KEY", "") \
             or os.environ.get("ODDS_API_KEY", "")
+        # The provider grants 500 free credits a month on a SEPARATE key
+        # alongside a paid plan. Unspent free credits are gone at the rollover,
+        # so the pool spends this one FIRST and only then touches the paid
+        # allowance. Optional — leave it unset and nothing changes.
+        self.the_odds_api_free_key = os.environ.get(
+            "THE_ODDS_API_FREE_KEY", "")
+        # 480 of the 500, the same headroom the paid budget leaves.
+        self.the_odds_api_free_monthly_credit_budget = 480
         self.the_odds_api_base = os.environ.get(
             "THE_ODDS_API_URL", "https://api.the-odds-api.com/v4")
         self.the_odds_api_regions = "us"        # bookmaker region for consensus

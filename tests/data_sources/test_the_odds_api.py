@@ -48,7 +48,8 @@ def test_source_no_key_degrades():
 
 def test_source_budget_spent_returns_rate_limited():
     src = TheOddsAPISource(_cfg(the_odds_api_monthly_credit_budget=1))
-    src.budget.record(1)  # spend the whole month's budget
+    # Spend the whole month's allowance through the pool that guards it.
+    src.pool.record(src.pool.select(1), 1)
     out = src.fetch({"kind": "odds"})
     assert out["backend"] == "rate_limited"
     assert src.normalize(out) == []
@@ -71,7 +72,7 @@ def test_event_odds_budget_spent_returns_rate_limited():
     src = TheOddsAPISource(_cfg(the_odds_api_event_odds_enabled=True,
                                 the_odds_api_monthly_credit_budget=1,
                                 the_odds_api_player_prop_markets=["batter_home_runs"]))
-    src.budget.record(1)
+    src.pool.record(src.pool.select(1), 1)
     out = src.fetch({"kind": "event_odds", "event_id": "g1"})
     assert out["backend"] == "rate_limited"
     assert src.normalize(out) == []
@@ -207,7 +208,7 @@ def test_historical_event_odds_cost_is_10x():
 
 def test_historical_fetches_are_budget_gated():
     src = TheOddsAPISource(_cfg(the_odds_api_monthly_credit_budget=5))
-    src.budget.record(5)                       # budget spent
+    src.pool.record(src.pool.select(1), 5)     # allowance spent
     ev = src.fetch({"kind": "historical_events", "date": "2026-07-02T22:45:00Z"})
     assert ev["backend"] == "rate_limited"
     odds = src.fetch({"kind": "historical_event_odds", "event_id": "e1",
