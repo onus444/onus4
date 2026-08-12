@@ -168,6 +168,11 @@ class SoccerNiche(Niche):
         from core.slate_window import scoreboard_date
         for days_back in (0, 1, 2):
             raw += list(data.slate(scoreboard_date(now - days_back * 86400.0)))
+            if days_back == 0:
+                # Today's fetch is the one that decides the board; capture its
+                # outcome before the history calls overwrite it, so a refused
+                # feed is published as a source error rather than an empty day.
+                self._slate_error = getattr(data, "last_slate_error", None)
         return self._dedupe(raw)
 
     def _todays_slate(self, recent: list, now: float) -> list[dict]:
@@ -572,10 +577,16 @@ class SoccerNiche(Niche):
 
     def _publish_board(self, board_games: list, now: float) -> None:
         key = self.league.key
+        # See the basketball niche: "we looked and there are no fixtures" and
+        # "we could not look" must never render identically on the site.
+        slate_error = getattr(self, "_slate_error", None)
         try:
             from niches.soccer.epoch import MODEL_EPOCH
             self.memory.system.set_system_state(
-                f"{key}_live_board", {"as_of": now, "games": board_games})
+                f"{key}_live_board",
+                {"as_of": now, "games": board_games,
+                 "slate_status": "source_error" if slate_error else "ok",
+                 "slate_error": slate_error})
             self.memory.system.set_system_state(f"{key}_angle_metrics", {
                 "as_of": now, "scanned_games": len(board_games)})
             self.memory.system.set_system_state(f"{key}_model_epoch",

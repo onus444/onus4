@@ -54,6 +54,12 @@ def build_feed(memory, board: dict | None = None,
         "date_ct": date_ct,
         "disclaimer": DISCLAIMER,
         "scan": _scan_block(board, scan_interval_seconds),
+        # Whether the slate behind ``games`` was actually READ. "ok" = we looked;
+        # "source_error" = the upstream feed refused us and this document's empty
+        # game list means nothing. Additive; absent/unknown reads as "ok" so every
+        # existing consumer is unaffected.
+        "slate_status": (board or {}).get("slate_status") or "ok",
+        "slate_error": (board or {}).get("slate_error"),
         "throughput": _throughput(memory, games, angles, sport),
         "games": games,
         "angles": angles,

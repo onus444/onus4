@@ -70,6 +70,10 @@ class SoccerData:
     def __init__(self, source, league: LeagueSpec) -> None:
         self._src = source
         self.league = league
+        # Why the last slate fetch came back empty, when it FAILED rather than
+        # legitimately finding no matches — see BasketballData for the rationale
+        # (a refused feed must never read as a quiet off-day).
+        self.last_slate_error: str | None = None
 
     def _q(self, **kw) -> dict:
         return {"sport": self.league.espn_sport,
@@ -81,9 +85,14 @@ class SoccerData:
         shared game-record shape every niche's slate window reads."""
         try:
             rows = self._src.get(self._q(kind="scoreboard", date=date)) or []
-        except Exception:  # noqa: BLE001 — a dead feed ≠ a crash
-            log.info("%s: scoreboard fetch failed", self.league.key)
+        except Exception as exc:  # noqa: BLE001 — a dead feed ≠ a crash
+            # LOUD: see BasketballData.slate — a refused feed is a broken slate,
+            # never an empty one.
+            self.last_slate_error = f"{type(exc).__name__}: {exc}"
+            log.warning("%s: scoreboard fetch FAILED (%s) — board will show a "
+                        "source error, not an empty slate", self.league.key, exc)
             return []
+        self.last_slate_error = None
         return [r for r in rows if r.get("record_type") == "game"]
 
     def game_status(self, game_id) -> str:

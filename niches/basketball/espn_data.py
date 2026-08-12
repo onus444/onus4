@@ -39,23 +39,36 @@ class BasketballData:
     def __init__(self, source, league: LeagueSpec) -> None:
         self._src = source
         self.league = league
+        # Why the last slate fetch returned nothing, when it FAILED rather than
+        # legitimately finding no games. A refused feed and a real off-day are
+        # both "zero games" to a caller; only this tells them apart, so the
+        # board can say "source down" instead of inventing a quiet rest day.
+        self.last_slate_error: str | None = None
 
     # ------------------------------------------------------------- slate
     def slate(self, date: str | None = None) -> list[dict]:
         """The day's games as the source's normalized game records
         (game_id/teams/ids/datetime/status). Empty on failure."""
         if self._src is None:
+            self.last_slate_error = "no data source configured"
             return []
         q = {"kind": "scoreboard", "sport": self.league.espn_sport,
              "league": self.league.espn_league}
         if date:
             q["date"] = date
         try:
-            return [r for r in self._src.get(q)
-                    if r.get("record_type") == "game"]
-        except Exception as exc:  # noqa: BLE001
-            log.info("basketball: slate fetch failed: %s", exc)
+            rows = self._src.get(q)
+        except Exception as exc:  # noqa: BLE001 — a dead feed ≠ a crash
+            # LOUD: a fetch failure is a broken slate, not an empty one. Logged
+            # at warning and recorded so the board can show it (a silent [] here
+            # is indistinguishable from a genuine off-day — the exact bug that
+            # hid a 403 behind "no games today").
+            self.last_slate_error = f"{type(exc).__name__}: {exc}"
+            log.warning("%s: slate fetch FAILED (%s) — board will show a source "
+                        "error, not an empty slate", self.league.key, exc)
             return []
+        self.last_slate_error = None
+        return [r for r in rows if r.get("record_type") == "game"]
 
     # ---------------------------------------------------------- box lines
     def box_player_lines(self, game_id) -> list[dict]:

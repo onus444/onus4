@@ -46,6 +46,10 @@ class DataSource(abc.ABC):
     description: str = ""               # surfaced to the AI orchestrator
     min_request_interval: float = 1.0   # seconds between live HTTP calls
     cache_ttl: float = 300.0            # seconds
+    # How we identify ourselves. Honest by default. A source sets this to None
+    # when the upstream edge REFUSES a custom agent (see ESPNSource) — requests'
+    # own default is then left in place rather than spoofing a browser.
+    user_agent: str | None = "onus4/0.1 (research bot)"
 
     def __init__(self) -> None:
         self._cache: dict[str, tuple[float, list[dict]]] = {}
@@ -53,7 +57,8 @@ class DataSource(abc.ABC):
         self._last_request_at = 0.0
         self._last_success_at = 0.0
         self._session = requests.Session()
-        self._session.headers["User-Agent"] = "onus4/0.1 (research bot)"
+        if self.user_agent is not None:
+            self._session.headers["User-Agent"] = self.user_agent
 
     # ------------------------------------------------------------------ API
     @abc.abstractmethod

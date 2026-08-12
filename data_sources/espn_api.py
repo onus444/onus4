@@ -69,6 +69,15 @@ class ESPNSource(DataSource):
     )
     min_request_interval = 1.0
     cache_ttl = 600.0
+    # ESPN's edge REFUSES our identifying agent: verified live against
+    # site.api.espn.com/.../wnba/scoreboard from the production host —
+    #   "onus4/0.1 (research bot)" -> 403, 0 events
+    #   "Mozilla/5.0"              -> 403, 0 events   (spoofing does NOT help)
+    #   requests' own default      -> 200, full slate
+    # so we send no custom agent here. This 403 was silently swallowed into an
+    # empty slate, which read on the board as "no games today" for every ESPN
+    # sport (WNBA, EPL) while the games plainly existed.
+    user_agent = None
 
     def __init__(self, config=None) -> None:
         super().__init__()

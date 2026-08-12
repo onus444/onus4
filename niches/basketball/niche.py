@@ -125,7 +125,7 @@ class BasketballNiche(Niche):
         data = self._data()
         if data is None:
             return
-        games = self._todays_slate(data, now)
+        games, slate_error = self._todays_slate(data, now)
         board_games: list[dict] = []
         ctx = self._build_ctx(data, games) if games else {}
         for game in games:
@@ -148,19 +148,29 @@ class BasketballNiche(Niche):
                     log.exception("%s: publish failed for %s", self.name,
                                   game.get("game_id"))
             board_games.append(entry)
-        self._publish_board(board_games, now)
+        self._publish_board(board_games, now, slate_error=slate_error)
 
-    def _todays_slate(self, data, now: float) -> list[dict]:
-        """Today's board window: TODAY's games fetched by the Central date
-        (scheduled games appear in the morning, well before angles), unioned
-        with any still-live game that started before midnight, with prior-day
-        finals aged out — the shared ``slate_window`` rule, so the board rolls at
-        the day boundary instead of serving yesterday's slate."""
+    def _todays_slate(self, data, now: float) -> tuple[list[dict], str | None]:
+        """Today's board window plus WHY it's empty when it is: TODAY's games
+        fetched by the Central date (scheduled games appear in the morning, well
+        before angles), unioned with any still-live game that started before
+        midnight, with prior-day finals aged out — the shared ``slate_window``
+        rule, so the board rolls at the day boundary instead of serving
+        yesterday's slate.
+
+        Returns ``(games, slate_error)``. ``slate_error`` is set only when
+        TODAY's fetch actually FAILED — an off-day returns ``(…, None)``. The
+        caller stamps it on the board so a refused feed can never be published
+        as a quiet 'no games today'."""
         from core.slate_window import scoreboard_date, slate_day, window
         raw = list(data.slate(scoreboard_date(now)))          # today, explicitly
+        # Today's fetch is the one that decides the board; capture its outcome
+        # before the spillover call overwrites it.
+        slate_error = getattr(data, "last_slate_error", None)
         raw += list(data.slate(scoreboard_date(now - 86400.0)))  # live spillover
-        return window(self._dedupe(raw), today_iso=slate_day(now),
-                      state_of=self._game_state)
+        games = window(self._dedupe(raw), today_iso=slate_day(now),
+                       state_of=self._game_state)
+        return games, slate_error
 
     @staticmethod
     def _dedupe(games: list) -> list:
@@ -562,9 +572,15 @@ class BasketballNiche(Niche):
             except Exception:  # noqa: BLE001 — one row ≠ lose the batch
                 log.exception("%s: thesis record failed", self.name)
 
-    def _publish_board(self, board_games: list, now: float) -> None:
+    def _publish_board(self, board_games: list, now: float,
+                       slate_error: str | None = None) -> None:
         key = self.league.key
-        board = {"as_of": now, "games": board_games}
+        # ``slate_status`` separates "we looked and there are no games" from
+        # "we could not look" — the site must never render a source failure as
+        # a calm empty slate.
+        board = {"as_of": now, "games": board_games,
+                 "slate_status": "source_error" if slate_error else "ok",
+                 "slate_error": slate_error}
         try:
             from niches.basketball.epoch import MODEL_EPOCH
             self.memory.system.set_system_state(f"{key}_live_board", board)
