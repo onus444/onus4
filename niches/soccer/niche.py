@@ -131,7 +131,7 @@ class SoccerNiche(Niche):
         data = self._data()
         if data is None:
             return
-        recent = self._recent_games(data, now)
+        recent, slate_error = self._recent_games(data, now)
         # Learn from what already finished BEFORE building today's board — a
         # day with no fixtures still has yesterday's finals to record, so this
         # can't live inside the ctx build (which only runs when there's a
@@ -157,23 +157,27 @@ class SoccerNiche(Niche):
                     log.exception("%s: publish failed for %s", self.name,
                                   game.get("game_id"))
             board_games.append(entry)
-        self._publish_board(board_games, now)
+        self._publish_board(board_games, now, slate_error=slate_error)
 
-    def _recent_games(self, data, now: float) -> list[dict]:
-        """Today's scoreboard plus the two days behind it, deduped. Today's
-        rows become the board; the finished ones behind it are what the
-        team-env table learns from. Three days rather than one so a restart or
-        a scan gap doesn't silently lose a matchday's boxes."""
+    def _recent_games(self, data, now: float) -> tuple[list[dict], str | None]:
+        """Today's scoreboard plus the two days behind it, deduped, AND whether
+        today's fetch failed. Today's rows become the board; the finished ones
+        behind it are what the team-env table learns from. Three days rather
+        than one so a restart or a scan gap doesn't silently lose a matchday's
+        boxes.
+
+        Returns ``(games, slate_error)``. ``slate_error`` is set only when
+        TODAY's fetch actually FAILED — a real off-day returns ``(…, None)``."""
         raw: list[dict] = []
+        slate_error = None
         from core.slate_window import scoreboard_date
         for days_back in (0, 1, 2):
             raw += list(data.slate(scoreboard_date(now - days_back * 86400.0)))
             if days_back == 0:
-                # Today's fetch is the one that decides the board; capture its
-                # outcome before the history calls overwrite it, so a refused
-                # feed is published as a source error rather than an empty day.
-                self._slate_error = getattr(data, "last_slate_error", None)
-        return self._dedupe(raw)
+                # Today's fetch decides the board; capture its outcome before
+                # the history calls overwrite it.
+                slate_error = getattr(data, "last_slate_error", None)
+        return self._dedupe(raw), slate_error
 
     def _todays_slate(self, recent: list, now: float) -> list[dict]:
         """Today's board window — the SHARED slate rule, so the board rolls at
@@ -575,18 +579,16 @@ class SoccerNiche(Niche):
             except Exception:  # noqa: BLE001
                 log.exception("%s: thesis record failed", self.name)
 
-    def _publish_board(self, board_games: list, now: float) -> None:
+    def _publish_board(self, board_games: list, now: float,
+                       slate_error: str | None = None) -> None:
+        from core.slate_status import stamp
         key = self.league.key
-        # See the basketball niche: "we looked and there are no fixtures" and
-        # "we could not look" must never render identically on the site.
-        slate_error = getattr(self, "_slate_error", None)
         try:
             from niches.soccer.epoch import MODEL_EPOCH
+            # The shared rule owns "was this slate readable" — core.slate_status.
             self.memory.system.set_system_state(
                 f"{key}_live_board",
-                {"as_of": now, "games": board_games,
-                 "slate_status": "source_error" if slate_error else "ok",
-                 "slate_error": slate_error})
+                {"as_of": now, "games": board_games, **stamp(slate_error)})
             self.memory.system.set_system_state(f"{key}_angle_metrics", {
                 "as_of": now, "scanned_games": len(board_games)})
             self.memory.system.set_system_state(f"{key}_model_epoch",

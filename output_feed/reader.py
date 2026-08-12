@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import time
 
+from core.slate_status import status_of as slate_status_of
 from output_feed.schema import (DISCLAIMER, FEED_VERSION, angle_view,
                                 result_view)
 
@@ -54,11 +55,9 @@ def build_feed(memory, board: dict | None = None,
         "date_ct": date_ct,
         "disclaimer": DISCLAIMER,
         "scan": _scan_block(board, scan_interval_seconds),
-        # Whether the slate behind ``games`` was actually READ. "ok" = we looked;
-        # "source_error" = the upstream feed refused us and this document's empty
-        # game list means nothing. Additive; absent/unknown reads as "ok" so every
-        # existing consumer is unaffected.
-        "slate_status": (board or {}).get("slate_status") or "ok",
+        # Whether the slate behind ``games`` was actually READ — the shared rule
+        # owns the classification and the absent-means-OK default.
+        "slate_status": slate_status_of(board),
         "slate_error": (board or {}).get("slate_error"),
         "throughput": _throughput(memory, games, angles, sport),
         "games": games,

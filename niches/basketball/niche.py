@@ -574,13 +574,10 @@ class BasketballNiche(Niche):
 
     def _publish_board(self, board_games: list, now: float,
                        slate_error: str | None = None) -> None:
+        from core.slate_status import stamp
         key = self.league.key
-        # ``slate_status`` separates "we looked and there are no games" from
-        # "we could not look" — the site must never render a source failure as
-        # a calm empty slate.
-        board = {"as_of": now, "games": board_games,
-                 "slate_status": "source_error" if slate_error else "ok",
-                 "slate_error": slate_error}
+        # The shared rule owns "was this slate readable" — see core.slate_status.
+        board = {"as_of": now, "games": board_games, **stamp(slate_error)}
         try:
             from niches.basketball.epoch import MODEL_EPOCH
             self.memory.system.set_system_state(f"{key}_live_board", board)
