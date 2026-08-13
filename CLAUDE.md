@@ -67,6 +67,15 @@ layer, and make the data audit grade whether it earns its keep.
 
 ## Working conventions
 
+- **Sync before you conclude anything.** `git fetch origin` first, always, and
+  work from `origin/main` — it is the deployed lineage. A checkout can sit dozens
+  of commits behind while looking perfectly healthy, so **absence in your working
+  tree is not evidence of absence.** Before saying a file, feature, or sport
+  doesn't exist, check the remote:
+  `git ls-tree -r --name-only origin/main | grep -i <thing>`. (A whole sport —
+  WNBA, which lives in `niches/basketball` — was once reported missing this way.)
+  `.claude/hooks/session-start.sh` enforces this at session start: it
+  fast-forwards a clean branch and shouts when the tree has diverged.
 - **Migrations** are versioned and PRAGMA-guarded in `store/migrations.py`.
   Adding one means bumping the count assertions in the store tests.
 - **Feed contract changes are additive only.** The site reads
