@@ -191,6 +191,11 @@ def _free_game_view(game: dict, memory=None) -> dict:
         "home_team": game.get("home_team"),
         "away_team": game.get("away_team"),
         "first_pitch": game.get("game_datetime"),
+        # When angles become publishable for this game (first pitch minus the
+        # sport's delivery lead), or None when it can't be computed. Lets the
+        # consumer say "angles post at 8:10" instead of an open-ended wait —
+        # without hardcoding a lead that would drift from the engine's.
+        "angles_open_at": game.get("angles_open_at"),
         "state": game.get("state"),
         "home_pitcher": game.get("home_pitcher"),
         "away_pitcher": game.get("away_pitcher"),

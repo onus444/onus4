@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import time
 
+from core.angle_window import opens_at
 from niches.mlb.board_intel import game_intel_bullets, prop_opportunity_line
 from niches.mlb.candidate_ranker import rank_candidates, select_candidates
 from niches.mlb.data_health import game_data_health
@@ -68,6 +69,12 @@ def build_live_board(slate, followed_markets, context,
             "away_id": g.get("away_id"),
             "venue": g.get("venue"),
             "game_datetime": g.get("game_datetime"),
+            # When this game's angles become publishable (first pitch minus the
+            # delivery lead) — the shared rule, so an empty card can name the
+            # time instead of leaving the reader waiting blind.
+            "angles_open_at": opens_at(
+                g.get("game_datetime"),
+                (context or {}).get("mlb_angles_lead_minutes")),
             # Probable starters for the day's brief (the morning slate card shows
             # the pitching matchup so the operator can plan around it). Either may
             # be missing before lineups firm up.

@@ -1046,6 +1046,11 @@ class MLBNiche(Niche):
                 get_source("mlb_stats_api"),
                 pregame_hours=cfg_get(self.config, "mlb_pregame_window_hours",
                                       3.0)),
+            # How far ahead of first pitch angles may publish — the SAME lead the
+            # delivery gate uses, carried onto the board so the site can show
+            # "angles post at 8:10" instead of an open-ended "in the oven".
+            "mlb_angles_lead_minutes": cfg_get(
+                self.config, "mlb_thesis_preliminary_lead_minutes", 240),
             # Player-prop consensus (event-odds), capped and budget-gated; None
             # when The Odds API isn't wired or event odds are off.
             "mlb_prop_consensus": self._prop_consensus(),
